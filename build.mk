@@ -17,7 +17,7 @@
 OBJ = build\obj
 BIN = bin
 
-CFLAGS = /nologo /c /std:c11 /O1 /Oi- /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isrc\ui /Isrc\gfx /Isrc\lib
+CFLAGS = /nologo /c /std:c11 /O1 /Oi- /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isrc\ui /Isrc\ui\design /Isrc\gfx /Isrc\lib
 CXXFLAGS = /nologo /c /std:c++17 /O1 /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isrc\ui /Isrc\gfx /Isrc\lib /Ibuild
 LIBS = kernel32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib dcomp.lib ole32.lib uuid.lib advapi32.lib shell32.lib imm32.lib winmm.lib ws2_32.lib secur32.lib crypt32.lib bcrypt.lib iphlpapi.lib windowscodecs.lib
 
@@ -33,7 +33,10 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\ui_icon.obj $(OBJ)\ui_popup.obj $(OBJ)\ui_tooltip.obj \
     $(OBJ)\ui_controls.obj $(OBJ)\ui_select.obj $(OBJ)\ui_menu.obj \
     $(OBJ)\ui_feecard.obj \
-    $(OBJ)\ui_design.obj \
+    $(OBJ)\ui_design_util.obj $(OBJ)\ui_design_model.obj \
+    $(OBJ)\ui_design_json.obj $(OBJ)\ui_design_io.obj \
+    $(OBJ)\ui_design_layout.obj $(OBJ)\ui_design_runtime.obj \
+    $(OBJ)\ui_design_codegen.obj \
     $(OBJ)\ui_dialog.obj $(OBJ)\ui_textarea.obj $(OBJ)\ui_button_group.obj \
     $(OBJ)\ui_toast.obj $(OBJ)\ui_loading.obj $(OBJ)\ui_input.obj $(OBJ)\ui_app.obj \
     $(OBJ)\ui_color_select.obj $(OBJ)\ui_qrcode.obj \
@@ -146,6 +149,10 @@ $(OBJ)\mem_avx2.obj: src\lib\mem_avx2.c $(HEADERS) build.mk
 	@cl $(CFLAGS) $< /Fo$@
 
 {src\ui}.c{$(OBJ)}.obj:
+	@echo [cui] $<
+	@cl $(CFLAGS) $< /Fo$@
+
+{src\ui\design}.c{$(OBJ)}.obj:
 	@echo [cui] $<
 	@cl $(CFLAGS) $< /Fo$@
 
