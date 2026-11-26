@@ -241,8 +241,8 @@ int UiTabBar_Key(UiTabBar *tb, UiContext *ui, UINT vk)
 void UiTabBarGeometry_Free(UiTabBarGeometry *geo)
 {
 	if (!geo) return;
-	HeapFree(GetProcessHeap(), 0, geo->items);
-	HeapFree(GetProcessHeap(), 0, geo->textW);
+	if (geo->items) HeapFree(GetProcessHeap(), 0, geo->items);
+	if (geo->textW) HeapFree(GetProcessHeap(), 0, geo->textW);
 	geo->items = NULL;
 	geo->textW = NULL;
 	geo->count = geo->capacity = 0;
@@ -262,12 +262,19 @@ int UiTabBar_Measure(UiContext *ui, UiRect rc, const char *const *labels,
 	if (count > geo->capacity) {
 		UiRect *items;
 		float *textW;
-		items = (UiRect *)HeapReAlloc(GetProcessHeap(), 0, geo->items,
-			(SIZE_T)count * sizeof(*items));
+		/* 首次扩容时 items/textW 还是 NULL: HeapReAlloc 不接受 NULL */
+		items = geo->items
+			? (UiRect *)HeapReAlloc(GetProcessHeap(), 0, geo->items,
+				(SIZE_T)count * sizeof(*items))
+			: (UiRect *)HeapAlloc(GetProcessHeap(), 0,
+				(SIZE_T)count * sizeof(*items));
 		if (!items) return 0;
 		geo->items = items;
-		textW = (float *)HeapReAlloc(GetProcessHeap(), 0, geo->textW,
-			(SIZE_T)count * sizeof(*textW));
+		textW = geo->textW
+			? (float *)HeapReAlloc(GetProcessHeap(), 0, geo->textW,
+				(SIZE_T)count * sizeof(*textW))
+			: (float *)HeapAlloc(GetProcessHeap(), 0,
+				(SIZE_T)count * sizeof(*textW));
 		if (!textW) return 0;
 		geo->textW = textW;
 		geo->capacity = count;

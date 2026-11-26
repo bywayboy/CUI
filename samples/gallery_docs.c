@@ -443,11 +443,86 @@ static const char BEST_TEXTAREA[] =
 	"- [x] 日志/聊天等**只追加**场景直接 `SetTextUtf8` 全量替换即可(增量布局很快);\n"
 	"- [x] 每帧用返回值 `changed` 同步业务模型, 不要轮询全文;\n"
 	"- [x] 大文本(>1MB)建议分段存放, 组件擅长的是编辑体验而非超长文档;\n"
-	"- [ ] 不要用 TextArea 做富文本/代码高亮(它是纯文本);\n"
+	"- [ ] 不要用 TextArea 做富文本/代码高亮 —— 代码改用 `UiCodeEdit`;\n"
 	"- [ ] 不要忘记 `AttachIme` —— 没接输入法中文就无法上屏;\n"
 	"- [ ] 平滑滚动期间记得在 `animating` 里返回 `UiTextArea_Busy`。\n";
 
-/* ── 6 Checkbox ───────────────────────────────────────────────────── */
+/* ── 6 CodeEdit ────────────────────────────────────────────────────── */
+
+static const char DOC_CODEEDIT[] =
+	"# CodeEdit 代码编辑器\n"
+	"\n"
+	"`UiCodeEdit` 在 `UiTextArea` 之上提供**行号沟槽**与 **C/C++ 语法着色**:\n"
+	"软换行、选区、滚动、剪贴板、IME 全部复用, 不修改 TextArea 本身。\n"
+	"行号只在逻辑行首的视觉行绘制, 长行软换行后不会重复编号。\n"
+	"\n"
+	"## 基本用法\n"
+	"\n"
+	"```c\n"
+	"static UiCodeEdit ce;\n"
+	"\n"
+	"UiCodeEdit_Init(&ce, Ui_Id(\"code\", 0, 0));\n"
+	"UiCodeEdit_AttachIme(&ce, &app->ime);\n"
+	"UiCodeEdit_SetTextUtf8(&ce, src);\n"
+	"UiCodeEdit_SetReadonly(&ce, 1);   /* 查看生成代码 */\n"
+	"UiCodeEdit_SetShowGutter(&ce, 1);\n"
+	"UiCodeEdit_SetSyntax(&ce, 1);\n"
+	"\n"
+	"if (Ui_CodeEdit(&ce, ui, rc, 1)) dirty = 1;\n"
+	"```\n"
+	"\n"
+	"## 特性\n"
+	"\n"
+	"- [x] 行号沟槽: 通过滚动视口 padding 预留, 文本不重叠;\n"
+	"- [x] C/C++ 着色: 关键字/类型/字符串/字符/注释/数字/预处理行;\n"
+	"- [x] 跨行块注释、转义串、`R\"delim(...)delim\"` 原始字符串;\n"
+	"- [x] 深色/浅色主题各一套语义色, `SetSyntaxColors` 可覆盖;\n"
+	"- [x] 只读态仍可聚焦、选择、复制, 并显示光标定位;\n"
+	"- [x] 代码编辑习惯: Tab 对齐 4 字符制表位, Shift+Tab 反缩进,\n"
+	"  Enter 继承当前行缩进, 行首缩进内左右键按 4 字符跳,\n"
+	"  Home 在首个非空白/行首间切换; 载入文本的 `\\t` 展开为 4 空格;\n"
+	"- [x] `GotoLine` 跳转: 绘制时自动滚动到目标行。\n";
+
+static const char API_CODEEDIT[] =
+	"# CodeEdit API\n"
+	"\n"
+	"```c\n"
+	"#include \"ui/ui_code_edit.h\"\n"
+	"```\n"
+	"\n"
+	"| 函数 | 说明 |\n"
+	"|:--|:--|\n"
+	"| `UiCodeEdit_Init(ce, id)` | 初始化 (默认可编辑/行号/着色) |\n"
+	"| `UiCodeEdit_AttachIme(ce, ime)` | 输入法接线(必须) |\n"
+	"| `UiCodeEdit_SetTextUtf8(ce, s)` | 全量替换文本 |\n"
+	"| `UiCodeEdit_SetReadonly(ce, ro)` | 只读查看 |\n"
+	"| `UiCodeEdit_SetShowGutter(ce, on)` | 行号沟槽开关 |\n"
+	"| `UiCodeEdit_SetSyntax(ce, on)` | C/C++ 着色开关 |\n"
+	"| `UiCodeEdit_SetSyntaxColors(ce, c)` | 自定义语义色, NULL 恢复主题 |\n"
+	"| `UiCodeEdit_TokenAt(ce, pos)` | 位置上的 token 类别 |\n"
+	"| `UiCodeEdit_LineCount(ce)` | 逻辑行数 |\n"
+	"| `UiCodeEdit_CaretLine(ce)` | 光标所在逻辑行 (1 基) |\n"
+	"| `UiCodeEdit_GotoLine(ce, n)` | 跳到行首并滚动到可见区 |\n"
+	"| `Ui_CodeEdit(ce, ui, rc, enabled)` | 绘制; 返回 changed |\n"
+	"| `UiCodeEdit_Key/Char/OnIme/Blink` | 事件转发 |\n"
+	"| `UiCodeEdit_Busy(ce)` | 平滑滚动/动画中 |\n"
+	"\n"
+	"`UiCodeTokenKind`: `UI_CT_TEXT / KEYWORD / TYPE / STRING / COMMENT /\n"
+	"NUMBER / PREPROC`。\n";
+
+static const char BEST_CODEEDIT[] =
+	"# CodeEdit 最佳实践\n"
+	"\n"
+	"- [x] 查看生成代码用 `SetReadonly(1)`, 跳到事件桩用 `GotoLine`;\n"
+	"- [x] 编辑体验已对齐代码编辑器: Tab/Shift+Tab/Enter/Home/左右键;\n"
+	"- [x] 源码来自文件时先转 UTF-8, 再 `SetTextUtf8`;\n"
+	"- [x] 重新生成代码后先记录 `CaretLine`, 替换文本后再 `GotoLine`;\n"
+	"- [x] 大文件按需加载, 组件定位不是超长日志检索器;\n"
+	"- [ ] 不要自己画行号 —— 沟槽 padding 与软换行/滚动已对齐;\n"
+	"- [ ] 不要在 TextArea 上叠着色 —— 用 CodeEdit 的 token 缓存;\n"
+	"- [ ] 忘记 `AttachIme` 会导致代码里的中文注释无法输入。\n";
+
+/* ── 7 Checkbox ────────────────────────────────────────────────────── */
 
 static const char DOC_CHECKBOX[] =
 	"# Checkbox 复选框\n"
@@ -2526,6 +2601,33 @@ static const char EVENTS_TEXTAREA[] =
 	"别每帧全量 SetText。\n"
 	":::\n";
 
+static const char EVENTS_CODEEDIT[] =
+	"## 事件怎么产生\n"
+	"\n"
+	"`Ui_CodeEdit` 返回 1 = **本帧文本被修改** (与 TextArea 一致)。\n"
+	"行号/着色是纯绘制层, 不改变文本模型, 不会额外产生事件。\n"
+	"\n"
+	"## 接线示例\n"
+	"\n"
+	"```c\n"
+	"UiCodeEdit ce;\n"
+	"UiCodeEdit_SetTextUtf8(&ce, src);\n"
+	"\n"
+	"if (Ui_CodeEdit(&ce, ui, rc, 1)) {\n"
+	"    UiTextArea_TextUtf8(&ce.ta, buf, cap);\n"
+	"    dirty = 1;\n"
+	"}\n"
+	"UiCodeEdit_Key(&ce, ui, vk);\n"
+	"UiCodeEdit_OnIme(&ce, ui);\n"
+	"UiCodeEdit_Blink(&ce, ui);\n"
+	"```\n"
+	"\n"
+	"## 事件跳转 (设计器)\n"
+	"\n"
+	"属性行上的事件名经归一化变成 `on_<ident>`, 在 `app.c` 中搜索\n"
+	"`void on_<ident>(` 得到行号, 再 `UiCodeEdit_GotoLine(&ce, line)`。\n"
+	"函数名归一化与脚手架生成共用同一规则, 避免\"跳不到\"。\n";
+
 static const char EVENTS_CHECKBOX[] =
 	"## 事件怎么产生\n"
 	"\n"
@@ -3707,6 +3809,7 @@ static const GalleryDocText kDocs[PG_COUNT] = {
 	/* PG_ICON      */ { 0, DOC_ICON, API_ICON, BEST_ICON, EVENTS_ICON },
 	/* PG_INPUT     */ { 0, DOC_INPUT, API_INPUT, BEST_INPUT, EVENTS_INPUT },
 	/* PG_TEXTAREA  */ { 0, DOC_TEXTAREA, API_TEXTAREA, BEST_TEXTAREA, EVENTS_TEXTAREA },
+	/* PG_CODEEDIT  */ { 0, DOC_CODEEDIT, API_CODEEDIT, BEST_CODEEDIT, EVENTS_CODEEDIT },
 	/* PG_CHECKBOX  */ { 0, DOC_CHECKBOX, API_CHECKBOX, BEST_CHECKBOX, EVENTS_CHECKBOX },
 	/* PG_RADIO     */ { 0, DOC_RADIO, API_RADIO, BEST_RADIO, EVENTS_RADIO },
 	/* PG_SWITCH    */ { 0, DOC_SWITCH, API_SWITCH, BEST_SWITCH, EVENTS_SWITCH },

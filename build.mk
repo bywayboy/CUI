@@ -17,7 +17,7 @@
 OBJ = build\obj
 BIN = bin
 
-CFLAGS = /nologo /c /std:c11 /O1 /Oi- /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isrc\ui /Isrc\ui\design /Isrc\gfx /Isrc\lib
+CFLAGS = /nologo /c /std:c11 /O1 /Oi- /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isamples /Isrc\ui /Isrc\ui\design /Isrc\gfx /Isrc\lib
 CXXFLAGS = /nologo /c /std:c++17 /O1 /GS- /Gy /Gs32768 /W3 /utf-8 /wd4244 /wd4996 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I. /Isrc /Isrc\ui /Isrc\gfx /Isrc\lib /Ibuild
 LIBS = kernel32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib dcomp.lib ole32.lib uuid.lib advapi32.lib shell32.lib imm32.lib winmm.lib ws2_32.lib secur32.lib crypt32.lib bcrypt.lib iphlpapi.lib windowscodecs.lib
 
@@ -37,7 +37,8 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\ui_design_json.obj $(OBJ)\ui_design_io.obj \
     $(OBJ)\ui_design_layout.obj $(OBJ)\ui_design_runtime.obj \
     $(OBJ)\ui_design_codegen.obj \
-    $(OBJ)\ui_dialog.obj $(OBJ)\ui_textarea.obj $(OBJ)\ui_button_group.obj \
+    $(OBJ)\ui_dialog.obj $(OBJ)\ui_textarea.obj $(OBJ)\ui_code_edit.obj \
+    $(OBJ)\ui_button_group.obj \
     $(OBJ)\ui_toast.obj $(OBJ)\ui_loading.obj $(OBJ)\ui_input.obj $(OBJ)\ui_app.obj \
     $(OBJ)\ui_color_select.obj $(OBJ)\ui_qrcode.obj \
     $(OBJ)\ui_ring_progress.obj $(OBJ)\ui_progress.obj $(OBJ)\ui_scroll.obj $(OBJ)\ui_tab.obj \
@@ -67,8 +68,15 @@ SAMPLE_OBJS = $(OBJ)\demo.obj $(OBJ)\minimal.obj $(OBJ)\advanced.obj \
     $(OBJ)\net.obj $(OBJ)\image.obj $(OBJ)\ws_server.obj $(OBJ)\nav.obj \
     $(OBJ)\pagination.obj $(OBJ)\markdown.obj $(OBJ)\theme_editor.obj \
     $(OBJ)\grid.obj $(OBJ)\gallery.obj $(OBJ)\gallery_docs.obj \
-    $(OBJ)\gallery_icons.obj $(OBJ)\webview.obj $(OBJ)\svgedit.obj \
-    $(OBJ)\designer.obj
+    $(OBJ)\gallery_icons.obj $(OBJ)\webview.obj $(OBJ)\svgedit.obj
+
+# Designer app shell: split across samples\design.
+DESIGNER_OBJS = $(OBJ)\designer_util.obj $(OBJ)\designer_undo.obj \
+    $(OBJ)\designer_file.obj $(OBJ)\designer_props.obj \
+    $(OBJ)\designer_ops.obj $(OBJ)\designer_paint.obj \
+    $(OBJ)\designer_canvas.obj $(OBJ)\designer_panels.obj \
+    $(OBJ)\designer_input.obj $(OBJ)\designer_app.obj \
+    $(OBJ)\designer_scaffold.obj $(OBJ)\designer_code.obj
 
 TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\md_ui_test.obj $(OBJ)\md_math_test.obj $(OBJ)\gfx_math_test.obj \
@@ -79,7 +87,8 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\ui_theme_edit_test.obj $(OBJ)\svg_test.obj \
     $(OBJ)\svg_edit_test.obj \
     $(OBJ)\ui_color_test.obj $(OBJ)\feecard_test.obj \
-    $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj
+    $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj \
+    $(OBJ)\code_edit_test.obj $(OBJ)\scaffold_test.obj
 
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_multi.exe $(BIN)\cui_mvvm.exe $(BIN)\cui_scroll.exe \
@@ -99,6 +108,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_svg_edit_test.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
+    $(BIN)\cui_code_edit_test.exe $(BIN)\cui_scaffold_test.exe \
     $(BIN)\cui_gallery.exe $(BIN)\cui_webview.exe $(BIN)\cui_svgedit.exe \
     $(BIN)\cui_designer.exe
 
@@ -177,6 +187,10 @@ $(OBJ)\mem_avx2.obj: src\lib\mem_avx2.c $(HEADERS) build.mk
 	@cl $(CXXFLAGS) $< /Fo$@
 
 {samples}.c{$(OBJ)}.obj:
+	@echo [cui] $<
+	@cl $(CFLAGS) $< /Fo$@
+
+{samples\design}.c{$(OBJ)}.obj:
 	@echo [cui] $<
 	@cl $(CFLAGS) $< /Fo$@
 
@@ -271,7 +285,7 @@ $(BIN)\cui_svgedit.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\svgedit.obj
 	@echo [cui] link svgedit
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
-$(BIN)\cui_designer.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\designer.obj
+$(BIN)\cui_designer.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(DESIGNER_OBJS)
 	@echo [cui] link designer
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
@@ -363,6 +377,14 @@ $(BIN)\cui_feecard_test.exe: $(CORE_OBJS) $(OBJ)\feecard_test.obj
 
 $(BIN)\cui_designer_test.exe: $(CORE_OBJS) $(OBJ)\designer_test.obj
 	@echo [cui] link designer_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_code_edit_test.exe: $(CORE_OBJS) $(OBJ)\code_edit_test.obj
+	@echo [cui] link code_edit_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_scaffold_test.exe: $(CORE_OBJS) $(OBJ)\designer_scaffold.obj $(OBJ)\scaffold_test.obj
+	@echo [cui] link scaffold_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_qrcode_test.exe: $(CORE_OBJS) $(OBJ)\qrcode_test.obj

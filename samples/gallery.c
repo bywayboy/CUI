@@ -19,6 +19,7 @@
 #include "ui/ui_icon.h"
 #include "ui/ui_input.h"
 #include "ui/ui_textarea.h"
+#include "ui/ui_code_edit.h"
 #include "ui/ui_select.h"
 #include "ui/ui_menu.h"
 #include "ui/ui_dialog.h"
@@ -183,6 +184,13 @@ typedef struct Gallery {
 		char *buf;
 		int len, cap;
 	} ta;
+
+	/* CodeEdit */
+	struct {
+		UiCodeEdit ce;
+		UiCheckbox ro, gutter, syn;
+		int edits;
+	} code;
 
 	/* Checkbox */
 	struct {
@@ -669,6 +677,7 @@ static const SideRow kSide[] = {
 	{ "表单输入", -1 },
 	{ NULL, PG_INPUT },
 	{ NULL, PG_TEXTAREA },
+	{ NULL, PG_CODEEDIT },
 	{ NULL, PG_CHECKBOX },
 	{ NULL, PG_RADIO },
 	{ NULL, PG_SWITCH },
@@ -2137,6 +2146,198 @@ static void ta_blink(Gallery *g)
 static int ta_anim(Gallery *g)
 {
 	return UiTextArea_Busy(&g->ta.ta);
+}
+
+/* ── CodeEdit ──────────────────────────────────────────────────────── */
+
+static const char kCodeSample[] =
+	"/* UiCodeEdit 演示: 行号 + C/C++ 语法着色 */\n"
+	"#include <stdio.h>\n"
+	"#include <string.h>\n"
+	"\n"
+	"#define MAX_ITEMS 64\n"
+	"#define SQUARE(x) ((x) * (x))\n"
+	"\n"
+	"typedef struct Item {\n"
+	"    const char *name;\n"
+	"    int score;\n"
+	"} Item;\n"
+	"\n"
+	"static const char *kTitle = \"CUI · 代码编辑器\";\n"
+	"static const float kRatio = 0.75f;\n"
+	"\n"
+	"static int clamp(int v, int lo, int hi)\n"
+	"{\n"
+	"    if (v < lo) return lo;\n"
+	"    if (v > hi) return hi;\n"
+	"    return v;\n"
+	"}\n"
+	"\n"
+	"int main(void)\n"
+	"{\n"
+	"    Item items[MAX_ITEMS];\n"
+	"    int count = 0;\n"
+	"    unsigned flags = 0xFF00FF00u;\n"
+	"    char raw[] = R\"json({\"ok\": true, \"count\": 3})json\";\n"
+	"    const char *hex = \"0x7F3A\";\n"
+	"    int i;\n"
+	"\n"
+	"    for (i = 0; i < MAX_ITEMS; i++) {\n"
+	"        items[i].name = kTitle;\n"
+	"        items[i].score = clamp(i * 7, 0, 100);\n"
+	"        if (SQUARE(i) > 4000) break;\n"
+	"    }\n"
+	"    printf(\"%s: %d 项, flags=0x%X\\n\", kTitle, count, flags);\n"
+	"    printf(\"raw=%s hex=%s ratio=%.2f\\n\", raw, hex, kRatio);\n"
+	"    return 0;\n"
+	"}\n"
+	"\n"
+	"/* 块注释跨行:\n"
+	" * 行号只在逻辑行首出现, 长行软换行后不重复编号。\n"
+	" */\n";
+
+static void ce_init(Gallery *g)
+{
+	UiCodeEdit_Init(&g->code.ce, Ui_Id("gl.code", 0, 0));
+	UiCodeEdit_AttachIme(&g->code.ce, &g->app->ime);
+	UiCodeEdit_SetTextUtf8(&g->code.ce, kCodeSample);
+	UiCodeEdit_SetSyntax(&g->code.ce, 1);
+	UiCodeEdit_SetShowGutter(&g->code.ce, 1);
+	UiCheckbox_Init(&g->code.ro, Ui_Id("gl.code.ro", 0, 0), 0);
+	UiCheckbox_Init(&g->code.gutter, Ui_Id("gl.code.gutter", 0, 0), 1);
+	UiCheckbox_Init(&g->code.syn, Ui_Id("gl.code.syn", 0, 0), 1);
+	g->code.edits = 0;
+}
+
+static void ce_shutdown(Gallery *g)
+{
+	UiCodeEdit_Shutdown(&g->code.ce);
+}
+
+static void ce_demo(Gallery *g, UiRect rc)
+{
+	UiApp *app = g->app;
+	UiTheme *t = &app->theme;
+	UiContext *ui = &app->ui;
+	Gfx *gfx = app->gfx;
+	UiStack col;
+	UiRect ed, row;
+	char buf[128];
+
+	Ui_StackBegin(&col, rc, UI_COLUMN, 0.0f, 0.0f);
+	row = Ui_StackTake(&col, 34.0f);
+	Ui_StackSkip(&col, 10.0f);
+	ed = Ui_StackTakeFill(&col);
+
+	if (Ui_Checkbox(&g->code.ro, ui, Ui_Rect(row.x, row.y, 92.0f, 32.0f),
+			"只读", 1))
+		UiCodeEdit_SetReadonly(&g->code.ce, g->code.ro.checked);
+	if (Ui_Checkbox(&g->code.gutter, ui, Ui_Rect(row.x + 96.0f, row.y, 92.0f, 32.0f),
+			"行号", 1))
+		UiCodeEdit_SetShowGutter(&g->code.ce, g->code.gutter.checked);
+	if (Ui_Checkbox(&g->code.syn, ui, Ui_Rect(row.x + 192.0f, row.y, 92.0f, 32.0f),
+			"着色", 1))
+		UiCodeEdit_SetSyntax(&g->code.ce, g->code.syn.checked);
+	if (Ui_Button(ui, Ui_Id("gl.code.top", 0, 0),
+			Ui_Rect(row.x + 296.0f, row.y, 76.0f, 32.0f), "首行",
+			UI_BTN_SECONDARY, 1))
+		UiCodeEdit_GotoLine(&g->code.ce, 1);
+	if (Ui_Button(ui, Ui_Id("gl.code.end", 0, 0),
+			Ui_Rect(row.x + 380.0f, row.y, 76.0f, 32.0f), "末行",
+			UI_BTN_SECONDARY, 1))
+		UiCodeEdit_GotoLine(&g->code.ce, UiCodeEdit_LineCount(&g->code.ce));
+	if (Ui_Button(ui, Ui_Id("gl.code.goto", 0, 0),
+			Ui_Rect(row.x + 464.0f, row.y, 96.0f, 32.0f), "跳到 20 行",
+			UI_BTN_PRIMARY, 1))
+		UiCodeEdit_GotoLine(&g->code.ce, 20);
+
+	if (Ui_CodeEdit(&g->code.ce, ui, ed, 1)) {
+		g->code.edits++;
+		snprintf(buf, sizeof(buf), "已编辑 · 第 %d 行",
+			UiCodeEdit_CaretLine(&g->code.ce));
+		set_status(g, buf);
+	}
+	wsprintfA(buf, "行 %d · 光标 %d · 修改 %d 次",
+		UiCodeEdit_LineCount(&g->code.ce),
+		UiCodeEdit_CaretLine(&g->code.ce), g->code.edits);
+	small_txt(gfx, t, Ui_Rect(row.x + 572.0f, row.y,
+		row.w - 572.0f > 0 ? row.w - 572.0f : 0, row.h), buf);
+}
+
+static void ce_props(Gallery *g, UiRect rc)
+{
+	UiApp *app = g->app;
+	UiTheme *t = &app->theme;
+	UiContext *ui = &app->ui;
+	Gfx *gfx = app->gfx;
+	UiRect ed, pv;
+	UiStack col;
+	char buf[96];
+
+	snprintf(g->codeText, sizeof(g->codeText),
+		"UiCodeEdit ce;\n"
+		"UiCodeEdit_Init(&ce, Ui_Id(\"code\", 0, 0));\n"
+		"UiCodeEdit_AttachIme(&ce, &app->ime);\n"
+		"UiCodeEdit_SetTextUtf8(&ce, src);\n"
+		"UiCodeEdit_SetReadonly(&ce, %d);\n"
+		"UiCodeEdit_SetShowGutter(&ce, %d);\n"
+		"UiCodeEdit_SetSyntax(&ce, %d);\n"
+		"\n"
+		"if (Ui_CodeEdit(&ce, ui, rc, 1)) dirty = 1;\n"
+		"UiCodeEdit_Key(&ce, ui, vk);\n"
+		"UiCodeEdit_OnIme(&ce, ui);\n"
+		"UiCodeEdit_GotoLine(&ce, 20);   /* 事件跳转 */\n",
+		g->code.ro.checked, g->code.gutter.checked, g->code.syn.checked);
+
+	props_split(g, ui, rc, &ed, &pv);
+	Ui_StackBeginPad(&col, pane_in(ed, 16.0f), UI_COLUMN, 0.0f,
+		16.0f, 14.0f, 16.0f, 14.0f);
+
+	if (Ui_Checkbox(&g->code.ro, ui, Ui_StackTake(&col, 26.0f),
+			"只读 (readonly)", 1))
+		UiCodeEdit_SetReadonly(&g->code.ce, g->code.ro.checked);
+	if (Ui_Checkbox(&g->code.gutter, ui, Ui_StackTake(&col, 26.0f),
+			"行号沟槽 (gutter)", 1))
+		UiCodeEdit_SetShowGutter(&g->code.ce, g->code.gutter.checked);
+	if (Ui_Checkbox(&g->code.syn, ui, Ui_StackTake(&col, 26.0f),
+			"C/C++ 语法着色", 1))
+		UiCodeEdit_SetSyntax(&g->code.ce, g->code.syn.checked);
+	Ui_StackSkip(&col, 10.0f);
+	wsprintfA(buf, "行 %d · 光标 %d", UiCodeEdit_LineCount(&g->code.ce),
+		UiCodeEdit_CaretLine(&g->code.ce));
+	small_txt(gfx, t, Ui_StackTake(&col, 18.0f), buf);
+	Ui_StackSkip(&col, 10.0f);
+	note_txt(gfx, t, Ui_StackTakeFill(&col),
+		"右侧预览与演示页是同一个实例 —— 切标签页不会丢内容。\n"
+		"关键字/类型/字符串/注释/数字/预处理各用一套语义色,\n"
+		"深色/浅色主题自动换配色; 也可 SetSyntaxColors 覆盖。");
+
+	Ui_CodeEdit(&g->code.ce, ui, pane_in(pv, 16.0f), 1);
+}
+
+static int ce_key(Gallery *g, UINT vk)
+{
+	return UiCodeEdit_Key(&g->code.ce, &g->app->ui, vk);
+}
+
+static int ce_chr(Gallery *g, wchar_t ch)
+{
+	return UiCodeEdit_Char(&g->code.ce, &g->app->ui, ch);
+}
+
+static void ce_ime(Gallery *g)
+{
+	UiCodeEdit_OnIme(&g->code.ce, &g->app->ui);
+}
+
+static void ce_blink(Gallery *g)
+{
+	UiCodeEdit_Blink(&g->code.ce, &g->app->ui);
+}
+
+static int ce_anim(Gallery *g)
+{
+	return UiCodeEdit_Busy(&g->code.ce);
 }
 
 /* ── Checkbox ──────────────────────────────────────────────────────── */
@@ -8598,6 +8799,10 @@ static const GalleryPage kPages[PG_COUNT] = {
 	{ "TextArea", "TextArea 多行文本", "动态容量 · 软换行 · 增量布局",
 		ta_init, ta_demo, ta_props, ta_key, ta_chr, ta_ime, ta_blink,
 		NULL, NULL, NULL, ta_anim },
+	/* PG_CODEEDIT */
+	{ "CodeEdit 代码", "CodeEdit 代码编辑器", "行号沟槽 · C/C++ 语法着色 · 事件跳转",
+		ce_init, ce_demo, ce_props, ce_key, ce_chr, ce_ime, ce_blink,
+		NULL, NULL, NULL, ce_anim },
 	/* PG_CHECKBOX */
 	{ "Checkbox", "Checkbox 复选框", "单项 / 组 mask / indeterminate",
 		checks_init, checks_demo, checks_props, checks_key, checks_chr,
@@ -8978,6 +9183,7 @@ static void on_shutdown(UiApp *app, void *user)
 
 	for (i = PG_COUNT - 1; i >= 0; i--) {
 		if (i == PG_TEXTAREA) ta_shutdown(g);
+		else if (i == PG_CODEEDIT) ce_shutdown(g);
 		else if (i == PG_SELECT) sel_shutdown(g);
 		else if (i == PG_DATEPICKER) dp_shutdown(g);
 		else if (i == PG_NAV) nav_shutdown(g);
@@ -9041,6 +9247,7 @@ static int page_from_cmd(const char *name)
 		{ "webview", PG_WEBVIEW },
 		{ "svg", PG_SVGEDIT }, { "svgedit", PG_SVGEDIT },
 		{ "fee", PG_FEECARD }, { "feecard", PG_FEECARD },
+		{ "code", PG_CODEEDIT }, { "codeedit", PG_CODEEDIT },
 		{ "app", PG_APP }
 	};
 	int i;

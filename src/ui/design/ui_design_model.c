@@ -331,7 +331,9 @@ int UiDesign_AddGroup(UiDesignDoc *doc, const char *id, const char *name)
 	g = &doc->groups[idx];
 	memset(g, 0, sizeof(*g));
 	if (!UiDesign_SetString(&g->id, id ? id : "group") ||
-	    !UiDesign_SetString(&g->name, name ? name : id ? id : "分组")) {
+	    !UiDesign_SetString(&g->name, name ? name : id ? id : "分组") ||
+	    !UiDesign_SetString(&g->outputC, "") ||
+	    !UiDesign_SetString(&g->outputH, "")) {
 		dn_free_group_strings(g);
 		doc->groupCount--;
 		return -1;

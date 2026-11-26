@@ -117,6 +117,12 @@ struct UiContext {
 	UiId clicked;             /* 单帧: 同一控件内按下并抬起 */
 	UiId down;                /* 单帧: 本次按下的控件 (编辑框立即定位光标用) */
 	UiId released;            /* 单帧: 按下过的控件被抬起（滑块提交用） */
+	/* 双击在消息阶段判定: 两次按下可能落在同一绘制帧, 绘制期比较时间
+	 * 会漏掉第一次. dblDown 与 down 同帧有效. */
+	UiId dblDown;             /* 单帧: 双击的第二次按下命中 */
+	UiId lastDownHit;         /* 最近一次按下的命中 (跨帧) */
+	double lastDownMs;
+	float lastDownX, lastDownY;
 	int clickedOutside;       /* 单帧: 抬起时未命中任何控件 */
 	int popupOpen;
 	UiId modal;               /* 非 0: 不可见全窗输入 blocker (合成器 Toast 等) */

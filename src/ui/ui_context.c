@@ -1,9 +1,29 @@
 #include "ui/ui_context.h"
+#include "ui/ui_frame.h"
 
 void *realloc(void *p, size_t sz);
 void free(void *p);
 
 static int rect_intersect(UiRect a, UiRect b, UiRect *out);
+
+/* 双击判定必须在消息阶段做: 快速两次按下可以落在同一绘制帧里,
+ * 如果等到绘制时才比较时间, 第一次按下根本不会被画到. */
+static void ctx_note_down(UiContext *ctx, UiId hit, float x, float y)
+{
+	double now = UiFrame_Now();
+	float dx = x - ctx->lastDownX;
+	float dy = y - ctx->lastDownY;
+
+	ctx->dblDown = UI_ID_NONE;
+	if (hit && ctx->lastDownHit == hit &&
+	    now - ctx->lastDownMs <= (double)GetDoubleClickTime() &&
+	    dx > -4.0f && dx < 4.0f && dy > -4.0f && dy < 4.0f)
+		ctx->dblDown = hit;
+	ctx->lastDownHit = hit;
+	ctx->lastDownMs = now;
+	ctx->lastDownX = x;
+	ctx->lastDownY = y;
+}
 
 static int reserve_widgets(UiContext *ctx, int need)
 {
@@ -174,6 +194,7 @@ void Ui_SetModal(UiContext *ctx, UiId id)
 	ctx->active = UI_ID_NONE;
 	ctx->down = UI_ID_NONE;
 	ctx->released = UI_ID_NONE;
+	ctx->dblDown = UI_ID_NONE;
 	ctx->mouseDown = 0;
 }
 
@@ -343,6 +364,7 @@ void Ui_EndFrame(UiContext *ctx)
 	ctx->down = UI_ID_NONE;
 	ctx->released = UI_ID_NONE;
 	ctx->clickedOutside = 0;
+	ctx->dblDown = UI_ID_NONE;
 	ctx->layer = UI_LAYER_BASE;
 	ctx->z = UI_Z_BASE;
 	ctx->zDepth = 0;
@@ -704,6 +726,7 @@ void Ui_OnMouseDown(UiContext *ctx, float x, float y)
 		ctx->clicked = UI_ID_NONE;
 		ctx->released = UI_ID_NONE;
 		ctx->clickedOutside = 0;
+		ctx_note_down(ctx, ctx->modal, x, y);
 		return;
 	}
 	UiId hit = Ui_HitTest(ctx, x, y);
@@ -716,6 +739,7 @@ void Ui_OnMouseDown(UiContext *ctx, float x, float y)
 	ctx->clicked = UI_ID_NONE;
 	ctx->released = UI_ID_NONE;
 	ctx->clickedOutside = 0;
+	ctx_note_down(ctx, hit, x, y);
 	if (hit) {
 		if (InvalidateWidgetSoft(ctx, hit))
 			Ui_FxChange(ctx, hit, Ui_AnimFxMs(UI_AN_PRESS));   /* hover -> press */

@@ -23,6 +23,7 @@ static void dialog_clear_input(UiContext *ui)
 {
 	ui->hover = ui->pressed = ui->active = UI_ID_NONE;
 	ui->clicked = ui->down = ui->released = UI_ID_NONE;
+	ui->dblDown = UI_ID_NONE;
 	ui->mouseDown = ui->clickedOutside = ui->drag.active = 0;
 	ui->wheelTarget = UI_ID_NONE;
 	ui->wheelDelta = 0.0f;

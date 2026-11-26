@@ -1,0 +1,1038 @@
+/*
+ * designer_panels.c - 左树/校验/对齐/属性面板/状态栏/生成预览
+ */
+#include "design/designer_internal.h"
+
+static int d_rg_parent_first(int idx)
+{
+	UiDesignNode *n;
+	int gi, p, i;
+	if (idx < 0 || idx >= g_d.doc.nodeCount) return 0;
+	n = &g_d.doc.nodes[idx];
+	if (n->type != UI_DN_RADIO) return 0;
+	gi = d_node_group_index(idx);
+	if (gi < 0) return 0;
+	p = n->parent;
+	if (p < 0) return 1;
+	for (i = 0; i < g_d.doc.nodes[p].childCount; i++) {
+		int ci = g_d.doc.nodes[p].children[i];
+		if (ci == idx) return 1;
+		if (g_d.doc.nodes[ci].type == UI_DN_RADIO &&
+		    d_node_group_index(ci) == gi) return 0;
+	}
+	return 1;
+}
+
+static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
+{
+	UiDesignNode *nd;
+	UiRect rc;
+	UiWidgetState st;
+	UiId id;
+	char b[160];
+	if (idx < 0 || idx >= g_d.doc.nodeCount) return;
+	if (*y + ROW_H > panel.y + panel.h - 8) return;
+	if (d_rg_parent_first(idx)) {
+		int gi = d_node_group_index(idx);
+		UiDesignRadioGroup *rg = d_rg(gi);
+		if (rg) {
+			UiRect grc = Ui_Rect(panel.x + 8 + depth * 14.0f, *y,
+				panel.w - 16 - depth * 14.0f, ROW_H);
+			UiWidgetState gs = Ui_StateInstant(&g_d.app->ui,
+				Ui_IdIndex("dsn.treegrp", gi, 0, 0), grc, 1);
+			if (g_d.selKind == DSEL_RADIOGROUP && g_d.selRadioGroup == gi)
+				Gfx_FillRoundRect(g_d.app->gfx, grc, 4.0f,
+					g_d.app->theme.primary.soft);
+			else if (gs.hovered)
+				Gfx_FillRoundRect(g_d.app->gfx, grc, 4.0f, g_d.app->theme.rowOn);
+			if (d_reserve((void **)&g_d.treeRows, &g_d.treeRowCap,
+			    g_d.treeRowN + 1, sizeof(*g_d.treeRows))) {
+				g_d.treeRows[g_d.treeRowN].rc = grc;
+				g_d.treeRows[g_d.treeRowN].idx = -1;
+				g_d.treeRows[g_d.treeRowN].kind = DROW_RADIOGROUP;
+				g_d.treeRows[g_d.treeRowN].group = gi;
+				g_d.treeRowN++;
+			}
+			snprintf(b, sizeof(b), "◉ %s", rg->name[0] ? rg->name : rg->id);
+			Gfx_Text(g_d.app->gfx, g_d.app->theme.fSmall, b,
+				Ui_Rect(grc.x + 6, grc.y, grc.w - 82, grc.h),
+				g_d.app->theme.text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+			Gfx_Text(g_d.app->gfx, g_d.app->theme.fMini, "RadioGroup",
+				Ui_Rect(grc.x + grc.w - 74, grc.y, 70, grc.h),
+				g_d.app->theme.text4, GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
+			*y += ROW_H + 1;
+			if (*y + ROW_H > panel.y + panel.h - 8) return;
+		}
+	}
+	nd = &g_d.doc.nodes[idx];
+	rc = Ui_Rect(panel.x + 8 + depth * 14.0f, *y,
+		panel.w - 16 - depth * 14.0f, ROW_H);
+	if (d_reserve((void **)&g_d.treeRows, &g_d.treeRowCap,
+	    g_d.treeRowN + 1, sizeof(*g_d.treeRows))) {
+		g_d.treeRows[g_d.treeRowN].rc = rc;
+		g_d.treeRows[g_d.treeRowN].idx = idx;
+		g_d.treeRows[g_d.treeRowN].kind = DROW_NODE;
+		g_d.treeRows[g_d.treeRowN].group = -1;
+		g_d.treeRowN++;
+	}
+	id = Ui_IdIndex("dsn.tree", idx, 0, 0);
+	st = Ui_StateInstant(&g_d.app->ui, id, rc, 1);
+	if (d_sel_has(idx))
+		Gfx_FillRoundRect(g_d.app->gfx, rc, 4.0f, g_d.app->theme.primary.soft);
+	else if (st.hovered)
+		Gfx_FillRoundRect(g_d.app->gfx, rc, 4.0f, g_d.app->theme.rowOn);
+	if (g_d.treeDragIdx >= 0 && g_d.treeDropIdx == idx) {
+		if (g_d.treeDropMode == 0)
+			Gfx_Line(g_d.app->gfx, rc.x, rc.y, rc.x + rc.w, rc.y,
+				g_d.app->theme.primary.base, 2.0f);
+		else if (g_d.treeDropMode == 2)
+			Gfx_Line(g_d.app->gfx, rc.x, rc.y + rc.h, rc.x + rc.w,
+				rc.y + rc.h, g_d.app->theme.primary.base, 2.0f);
+		else
+			Gfx_StrokeRoundRect(g_d.app->gfx, rc, 4.0f,
+				g_d.app->theme.primary.base, 2.0f);
+	}
+	snprintf(b, sizeof(b), "%s", nd->name);
+	Gfx_Text(g_d.app->gfx, g_d.app->theme.fSmall, b,
+		Ui_Rect(rc.x + 6, rc.y, rc.w - 70, rc.h), g_d.app->theme.text2,
+		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	Gfx_Text(g_d.app->gfx, g_d.app->theme.fMini, UiDesign_TypeName(nd->type),
+		Ui_Rect(rc.x + rc.w - 62, rc.y, 58, rc.h), g_d.app->theme.text4,
+		GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
+	*y += ROW_H + 1;
+	{
+		int k;
+		for (k = 0; k < nd->childCount; k++)
+			d_draw_tree_rec(nd->children[k], depth + 1, y, panel);
+	}
+}
+
+static int d_path_ext(const WCHAR *name, const WCHAR *ext)
+{
+	int n = lstrlenW(name), m = lstrlenW(ext);
+	if (n < m) return 0;
+	return lstrcmpiW(name + n - m, ext) == 0;
+}
+
+static int d_file_rank(const WCHAR *path)
+{
+	if (d_path_ext(path, L".c")) return 0;
+	if (d_path_ext(path, L".h")) return 1;
+	if (d_path_ext(path, L".cmd")) return 2;
+	if (d_path_ext(path, L".mk")) return 3;
+	if (d_path_ext(path, L".rc")) return 4;
+	return 5;
+}
+
+static int d_file_accept(const WCHAR *name)
+{
+	return d_path_ext(name, L".c") || d_path_ext(name, L".h") ||
+		d_path_ext(name, L".cmd") || d_path_ext(name, L".mk") ||
+		d_path_ext(name, L".rc") || d_path_ext(name, L".txt");
+}
+
+static void d_path_join_panel(WCHAR *out, int cap, const WCHAR *dir,
+	const WCHAR *name)
+{
+	int n = lstrlenW(dir);
+	lstrcpynW(out, dir, cap);
+	if (n > 0 && out[n - 1] != L'\\' && out[n - 1] != L'/')
+		lstrcatW(out, L"\\");
+	lstrcatW(out, name);
+}
+
+static void d_files_collect(void)
+{
+	WCHAR dir[600], pat[700];
+	WIN32_FIND_DATAW fd;
+	HANDLE h;
+	int i, j;
+	g_d.fileN = 0;
+	if (!d_code_project_dir(dir, 600)) return;
+	d_path_join_panel(pat, 700, dir, L"*");
+	h = FindFirstFileW(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		DFileItem *it;
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+		if (!d_file_accept(fd.cFileName)) continue;
+		if (g_d.fileN >= D_FILE_MAX) break;
+		it = &g_d.files[g_d.fileN++];
+		d_path_join_panel(it->path, 600, dir, fd.cFileName);
+		WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, it->label,
+			(int)sizeof(it->label) - 1, NULL, NULL);
+		it->editable = !d_path_ext(fd.cFileName, L".ui.c") &&
+			!d_path_ext(fd.cFileName, L".ui.h");
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+	/* .c → .h → build.cmd → .mk → .rc, 同序按文件名. */
+	for (i = 1; i < g_d.fileN; i++) {
+		DFileItem key = g_d.files[i];
+		j = i - 1;
+		while (j >= 0 && (d_file_rank(key.path) < d_file_rank(g_d.files[j].path) ||
+		    (d_file_rank(key.path) == d_file_rank(g_d.files[j].path) &&
+		     lstrcmpiW(key.path, g_d.files[j].path) < 0))) {
+			g_d.files[j + 1] = g_d.files[j];
+			j--;
+		}
+		g_d.files[j + 1] = key;
+	}
+}
+
+static void d_draw_left_tabs(UiContext *ui, UiRect panel)
+{
+	UiRect a = Ui_Rect(panel.x + 8, panel.y + 6, 58, 22);
+	UiRect b = Ui_Rect(panel.x + 70, panel.y + 6, 58, 22);
+	if (Ui_Button(ui, Ui_Id("dsn.left.design", 0, 0), a, "设计",
+	    g_d.leftPage == 0 ? UI_BTYPE_PRIMARY : UI_BTYPE_DEFAULT, 1)) {
+		g_d.leftPage = 0;
+		UiApp_Invalidate(g_d.app);
+	}
+	if (Ui_Button(ui, Ui_Id("dsn.left.files", 0, 0), b, "文件",
+	    g_d.leftPage == 1 ? UI_BTYPE_PRIMARY : UI_BTYPE_DEFAULT, 1)) {
+		g_d.leftPage = 1;
+		UiApp_Invalidate(g_d.app);
+	}
+}
+
+static void d_draw_files_page(UiContext *ui, UiRect panel)
+{
+	UiTheme *t = &g_d.app->theme;
+	Gfx *g = g_d.app->gfx;
+	float y = panel.y + 34.0f;
+	int i;
+	d_files_collect();
+	Gfx_Text(g, t->fLabel, "工程文件", Ui_Rect(panel.x + 12, y,
+		panel.w - 24, 18), t->text2, GFX_TEXT_VCENTER);
+	y += 24.0f;
+	if (g_d.fileN == 0) {
+		Gfx_Text(g, t->fSmall, "未保存 .cui 或目录里没有源文件",
+			Ui_Rect(panel.x + 12, y, panel.w - 24, 20), t->text4,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		return;
+	}
+	for (i = 0; i < g_d.fileN; i++) {
+		DFileItem *it = &g_d.files[i];
+		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
+		UiId id = Ui_IdIndex("dsn.filerow", i, 0, 0);
+		UiWidgetState st;
+		if (y + ROW_H > panel.y + panel.h - 8) break;
+		st = Ui_StateInstant(ui, id, rc, 1);
+		if (st.hovered) Gfx_FillRoundRect(g, rc, 4.0f, t->rowOn);
+		Gfx_Text(g, t->fSmall, it->label,
+			Ui_Rect(rc.x + 10, rc.y, rc.w - 16, rc.h), t->text2,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (ui->clicked == id) d_code_open_path(it->path);
+		y += ROW_H + 1.0f;
+	}
+}
+
+void d_draw_left(void)
+{
+	UiTheme *t = &g_d.app->theme;
+	UiContext *ui = &g_d.app->ui;
+	Gfx *g = g_d.app->gfx;
+	UiRect panel = Ui_Rect(10, TOP_H + PALETTE_H + GAP,
+		LEFT_W, g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2);
+	float y;
+	int i;
+
+	Ui_Panel(ui, panel);
+	d_draw_left_tabs(ui, panel);
+	if (g_d.leftPage == 1) {
+		d_draw_files_page(ui, panel);
+		return;
+	}
+	y = panel.y + 34;
+	Gfx_Text(g, t->fLabel, "宿主 (窗口/Dialog/Panel)",
+		Ui_Rect(panel.x + 12, y, panel.w - 50, 18),
+		t->text2, GFX_TEXT_VCENTER);
+	if (Ui_Button(ui, Ui_Id("dsn.add.host", 0, 0),
+	    Ui_Rect(panel.x + panel.w - 34, y - 2, 24, 20), "+",
+	    UI_BTYPE_DEFAULT, 1)) {
+		d_add_window(UI_DH_WINDOW);
+		UiApp_Invalidate(g_d.app);
+	}
+	y += 24;
+	for (i = 0; i < g_d.doc.hostCount && i < 4; i++) {
+		UiDesignHost *w = &g_d.doc.hosts[i];
+		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
+		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.winrow", i, 0, 0), rc, 1);
+		char b[128];
+		const char *badge = w->kind == UI_DH_DIALOG ? "◇" :
+			(w->kind == UI_DH_PANEL ? "▤" : "▣");
+		if (g_d.selKind == DSEL_WINDOW && g_d.selWin == i)
+			Gfx_FillRoundRect(g, rc, 5.0f, t->primary.soft);
+		else if (st.hovered) Gfx_FillRoundRect(g, rc, 5.0f, t->rowOn);
+		snprintf(b, sizeof(b), "%s %s", badge, w->name);
+		Gfx_Text(g, t->fBody, b, Ui_Rect(rc.x + 8, rc.y, rc.w - 14, rc.h),
+			t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (ui->clicked == Ui_IdIndex("dsn.winrow", i, 0, 0)) {
+			d_select_window(i);
+			UiApp_Invalidate(g_d.app);
+		}
+		y += ROW_H + 2;
+	}
+	if (g_d.doc.hostCount > 4) {
+		Gfx_Text(g, t->fMini, "…", Ui_Rect(panel.x + 20, y, 40, 14),
+			t->text4, GFX_TEXT_VCENTER);
+		y += 16;
+	}
+
+	y += 4;
+	Gfx_Text(g, t->fLabel, "视图 (可复用内容)",
+		Ui_Rect(panel.x + 12, y, panel.w - 50, 18),
+		t->text2, GFX_TEXT_VCENTER);
+	if (Ui_Button(ui, Ui_Id("dsn.add.view", 0, 0),
+	    Ui_Rect(panel.x + panel.w - 34, y - 2, 24, 20), "+",
+	    UI_BTYPE_DEFAULT, 1)) {
+		d_add_view();
+		UiApp_Invalidate(g_d.app);
+	}
+	y += 24;
+	for (i = 0; i < g_d.doc.viewCount && i < 4; i++) {
+		UiDesignView *v = &g_d.doc.views[i];
+		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
+		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.viewrow", i, 0, 0), rc, 1);
+		if (g_d.selView == i)
+			Gfx_FillRoundRect(g, rc, 5.0f, t->primary.soft);
+		else if (st.hovered) Gfx_FillRoundRect(g, rc, 5.0f, t->rowOn);
+		Gfx_Text(g, t->fSmall, v->name,
+			Ui_Rect(rc.x + 20, rc.y, rc.w - 28, rc.h),
+			t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (ui->clicked == Ui_IdIndex("dsn.viewrow", i, 0, 0)) {
+			d_select_view(i);
+			UiApp_Invalidate(g_d.app);
+		}
+		y += ROW_H + 2;
+	}
+
+	y += 4;
+	Gfx_Text(g, t->fSmall, "生成组", Ui_Rect(panel.x + 12, y, panel.w - 24, 18),
+		t->text3, GFX_TEXT_VCENTER);
+	y += 20;
+	for (i = 0; i < g_d.doc.groupCount && i < 4; i++) {
+		UiDesignGroup *gr = &g_d.doc.groups[i];
+		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
+		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.grprow", i, 0, 0), rc, 1);
+		if (g_d.selKind == DSEL_GROUP && g_d.selGroup == i)
+			Gfx_FillRoundRect(g, rc, 5.0f, t->success.soft);
+		else if (st.hovered) Gfx_FillRoundRect(g, rc, 5.0f, t->rowOn);
+		Gfx_Text(g, t->fSmall, gr->name, Ui_Rect(rc.x + 20, rc.y, rc.w - 26, rc.h),
+			t->text3, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (ui->clicked == Ui_IdIndex("dsn.grprow", i, 0, 0)) {
+			g_d.selKind = DSEL_GROUP;
+			g_d.selGroup = i;
+			UiApp_Invalidate(g_d.app);
+		}
+		y += ROW_H + 2;
+	}
+
+	y += 10;
+	Gfx_Line(g, panel.x + 10, y, panel.x + panel.w - 10, y, t->border, 1.0f);
+	y += 8;
+	Gfx_Text(g, t->fLabel, "当前视图组件树",
+		Ui_Rect(panel.x + 12, y, panel.w - 24, 18), t->text2, GFX_TEXT_VCENTER);
+	y += 24;
+	if (g_d.selView >= 0 && g_d.selView < g_d.doc.viewCount) {
+		int root = d_view_root();
+		g_d.treeRowN = 0;
+		if (root >= 0) d_draw_tree_rec(root, 0, &y, panel);
+	}
+}
+
+static void d_collect_nodes(const UiDesignDoc *doc, int idx, int *out, int cap,
+	int *count)
+{
+	const UiDesignNode *n;
+	int i;
+	if (idx < 0 || idx >= doc->nodeCount || *count >= cap) return;
+	n = &doc->nodes[idx];
+	out[(*count)++] = idx;
+	for (i = 0; i < n->childCount; i++)
+		d_collect_nodes(doc, n->children[i], out, cap, count);
+}
+
+static char *d_with_suffix(const char *s, const char *suffix)
+{
+	size_t a = strlen(s), b = strlen(suffix);
+	char *out = (char *)HeapAlloc(GetProcessHeap(), 0, a + b + 1);
+	if (!out) return NULL;
+	memcpy(out, s, a);
+	memcpy(out + a, suffix, b + 1);
+	return out;
+}
+
+static int d_group_paths(int gi, char **outC, char **outH)
+{
+	const UiDesignGroup *g = &g_d.doc.groups[gi];
+	*outC = g->outputC[0] ? d_strdup(g->outputC) : d_with_suffix(g->id, ".ui.c");
+	*outH = g->outputH[0] ? d_strdup(g->outputH) : d_with_suffix(g->id, ".ui.h");
+	return *outC && *outH;
+}
+
+int d_validate(char *msg, int cap)
+{
+	int i, j, k, n, ok = 0;
+	int *list = NULL;
+	char *ci = NULL, *hi = NULL, *cj = NULL, *hj = NULL;
+	char *sym = NULL, *wc = NULL, *wh = NULL, *sym2 = NULL;
+	if (g_d.doc.nodeCount > 0) {
+		list = (int *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)g_d.doc.nodeCount * sizeof(*list));
+		if (!list) goto memfail;
+	}
+	for (i = 0; i < g_d.doc.groupCount; i++) {
+		HeapFree(GetProcessHeap(), 0, ci); ci = NULL;
+		HeapFree(GetProcessHeap(), 0, hi); hi = NULL;
+		if (!d_group_paths(i, &ci, &hi)) goto memfail;
+		for (j = i + 1; j < g_d.doc.groupCount; j++) {
+			if (strcmp(g_d.doc.groups[i].id, g_d.doc.groups[j].id) == 0) {
+				snprintf(msg, (size_t)cap, "生成组 ID 重复: %s", g_d.doc.groups[i].id);
+				goto done;
+			}
+			if (strcmp(g_d.doc.groups[i].symbolPrefix, g_d.doc.groups[j].symbolPrefix) == 0) {
+				snprintf(msg, (size_t)cap, "生成组符号前缀重复: %s", g_d.doc.groups[i].symbolPrefix);
+				goto done;
+			}
+		}
+		if (strcmp(ci, hi) == 0) {
+			snprintf(msg, (size_t)cap, "输出 .c/.h 路径相同: %s", ci);
+			goto done;
+		}
+		for (j = i + 1; j < g_d.doc.groupCount; j++) {
+			HeapFree(GetProcessHeap(), 0, cj); cj = NULL;
+			HeapFree(GetProcessHeap(), 0, hj); hj = NULL;
+			if (!d_group_paths(j, &cj, &hj)) goto memfail;
+			if (strcmp(ci, cj) == 0 || strcmp(ci, hj) == 0 ||
+			    strcmp(hi, cj) == 0 || strcmp(hi, hj) == 0) {
+				snprintf(msg, (size_t)cap, "生成组输出路径冲突: %s", ci);
+				goto done;
+			}
+		}
+	}
+	for (i = 0; i < g_d.doc.hostCount; i++) {
+		for (j = i + 1; j < g_d.doc.hostCount; j++)
+			if (strcmp(g_d.doc.hosts[i].id, g_d.doc.hosts[j].id) == 0) {
+				snprintf(msg, (size_t)cap, "窗口 ID 重复: %s", g_d.doc.hosts[i].id);
+				goto done;
+			}
+		if (g_d.doc.hosts[i].view < 0 || g_d.doc.hosts[i].view >= g_d.doc.viewCount) {
+			snprintf(msg, (size_t)cap, "宿主未挂载有效视图: %s", g_d.doc.hosts[i].id);
+			goto done;
+		}
+		if (g_d.doc.views[g_d.doc.hosts[i].view].root < 0) {
+			snprintf(msg, (size_t)cap, "视图根节点缺失: %s",
+				g_d.doc.views[g_d.doc.hosts[i].view].id);
+			goto done;
+		}
+		if (g_d.doc.hosts[i].group >= 0 &&
+		    g_d.doc.views[g_d.doc.hosts[i].view].group != g_d.doc.hosts[i].group) {
+			snprintf(msg, (size_t)cap, "宿主与视图必须属于同一生成组: %s", g_d.doc.hosts[i].id);
+			goto done;
+		}
+		if (g_d.doc.hosts[i].group < 0) {
+			sym = UiDesign_SymbolAlloc(g_d.doc.hosts[i].id);
+			wc = sym ? d_with_suffix(sym, ".ui.c") : NULL;
+			wh = sym ? d_with_suffix(sym, ".ui.h") : NULL;
+			if (!wc || !wh) goto memfail;
+			for (j = 0; j < g_d.doc.groupCount; j++) {
+				HeapFree(GetProcessHeap(), 0, cj); cj = NULL;
+				HeapFree(GetProcessHeap(), 0, hj); hj = NULL;
+				if (!d_group_paths(j, &cj, &hj)) goto memfail;
+				if (strcmp(wc, cj) == 0 || strcmp(wc, hj) == 0 ||
+				    strcmp(wh, cj) == 0 || strcmp(wh, hj) == 0) {
+					snprintf(msg, (size_t)cap, "未分组窗口输出与生成组冲突: %s", wc);
+					goto done;
+				}
+			}
+			for (j = 0; j < i; j++) {
+				if (g_d.doc.hosts[j].group >= 0) continue;
+				HeapFree(GetProcessHeap(), 0, sym2); sym2 = NULL;
+				HeapFree(GetProcessHeap(), 0, cj); cj = NULL;
+				HeapFree(GetProcessHeap(), 0, hj); hj = NULL;
+				sym2 = UiDesign_SymbolAlloc(g_d.doc.hosts[j].id);
+				cj = sym2 ? d_with_suffix(sym2, ".ui.c") : NULL;
+				hj = sym2 ? d_with_suffix(sym2, ".ui.h") : NULL;
+				if (!cj || !hj) goto memfail;
+				if (strcmp(wc, cj) == 0 || strcmp(wc, hj) == 0 ||
+				    strcmp(wh, cj) == 0 || strcmp(wh, hj) == 0) {
+					snprintf(msg, (size_t)cap, "未分组窗口输出冲突: %s", wc);
+					goto done;
+				}
+			}
+			HeapFree(GetProcessHeap(), 0, sym); sym = NULL;
+			HeapFree(GetProcessHeap(), 0, wc); wc = NULL;
+			HeapFree(GetProcessHeap(), 0, wh); wh = NULL;
+		}
+		n = 0;
+		d_collect_nodes(&g_d.doc, g_d.doc.views[g_d.doc.hosts[i].view].root,
+			list, g_d.doc.nodeCount, &n);
+		for (j = 0; j < n; j++)
+			for (k = j + 1; k < n; k++)
+				if (strcmp(g_d.doc.nodes[list[j]].id, g_d.doc.nodes[list[k]].id) == 0) {
+					snprintf(msg, (size_t)cap, "组件 ID 重复: %s", g_d.doc.nodes[list[j]].id);
+					goto done;
+				}
+	}
+	for (i = 0; i < g_d.doc.viewCount; i++) {
+		for (j = i + 1; j < g_d.doc.viewCount; j++)
+			if (strcmp(g_d.doc.views[i].id, g_d.doc.views[j].id) == 0) {
+				snprintf(msg, (size_t)cap, "视图 ID 重复: %s", g_d.doc.views[i].id);
+				goto done;
+			}
+		if (g_d.doc.views[i].root < 0) {
+			snprintf(msg, (size_t)cap, "视图根节点缺失: %s", g_d.doc.views[i].id);
+			goto done;
+		}
+		n = 0;
+		d_collect_nodes(&g_d.doc, g_d.doc.views[i].root, list, g_d.doc.nodeCount, &n);
+		for (j = 0; j < n; j++)
+			for (k = j + 1; k < n; k++)
+				if (strcmp(g_d.doc.nodes[list[j]].id, g_d.doc.nodes[list[k]].id) == 0) {
+					snprintf(msg, (size_t)cap, "组件 ID 重复: %s", g_d.doc.nodes[list[j]].id);
+					goto done;
+				}
+	}
+	msg[0] = 0;
+	for (i = 0; i < g_d.doc.nodeCount; i++) {
+		UiDesignNode *tn = &g_d.doc.nodes[i];
+		int j2, isRoot = 0;
+		for (j2 = 0; j2 < g_d.doc.viewCount; j2++)
+			if (g_d.doc.views[j2].root == i) isRoot = 1;
+		if (tn->parent < 0) {
+			if (isRoot && tn->type == UI_DN_RADIO) {
+				snprintf(msg, (size_t)cap, "单选项不能作为根节点: %s", tn->id);
+				goto done;
+			}
+			continue;    /* 已删除的分离节点不参与结构校验 */
+		}
+		if (tn->parent >= g_d.doc.nodeCount ||
+		    !UiDesign_CanParent(g_d.doc.nodes[tn->parent].type, tn->type)) {
+			snprintf(msg, (size_t)cap, "节点父容器不合法: %s", tn->id);
+			goto done;
+		}
+		if (tn->type == UI_DN_RADIO && tn->radioGroupUid &&
+		    UiDesign_RadioGroupFind(&g_d.doc, tn->radioGroupUid) < 0 && !msg[0])
+			snprintf(msg, (size_t)cap, "选项引用了不存在的单选组: %s", tn->id);
+		if (tn->type != UI_DN_TABS || tn->parent < 0) continue;
+		if (tn->selected < -1 || tn->selected >= tn->childCount) {
+			UiDesign_TabsNormalize(&g_d.doc, i);
+			g_d.doc.dirty = 1;
+		}
+		if (tn->childCount == 0 && !msg[0])
+			snprintf(msg, (size_t)cap, "标签页无页面: %s", tn->id);
+		for (j2 = 0; j2 < tn->childCount; j2++)
+			if (!UiDesign_IsContainer(g_d.doc.nodes[tn->children[j2]].type) && !msg[0]) {
+				snprintf(msg, (size_t)cap, "标签页含非容器页: %s", g_d.doc.nodes[tn->children[j2]].name);
+				break;
+			}
+	}
+	ok = 1;
+	goto done;
+memfail:
+	snprintf(msg, (size_t)cap, "校验失败: 内存不足");
+done:
+	HeapFree(GetProcessHeap(), 0, list);
+	HeapFree(GetProcessHeap(), 0, ci); HeapFree(GetProcessHeap(), 0, hi);
+	HeapFree(GetProcessHeap(), 0, cj); HeapFree(GetProcessHeap(), 0, hj);
+	HeapFree(GetProcessHeap(), 0, sym); HeapFree(GetProcessHeap(), 0, sym2);
+	HeapFree(GetProcessHeap(), 0, wc); HeapFree(GetProcessHeap(), 0, wh);
+	return ok;
+}
+
+static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
+{
+	UiTheme *t = &g_d.app->theme;
+	UiDesignNode *n = d_selnode();
+	static const char *const wLabels[2] = { "固定", "填充" };
+	static const char *const hLabels[2] = { "固定", "填充" };
+	static const char *const aLabels[3] = { "起点", "居中", "末端" };
+	static const char *const kLabels[4] = { "列", "行", "Grid", "自由" };
+	int c;
+	if (!n) return y;
+	Gfx_Text(g_d.app->gfx, t->fLabel, "布局约束",
+		Ui_Rect(panel.x + 4, y, 120, 18), t->text2, GFX_TEXT_VCENTER);
+	y += 22;
+	Gfx_Text(g_d.app->gfx, t->fSmall, "宽",
+		Ui_Rect(panel.x + 4, y, 26, 26), t->text3, GFX_TEXT_VCENTER);
+	UiButtonGroup_SetSelected(&g_d.constraintW, d_mode_index(n->wMode));
+	c = UiButtonGroup_Draw(ui, &g_d.constraintW,
+		Ui_Rect(panel.x + 32, y, panel.w - 36, 26), wLabels, NULL, NULL,
+		UI_BTN_PRIMARY);
+	if (c >= 0) {
+		n->wMode = c ? UI_DN_SIZE_FILL : UI_DN_SIZE_FIXED;
+		g_d.doc.dirty = 1;
+		g_d.layoutReady = 0;
+		d_undo_push();
+		UiApp_Invalidate(g_d.app);
+	}
+	y += 30;
+	Gfx_Text(g_d.app->gfx, t->fSmall, "高",
+		Ui_Rect(panel.x + 4, y, 26, 26), t->text3, GFX_TEXT_VCENTER);
+	UiButtonGroup_SetSelected(&g_d.constraintH, d_mode_index(n->hMode));
+	c = UiButtonGroup_Draw(ui, &g_d.constraintH,
+		Ui_Rect(panel.x + 32, y, panel.w - 36, 26), hLabels, NULL, NULL,
+		UI_BTN_PRIMARY);
+	if (c >= 0) {
+		n->hMode = c ? UI_DN_SIZE_FILL : UI_DN_SIZE_FIXED;
+		g_d.doc.dirty = 1;
+		g_d.layoutReady = 0;
+		d_undo_push();
+		UiApp_Invalidate(g_d.app);
+	}
+	y += 30;
+	Gfx_Text(g_d.app->gfx, t->fSmall, "对齐",
+		Ui_Rect(panel.x + 4, y, 42, 26), t->text3, GFX_TEXT_VCENTER);
+	UiButtonGroup_SetSelected(&g_d.constraintAlign, n->align);
+	c = UiButtonGroup_Draw(ui, &g_d.constraintAlign,
+		Ui_Rect(panel.x + 46, y, panel.w - 50, 26), aLabels, NULL,
+		NULL, UI_BTN_PRIMARY);
+	if (c >= 0) { n->align = c; g_d.doc.dirty = 1; g_d.layoutReady = 0; d_undo_push(); UiApp_Invalidate(g_d.app); }
+	y += 30;
+	if (UiDesign_IsContainer(n->type)) {
+		int kind = n->type == UI_DN_ABSOLUTE ? 3
+			: (n->type == UI_DN_ROW ? 1 : (n->type == UI_DN_GRID ? 2 : 0));
+		Gfx_Text(g_d.app->gfx, t->fSmall, "容器",
+			Ui_Rect(panel.x + 4, y, 42, 26), t->text3, GFX_TEXT_VCENTER);
+		UiButtonGroup_SetSelected(&g_d.constraintKind, kind);
+		c = UiButtonGroup_Draw(ui, &g_d.constraintKind,
+			Ui_Rect(panel.x + 46, y, panel.w - 50, 26), kLabels, NULL, NULL,
+			UI_BTN_PRIMARY);
+		if (c >= 0) {
+			int types[4] = { UI_DN_COLUMN, UI_DN_ROW, UI_DN_GRID, UI_DN_ABSOLUTE };
+			if (n->type != types[c]) {
+				n->type = types[c];
+				if (n->type == UI_DN_GRID) d_grid_defaults(n);
+				g_d.doc.dirty = 1;
+				g_d.layoutReady = 0;
+				d_undo_push();
+				UiApp_Invalidate(g_d.app);
+			}
+		}
+		y += 32;
+	}
+	return y;
+}
+
+static void d_do_align(int action)
+{
+	int *list, n, i, j;
+	float minX = 0, maxX = 0, minY = 0, maxY = 0;
+	if (!g_d.layoutReady) d_layout_current();
+	g_d.dragListN = 0;
+	d_drag_begin(g_d.selNode);
+	list = (int *)HeapAlloc(GetProcessHeap(), 0,
+		(SIZE_T)(g_d.dragListN > 0 ? g_d.dragListN : 1) * sizeof(*list));
+	if (!list) return;
+	for (n = 0; n < g_d.dragListN; n++) list[n] = g_d.dragList[n].idx;
+	if (n < 2) {
+		HeapFree(GetProcessHeap(), 0, list);
+		d_status("对齐需要至少两个自由布局组件");
+		return;
+	}
+	minX = g_d.rects[list[0]].x;
+	maxX = minX + g_d.rects[list[0]].w;
+	minY = g_d.rects[list[0]].y;
+	maxY = minY + g_d.rects[list[0]].h;
+	for (i = 1; i < n; i++) {
+		UiRect r = g_d.rects[list[i]];
+		if (r.x < minX) minX = r.x;
+		if (r.x + r.w > maxX) maxX = r.x + r.w;
+		if (r.y < minY) minY = r.y;
+		if (r.y + r.h > maxY) maxY = r.y + r.h;
+	}
+	if (action >= 6) {
+		/* 分布: 首尾不动, 中间按中心等距. */
+		if (n < 3) {
+			HeapFree(GetProcessHeap(), 0, list);
+			d_status("分布需要至少三个组件");
+			return;
+		}
+		for (i = 1; i < n; i++) {
+			int k = list[i];
+			for (j = i; j > 0; j--) {
+				UiRect a = g_d.rects[list[j - 1]], b = g_d.rects[list[j]];
+				float av = action == 6 ? a.x : a.y;
+				float bv = action == 6 ? b.x : b.y;
+				if (av <= bv) break;
+				list[j - 1] = list[j];
+				list[j] = k;
+			}
+		}
+		{
+			UiRect fr = g_d.rects[list[0]], lr = g_d.rects[list[n - 1]];
+			float c0 = action == 6 ? fr.x + fr.w * 0.5f : fr.y + fr.h * 0.5f;
+			float c1 = action == 6 ? lr.x + lr.w * 0.5f : lr.y + lr.h * 0.5f;
+			float step = (c1 - c0) / (float)(n - 1);
+			for (i = 1; i < n - 1; i++) {
+				int idx = list[i];
+				UiDesignNode *nd = &g_d.doc.nodes[idx];
+				int parent = d_layout_parent(idx);
+				UiRect pr = g_d.rects[parent];
+				float inner = action == 6
+					? pr.x + g_d.doc.nodes[parent].padding[0]
+					: pr.y + g_d.doc.nodes[parent].padding[1];
+				float c = c0 + step * (float)i;
+				if (action == 6) nd->x = c - g_d.rects[idx].w * 0.5f - inner;
+				else nd->y = c - g_d.rects[idx].h * 0.5f - inner;
+			}
+		}
+	} else {
+		for (i = 0; i < n; i++) {
+			int idx = list[i];
+			UiDesignNode *nd = &g_d.doc.nodes[idx];
+			int parent = d_layout_parent(idx);
+			UiRect pr = g_d.rects[parent];
+			float innerX = pr.x + g_d.doc.nodes[parent].padding[0];
+			float innerY = pr.y + g_d.doc.nodes[parent].padding[1];
+			UiRect r = g_d.rects[idx];
+			if (action == 0) nd->x = minX - innerX;
+			else if (action == 1) nd->x = (minX + maxX - r.w) * 0.5f - innerX;
+			else if (action == 2) nd->x = maxX - r.w - innerX;
+			else if (action == 3) nd->y = minY - innerY;
+			else if (action == 4) nd->y = (minY + maxY - r.h) * 0.5f - innerY;
+			else if (action == 5) nd->y = maxY - r.h - innerY;
+		}
+	}
+	HeapFree(GetProcessHeap(), 0, list);
+	g_d.doc.dirty = 1;
+	g_d.layoutReady = 0;
+	d_undo_push();
+	d_status(action >= 6 ? "已分布组件" : "已对齐组件");
+	UiApp_Invalidate(g_d.app);
+}
+
+void d_draw_props(void)
+{
+	UiTheme *t = &g_d.app->theme;
+	UiContext *ui = &g_d.app->ui;
+	Gfx *g = g_d.app->gfx;
+	UiRect panel = Ui_Rect(g_d.app->w - RIGHT_W - 10,
+		TOP_H + PALETTE_H + GAP, RIGHT_W,
+		g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2);
+	UiRect props = Ui_Rect(panel.x + 8, panel.y + 40, panel.w - 16, panel.h - 48);
+	float y;
+	int i;
+
+	/* 属性行不再对应某个 Radio 时, 收起遗留的下拉弹层. */
+	if (g_d.propRgReady && UiPopupManager_IsOpen(&g_d.pm, g_d.propRgSelect.id)) {
+		UiDesignNode *rn = d_selnode();
+		if (g_d.propsTab != 0 || g_d.selKind != DSEL_NODE || !rn ||
+		    rn->type != UI_DN_RADIO || g_d.selNode != g_d.propRgNode)
+			UiPopupManager_Close(&g_d.pm, ui);
+	}
+
+	Ui_Panel(ui, panel);
+	{
+		UiRect tab1 = Ui_Rect(panel.x + 8, panel.y + 6, 90, 28);
+		UiRect tab2 = Ui_Rect(panel.x + 104, panel.y + 6, 100, 28);
+		UiWidgetState s1 = Ui_StateInstant(ui, Ui_Id("dsn.tabprop", 0, 0), tab1, 1);
+		UiWidgetState s2 = Ui_StateInstant(ui, Ui_Id("dsn.tabcomp", 0, 0), tab2, 1);
+		if (g_d.propsTab == 0) Gfx_FillRoundRect(g, tab1, 5, t->primary.soft);
+		else if (s1.hovered) Gfx_FillRoundRect(g, tab1, 5, t->rowOn);
+		if (g_d.propsTab == 1) Gfx_FillRoundRect(g, tab2, 5, t->primary.soft);
+		else if (s2.hovered) Gfx_FillRoundRect(g, tab2, 5, t->rowOn);
+		Gfx_Text(g, t->fSmall, "属性", tab1, t->text2, GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
+		Gfx_Text(g, t->fSmall, "组件表", tab2, t->text2, GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
+		if (ui->clicked == Ui_Id("dsn.tabprop", 0, 0)) { d_after_edit(); g_d.propsTab = 0; }
+		if (ui->clicked == Ui_Id("dsn.tabcomp", 0, 0)) { d_after_edit(); g_d.propsTab = 1; }
+	}
+	if (g_d.propsTab == 1) {
+		int root = d_view_root();
+		int *list, count = 0;
+		y = props.y - (float)g_d.propScroll;
+		if (root < 0) {
+			Gfx_Text(g, t->fSmall, "当前视图没有组件", props, t->text4,
+				GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
+			return;
+		}
+		list = (int *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)g_d.doc.nodeCount * sizeof(*list));
+		if (!list) return;
+		d_collect_nodes(&g_d.doc, root, list, g_d.doc.nodeCount, &count);
+		Gfx_PushClip(g, props);
+		for (i = 0; i < count && y + 22 < props.y + props.h; i++) {
+			int ni = list[i];
+			UiDesignNode *nd = &g_d.doc.nodes[ni];
+			UiRect rc;
+			UiWidgetState st;
+			char b[160];
+			rc = Ui_Rect(props.x, y, props.w, 22);
+			st = Ui_StateInstant(ui, Ui_IdIndex("dsn.comp", ni, 0, 0), rc, 1);
+			if (d_sel_has(ni))
+				Gfx_FillRoundRect(g, rc, 4, t->primary.soft);
+			else if (st.hovered) Gfx_FillRoundRect(g, rc, 4, t->rowOn);
+			snprintf(b, sizeof(b), "%-10.10s  %s", nd->id, UiDesign_TypeName(nd->type));
+			Gfx_Text(g, t->fSmall, b, Ui_Rect(rc.x + 6, rc.y, rc.w - 8, rc.h),
+				t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+			if (ui->clicked == Ui_IdIndex("dsn.comp", ni, 0, 0)) {
+				if (GetKeyState(VK_CONTROL) & 0x8000) d_sel_toggle(ni);
+				else d_sel_single(ni);
+				UiApp_Invalidate(g_d.app);
+			}
+			y += 22;
+		}
+		Gfx_PopClip(g);
+		HeapFree(GetProcessHeap(), 0, list);
+		g_d.propContentH = (int)(y - (props.y - (float)g_d.propScroll));
+		if (g_d.propContentH <= (int)props.h) g_d.propScroll = 0;
+		return;
+	}
+
+	if (g_d.propsTab == 0 && g_d.selSetN > 1) {
+		static const char *const aLabels[6] = { "左", "水平", "右", "上", "垂直", "下" };
+		static const char *const dLabels[2] = { "横向分布", "纵向分布" };
+		char b[64];
+		int c;
+		g_d.propN = 0;
+		snprintf(b, sizeof(b), "已选 %d 个组件", g_d.selSetN);
+		Gfx_Text(g, t->fLabel, b,
+			Ui_Rect(props.x, props.y, props.w, 22), t->text2,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		UiButtonGroup_SetSelected(&g_d.multiAlign, -1);
+		c = UiButtonGroup_Draw(ui, &g_d.multiAlign,
+			Ui_Rect(props.x, props.y + 26, props.w, 26), aLabels,
+			NULL, NULL, UI_BTN_PRIMARY);
+		if (c >= 0) d_do_align(c);
+		UiButtonGroup_SetSelected(&g_d.multiDist, -1);
+		c = UiButtonGroup_Draw(ui, &g_d.multiDist,
+			Ui_Rect(props.x, props.y + 58, props.w, 26), dLabels,
+			NULL, NULL, UI_BTN_PRIMARY);
+		if (c >= 0) d_do_align(6 + c);
+		Gfx_Text(g, t->fMini, "对齐/分布作用于自由布局子项",
+			Ui_Rect(props.x, props.y + 90, props.w, 16), t->text4,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		g_d.propContentH = 110;
+		g_d.propScroll = 0;
+		return;
+	}
+
+	d_build_props();
+	if (g_d.editActive && !g_d.editMultiline) UiInput_BeginFrame(&g_d.propForm);
+	Gfx_PushClip(g, props);
+	y = props.y - (float)g_d.propScroll;
+	if (g_d.selKind == DSEL_NODE && d_selnode())
+		y = d_draw_constraints(ui, props, y);
+	{
+		int lastSec = -1;
+		for (i = 0; i < g_d.propN; i++) {
+			DProp *p = &g_d.props[i];
+			UiRect rr = Ui_Rect(props.x, y, props.w, PROP_ROW_H);
+			UiRect vr = Ui_Rect(props.x + 128, y + 2, props.w - 132, PROP_ROW_H - 4);
+			UiWidgetState st;
+			UiId rid = Ui_IdIndex("dsn.proprow", p->key, 0, 0);
+			if (p->sec != lastSec) {
+				UiRect hr = Ui_Rect(props.x, y, props.w, PROP_SEC_H);
+				UiId hid = Ui_IdIndex("dsn.propsec", p->sec, 0, 0);
+				UiWidgetState hs = Ui_StateInstant(ui, hid, hr, 1);
+				lastSec = p->sec;
+				g_d.propRowRc[i] = Ui_Rect(0, 0, 0, 0);
+				if (hs.hovered) Gfx_FillRoundRect(g, hr, 4.0f, t->rowOn);
+				if (g_d.secCollapsed[p->sec])
+					Gfx_FillTriangle(g, hr.x + 8, hr.y + 8, hr.x + 8, hr.y + 16,
+						hr.x + 14, hr.y + 12, t->text3);
+				else
+					Gfx_FillTriangle(g, hr.x + 7, hr.y + 10, hr.x + 15, hr.y + 10,
+						hr.x + 11, hr.y + 16, t->text3);
+				Gfx_Text(g, t->fSmall, d_sec_title(p->sec),
+					Ui_Rect(hr.x + 22, hr.y, hr.w - 26, hr.h), t->text2,
+					GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+				if (ui->clicked == hid) {
+					d_after_edit();
+					g_d.secCollapsed[p->sec] = !g_d.secCollapsed[p->sec];
+					UiApp_Invalidate(g_d.app);
+				}
+				y += PROP_SEC_H;
+				rr = Ui_Rect(props.x, y, props.w, PROP_ROW_H);
+				vr = Ui_Rect(props.x + 128, y + 2, props.w - 132, PROP_ROW_H - 4);
+			}
+			float rowH = g_d.editActive && g_d.editMultiline &&
+				g_d.editKey == p->key ? 120.0f : PROP_ROW_H;
+			rr.h = rowH;
+			vr.h = rowH - 4.0f;
+			g_d.propRowRc[i] = rr;
+			if (y > props.y + props.h) break;
+			if (g_d.secCollapsed[p->sec]) {
+				g_d.propRowRc[i] = Ui_Rect(0, 0, 0, 0);
+				continue;
+			}
+			st = Ui_StateInstant(ui, rid, rr, 1);
+			if (st.hovered) Gfx_FillRoundRect(g, rr, 4.0f, t->rowOn);
+			Gfx_Text(g, t->fSmall, p->label,
+				Ui_Rect(rr.x + 4, rr.y, 120, rr.h), t->text3,
+				GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+			if (p->kind == DPK_COLOR) {
+				UiDesignNode *cn = d_selnode();
+				int isBg = p->key == DK_N_BGCOLOR;
+				UiColorSelect *cs = isBg ? &g_d.propColorBg : &g_d.propColor;
+				int *syncNode = isBg ? &g_d.propColorBgNode : &g_d.propColorNode;
+				unsigned cur = cn ? (isBg ? cn->bgColor : cn->color) : 0;
+				if (cn && g_d.propColorReady && g_d.propColorBgReady) {
+					/* Draw 会把 changed 清零; 先留存拖动/输入产生的变化.
+					 * committed 由应用读取后清 0, 覆盖松手/关闭提交. */
+					int wasChanged = cs->changed;
+					int drew = 0;
+					if (*syncNode != g_d.selNode) {
+						UiColorSelect_SetColor(cs, cur);
+						*syncNode = g_d.selNode;
+					}
+					drew = UiColorSelect_Draw(cs, &g_d.pm, ui, vr, cn->enabled);
+					if (drew || wasChanged || cs->committed) {
+						unsigned c = UiColorSelect_GetColor(cs);
+						unsigned old = isBg ? cn->bgColor : cn->color;
+						if (c != old) {
+							if (isBg) cn->bgColor = c;
+							else cn->color = c;
+							g_d.doc.dirty = 1;
+							UiApp_Invalidate(g_d.app);
+						}
+					}
+				}
+				y += PROP_ROW_H;
+				continue;
+			}
+			if (p->key == DK_N_RADIOGROUP) {
+				UiDesignNode *rn = d_selnode();
+				if (rn && rn->type == UI_DN_RADIO && g_d.propRgReady) {
+					int ei = d_rg_combo_index(rn->owner,
+						d_node_group_index(g_d.selNode));
+					g_d.propRgNode = g_d.selNode;
+					UiSelect_SetSelected(&g_d.propRgSelect, ei);
+					Ui_Select(&g_d.propRgSelect, &g_d.pm, ui, vr,
+						"未分组", 1);
+				}
+				y += PROP_ROW_H;
+				continue;
+			}
+			if (!(g_d.editActive && g_d.editKey == p->key)) {
+				int eventRow = p->kind == DPK_TEXT &&
+					(p->key == DK_N_CLICK || p->key == DK_N_CHANGE ||
+					 p->key == DK_RG_CHANGE);
+				Gfx_FillRoundRect(g, vr, 4.0f, t->inputBg);
+				Gfx_StrokeRoundRect(g, vr, 4.0f, t->inputBorder, 1.0f);
+				Gfx_Text(g, t->fSmall, p->value,
+					Ui_Rect(vr.x + 6, vr.y, vr.w - (eventRow ? 34.0f : 12.0f), vr.h),
+					t->text, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+				if (eventRow) {
+					UiRect jr = Ui_Rect(vr.x + vr.w - 24, vr.y + 2, 20, vr.h - 4);
+					UiId jid = Ui_IdIndex("dsn.propjump", p->key, 0, 0);
+					UiWidgetState js = Ui_StateInstant(ui, jid, jr, 1);
+					if (js.hovered) Gfx_FillRoundRect(g, jr, 3.0f, t->rowOn);
+					Gfx_Text(g, t->fSmall, "→", jr, t->text3,
+						GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
+					if (ui->clicked == jid) d_code_jump_action(p->value);
+				}
+			}
+			if (ui->clicked == rid && !(g_d.editActive && g_d.editKey == p->key))
+				d_prop_start_edit(i);
+			y += rowH;
+		}
+	}
+	if (g_d.editActive) {
+		for (i = 0; i < g_d.propN; i++) {
+			if (g_d.props[i].key == g_d.editKey) {
+				UiRect vr = Ui_Rect(props.x + 128, g_d.propRowRc[i].y + 2,
+					props.w - 132, g_d.editMultiline ? 116.0f : PROP_ROW_H - 4.0f);
+				if (g_d.editMultiline)
+					Ui_TextArea(&g_d.propOptionsForm, ui, vr, 1);
+				else {
+					UiInput_SetRect(&g_d.propForm, 0, vr);
+					UiInput_Draw(&g_d.propForm, 0);
+				}
+				break;
+			}
+		}
+		d_prop_apply_edit();
+	}
+	Gfx_PopClip(g);
+	g_d.propContentH = (int)(y - (props.y - (float)g_d.propScroll));
+	if (g_d.propContentH > (int)props.h) {
+		int max = g_d.propContentH - (int)props.h;
+		if (g_d.propScroll > max) g_d.propScroll = max;
+	} else {
+		g_d.propScroll = 0;
+	}
+}
+
+void d_draw_status(void)
+{
+	UiTheme *t = &g_d.app->theme;
+	Gfx *g = g_d.app->gfx;
+	UiRect bar = Ui_Rect(0, g_d.app->h - STATUS_H, g_d.app->w, STATUS_H);
+	char b[520];
+	snprintf(b, sizeof(b), "%s%s  ·  Ctrl+滚轮缩放 %d%%  ·  空格+拖动平移  ·  Ctrl+G 生成",
+		g_d.status[0] ? g_d.status : "就绪",
+		g_d.preview ? "  [预览]" : "", (int)(g_d.zoom * 100.0f + 0.5f));
+	Gfx_FillRoundRectCorners(g, bar,
+		Gfx_Corners(0, 0, t->windowRadius, t->windowRadius), t->frame);
+	Gfx_Line(g, 0, bar.y, g_d.app->w, bar.y, t->border, 1.0f);
+	Gfx_Text(g, t->fSmall, b,
+		Ui_Rect(12, bar.y, g_d.app->w - 24, bar.h), t->text3,
+		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+}
+
+void d_draw_gen_preview(void)
+{
+	UiTheme *t = &g_d.app->theme;
+	Gfx *g = g_d.app->gfx;
+	UiContext *ui = &g_d.app->ui;
+	UiRect card;
+	float w = 560.0f, h, y;
+	int i, rows;
+	char b[320];
+	if (!g_d.genPreview) return;
+	rows = g_d.genFileN < 10 ? g_d.genFileN : 10;
+	h = 108.0f + (float)rows * 24.0f + 58.0f;
+	card = Ui_Rect((g_d.app->w - w) * 0.5f, (g_d.app->h - h) * 0.5f, w, h);
+	Gfx_FillRect(g, Ui_Rect(0, 0, g_d.app->w, g_d.app->h), 0x66000000);
+	Gfx_FillRoundRect(g, card, 10.0f, t->card);
+	Gfx_StrokeRoundRect(g, card, 10.0f, t->border, 1.0f);
+	Gfx_Text(g, t->fBig, "生成预览",
+		Ui_Rect(card.x + 20, card.y + 14, card.w - 40, 30), t->text,
+		GFX_TEXT_VCENTER);
+	Gfx_Text(g, t->fSmall, g_d.status,
+		Ui_Rect(card.x + 20, card.y + 46, card.w - 40, 20), t->text3,
+		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	y = card.y + 76;
+	for (i = 0; i < rows; i++) {
+		UiDesignGenFile *f = &g_d.genFiles[i];
+		const char *st;
+		GfxColor sc;
+		if (f->status == 0) { st = "新增"; sc = t->green; }
+		else if (f->status == 1) { st = "更新"; sc = t->orange; }
+		else { st = "未变"; sc = t->text4; }
+		Gfx_Text(g, t->fSmall, f->name,
+			Ui_Rect(card.x + 20, y, card.w - 200, 22), t->text,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (f->status == 0)
+			snprintf(b, sizeof(b), "%s  %d 行", st, f->newLines);
+		else if (f->status == 1)
+			snprintf(b, sizeof(b), "%s  +%d -%d 行", st, f->added, f->removed);
+		else
+			snprintf(b, sizeof(b), "%s  %d 行", st, f->newLines);
+		Gfx_Text(g, t->fSmall, b,
+			Ui_Rect(card.x + card.w - 176, y, 156, 22), sc,
+			GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
+		y += 24.0f;
+	}
+	if (g_d.genFileN > rows) {
+		snprintf(b, sizeof(b), "… 另有 %d 个文件", g_d.genFileN - rows);
+		Gfx_Text(g, t->fSmall, b,
+			Ui_Rect(card.x + 20, y, card.w - 40, 20), t->text4,
+			GFX_TEXT_VCENTER);
+	}
+	{
+		UiRect rc = Ui_Rect(card.x + card.w - 196, card.y + card.h - 46, 88, 32);
+		UiRect rb = Ui_Rect(card.x + card.w - 100, card.y + card.h - 46, 84, 32);
+		if (Ui_Button(ui, Ui_Id("dsn.gen.cancel", 0, 0), rc, "取消",
+			UI_BTYPE_DEFAULT, 1)) {
+			g_d.genPreview = 0;
+			UiApp_Invalidate(g_d.app);
+		}
+		if (Ui_Button(ui, Ui_Id("dsn.gen.ok", 0, 0), rb, "生成",
+			UI_BTYPE_PRIMARY, 1))
+			d_generate_commit();
+	}
+}
+

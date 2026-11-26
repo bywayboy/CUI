@@ -47,7 +47,7 @@ $grainTime = if (Test-Path $grain) { (Get-Item $grain).LastWriteTimeUtc } else {
 
 $sources = @()
 $sources += Get-ChildItem (Join-Path $root 'src') -Recurse -Include *.c, *.cpp
-$sources += Get-ChildItem (Join-Path $root 'samples') -Filter *.c
+$sources += Get-ChildItem (Join-Path $root 'samples') -Recurse -Filter *.c
 $sources += Get-ChildItem (Join-Path $root 'tests') -Filter *.c
 
 $groups = @{

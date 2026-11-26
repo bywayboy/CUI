@@ -1,0 +1,1136 @@
+/*
+ * designer_scaffold.c - 由 .cui 生成可编译的应用工程骨架
+ *
+ * 属于设计器应用层 (模板/工程文件), 不进入 ui_design 运行时.
+ *
+ * 产物所有权:
+ *   app.c/app.h、build.mk、build.cmd、cui_root.txt、README.md、.gitignore、
+ *   res/* 只在缺失时写入 (保留用户修改);
+ *   生成组 .ui.c/.h 由 UiDesign_GenerateAll 每次覆盖.
+ */
+#include "design/designer_internal.h"
+
+void *memcpy(void *d, const void *s, size_t n);
+int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
+
+/* ── 本模块私有分配器/动态字符串 (0CRT) ───────────────────────────── */
+
+static void *sc_alloc(size_t n)
+{
+	return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n);
+}
+
+static void *sc_realloc(void *p, size_t n)
+{
+	if (p) return HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, p, n);
+	return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n);
+}
+
+static void sc_free(void *p)
+{
+	if (p) HeapFree(GetProcessHeap(), 0, p);
+}
+
+static char *sc_strdup(const char *s)
+{
+	size_t n;
+	char *p;
+	if (!s) s = "";
+	n = strlen(s) + 1;
+	p = (char *)sc_alloc(n);
+	if (p) memcpy(p, s, n);
+	return p;
+}
+
+typedef struct ScStr {
+	char *p;
+	int n, cap;
+	int failed;
+} ScStr;
+
+static void ss_init(ScStr *s)
+{
+	ZeroMemory(s, sizeof(*s));
+}
+
+static void ss_free(ScStr *s)
+{
+	sc_free(s->p);
+	ZeroMemory(s, sizeof(*s));
+}
+
+static int ss_reserve(ScStr *s, int need)
+{
+	int nc;
+	char *np;
+	if (s->failed) return 0;
+	if (need <= s->cap) return 1;
+	nc = s->cap > 0 ? s->cap : 512;
+	while (nc < need) {
+		if (nc > 0x3FFFFFFF) { s->failed = 1; return 0; }
+		nc *= 2;
+	}
+	np = (char *)sc_realloc(s->p, (size_t)nc);
+	if (!np) { s->failed = 1; return 0; }
+	s->p = np;
+	s->cap = nc;
+	return 1;
+}
+
+static void ss_add(ScStr *s, const char *text)
+{
+	int n;
+	if (!s || !text || s->failed) return;
+	n = (int)strlen(text);
+	if (!ss_reserve(s, s->n + n + 1)) return;
+	memcpy(s->p + s->n, text, (size_t)n);
+	s->n += n;
+	s->p[s->n] = 0;
+}
+
+static void ss_addf(ScStr *s, const char *fmt, ...)
+{
+	char b[256], *text = b;
+	va_list ap;
+	size_t cap = sizeof(b);
+	int n;
+	if (!s || !fmt || s->failed) return;
+	for (;;) {
+		va_start(ap, fmt);
+		n = vsnprintf(text, cap, fmt, ap);
+		va_end(ap);
+		if (n < 0) { s->failed = 1; break; }
+		if ((size_t)n < cap - 1) break;
+		if (cap > 0x3FFFFFFF) { s->failed = 1; break; }
+		{
+			char *next = (char *)sc_alloc(cap * 2);
+			if (!next) { s->failed = 1; break; }
+			if (text != b) sc_free(text);
+			text = next;
+			cap *= 2;
+		}
+	}
+	if (!s->failed) {
+		if (!ss_reserve(s, s->n + n + 1)) n = -1;
+		else {
+			memcpy(s->p + s->n, text, (size_t)n);
+			s->n += n;
+			s->p[s->n] = 0;
+		}
+	}
+	if (text != b) sc_free(text);
+}
+
+typedef struct ScafSrc {
+	const char *dir;   /* src 下的子目录, "" = src */
+	const char *name;  /* 不含扩展名 */
+} ScafSrc;
+
+/* 纯 UI: 与主工程 CORE_OBJS 的 UI 部分对齐 (不含 net/md/webview/theme_edit). */
+static const ScafSrc kUiSources[] = {
+	{ "lib", "crtstub" }, { "", "edit" }, { "lib", "heap" },
+	{ "", "log" }, { "lib", "mem_avx2" },
+	{ "gfx", "gfx_d2d" },
+	{ "svg", "svg_doc" }, { "ui", "ui_svg_edit" },
+	{ "ui", "ui_anim" }, { "ui", "ui_app" }, { "ui", "ui_button_group" },
+	{ "ui", "ui_color_select" }, { "ui", "ui_context" },
+	{ "ui", "ui_controls" }, { "ui", "ui_datetime" },
+	{ "ui", "ui_datepicker" }, { "ui", "ui_dialog" }, { "ui", "ui_feecard" },
+	{ "ui", "ui_frame" }, { "ui", "ui_fx" }, { "ui", "ui_grid" },
+	{ "ui", "ui_icon" }, { "ui", "ui_image" }, { "ui", "ui_ime" },
+	{ "ui", "ui_input" }, { "ui", "ui_layout" }, { "ui", "ui_loading" },
+	{ "ui", "ui_menu" }, { "ui", "ui_nav" }, { "ui", "ui_pagination" },
+	{ "ui", "ui_paint" }, { "ui", "ui_popup" }, { "ui", "ui_progress" },
+	{ "ui", "ui_qrcode" }, { "ui", "ui_ring_progress" },
+	{ "ui", "ui_scroll" }, { "ui", "ui_select" }, { "ui", "ui_tab" },
+	{ "ui", "ui_textarea" }, { "ui", "ui_theme" }, { "ui", "ui_timer" },
+	{ "ui", "ui_toast" }, { "ui", "ui_tooltip" }, { "ui", "ui_widgets" },
+	{ "ui\\design", "ui_design_util" }, { "ui\\design", "ui_design_model" },
+	{ "ui\\design", "ui_design_json" }, { "ui\\design", "ui_design_io" },
+	{ "ui\\design", "ui_design_layout" },
+	{ "ui\\design", "ui_design_runtime" },
+	{ "ui\\design", "ui_design_codegen" }
+};
+
+static const ScafSrc kNetSources[] = {
+	{ "net", "net_base" }, { "net", "net_tcp" }, { "net", "net_dns" },
+	{ "net", "net_tls" }, { "net", "net_http" }, { "net", "net_ws" },
+	{ "net", "net_ws_server" }, { "net", "net_tls_server" },
+	{ "net", "ui_net" }
+};
+
+/* ── 路径/文本 helper ──────────────────────────────────────────────── */
+
+static wchar_t *scaf_join(const wchar_t *dir, const wchar_t *name)
+{
+	int dl = dir ? lstrlenW(dir) : 0;
+	int nl = name ? lstrlenW(name) : 0;
+	int slash = dl > 0 && dir[dl - 1] != L'\\' && dir[dl - 1] != L'/';
+	wchar_t *out;
+	if (!name || !nl) return NULL;
+	out = (wchar_t *)sc_alloc((size_t)(dl + slash + nl + 1) * sizeof(*out));
+	if (!out) return NULL;
+	if (dl) memcpy(out, dir, (size_t)dl * sizeof(*out));
+	if (slash) out[dl++] = L'\\';
+	memcpy(out + dl, name, (size_t)(nl + 1) * sizeof(*out));
+	return out;
+}
+
+static wchar_t *scaf_wide(const char *s)
+{
+	int n;
+	wchar_t *out;
+	if (!s) s = "";
+	n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+	if (n <= 0) return NULL;
+	out = (wchar_t *)sc_alloc((size_t)n * sizeof(*out));
+	if (!out) return NULL;
+	MultiByteToWideChar(CP_UTF8, 0, s, -1, out, n);
+	return out;
+}
+
+static char *scaf_utf8(const wchar_t *s)
+{
+	int n;
+	char *out;
+	if (!s) s = L"";
+	n = WideCharToMultiByte(CP_UTF8, 0, s, -1, NULL, 0, NULL, NULL);
+	if (n <= 0) return NULL;
+	out = (char *)sc_alloc((size_t)n);
+	if (!out) return NULL;
+	WideCharToMultiByte(CP_UTF8, 0, s, -1, out, n, NULL, NULL);
+	return out;
+}
+
+static int scaf_mkdirs(const wchar_t *path)
+{
+	wchar_t *tmp;
+	int i, n;
+	if (!path || !path[0]) return 0;
+	n = lstrlenW(path);
+	tmp = (wchar_t *)sc_alloc((size_t)(n + 1) * sizeof(*tmp));
+	if (!tmp) return 0;
+	memcpy(tmp, path, (size_t)(n + 1) * sizeof(*tmp));
+	for (i = 0; i < n; i++) {
+		if (tmp[i] != L'\\' && tmp[i] != L'/') continue;
+		if (i == 2 && tmp[1] == L':') continue;   /* 盘符 */
+		tmp[i] = 0;
+		if (tmp[0]) CreateDirectoryW(tmp, NULL);
+		tmp[i] = L'\\';
+	}
+	if (CreateDirectoryW(tmp, NULL) ||
+	    GetLastError() == ERROR_ALREADY_EXISTS) {
+		sc_free(tmp);
+		return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+	}
+	sc_free(tmp);
+	return 0;
+}
+
+static int scaf_exists(const wchar_t *path)
+{
+	return path && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static int scaf_write_file(const wchar_t *path, const char *text, int len)
+{
+	HANDLE h;
+	DWORD wrote = 0;
+	if (!path || !text || len < 0) return 0;
+	h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return 0;
+	if (len && !WriteFile(h, text, (DWORD)len, &wrote, NULL)) {
+		CloseHandle(h);
+		return 0;
+	}
+	CloseHandle(h);
+	return (int)wrote == len;
+}
+
+static int scaf_put(ScStr *s, const wchar_t *path, int overwrite,
+	int *wrote, int *skipped)
+{
+	if (scaf_exists(path)) {
+		if (!overwrite) {
+			(*skipped)++;
+			return 1;
+		}
+	}
+	if (!scaf_write_file(path, s->p ? s->p : "", s->n)) return 0;
+	(*wrote)++;
+	return 1;
+}
+
+static int scaf_copy(const wchar_t *src, const wchar_t *dst,
+	int *wrote, int *skipped)
+{
+	if (scaf_exists(dst)) {
+		(*skipped)++;
+		return 1;
+	}
+	if (!CopyFileW(src, dst, TRUE)) return 0;
+	(*wrote)++;
+	return 1;
+}
+
+static void scaf_add_wliteral(ScStr *s, const char *utf8)
+{
+	int i;
+	ss_add(s, "L\"");
+	for (i = 0; utf8 && utf8[i]; i++) {
+		unsigned char c = (unsigned char)utf8[i];
+		if (c == '"' || c == '\\') {
+			char esc[3];
+			esc[0] = '\\';
+			esc[1] = (char)c;
+			esc[2] = 0;
+			ss_add(s, esc);
+		} else if (c < 32) {
+			ss_add(s, " ");
+		} else {
+			char one[2];
+			one[0] = (char)c;
+			one[1] = 0;
+			ss_add(s, one);
+		}
+	}
+	ss_add(s, "\"");
+}
+
+static char *scaf_sym_alloc(const char *id)
+{
+	char tmp[256];
+	UiDesign_Symbol(id, tmp, (int)sizeof(tmp));
+	return sc_strdup(tmp);
+}
+
+static char *scaf_name_alloc(const char *s, const char *fallback)
+{
+	ScStr n;
+	int i, last = 0;
+	char first;
+	ss_init(&n);
+	if (!s) s = "";
+	for (i = 0; s[i]; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9')) {
+			char one[2];
+			one[0] = (char)c;
+			one[1] = 0;
+			ss_add(&n, one);
+			last = 0;
+		} else if (!last) {
+			ss_add(&n, "_");
+			last = 1;
+		}
+	}
+	while (n.n > 0 && n.p[n.n - 1] == '_') n.p[--n.n] = 0;
+	if (n.n == 0) ss_add(&n, fallback ? fallback : "app");
+	first = n.p[0];
+	if (first >= '0' && first <= '9') {
+		ScStr p;
+		ss_init(&p);
+		ss_add(&p, "App_");
+		ss_add(&p, n.p ? n.p : "");
+		ss_free(&n);
+		return p.p;
+	}
+	return n.p;
+}
+
+/* 工程名 → 生成 exe 名 (与脚手架一致: 非字母数字压成下划线). */
+int d_scaffold_exe_name(const char *name, char *out, int cap)
+{
+	char *n;
+	int ok;
+	if (!out || cap <= 0) return 0;
+	out[0] = 0;
+	n = scaf_name_alloc(name, "app");
+	if (!n) return 0;
+	ok = (int)strlen(n) + 1 <= cap;
+	if (ok) snprintf(out, cap, "%s", n);
+	sc_free(n);
+	return ok;
+}
+
+/* 事件 action → C 标识符 (不以数字开头加前缀, 这里直接加 on_, 开头顶多出 on_1). */
+static char *scaf_ident_alloc(const char *s)
+{
+	ScStr n;
+	int i, last = 0;
+	ss_init(&n);
+	if (!s) s = "";
+	for (i = 0; s[i]; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9')) {
+			char one[2];
+			one[0] = (char)c;
+			one[1] = 0;
+			ss_add(&n, one);
+			last = 0;
+		} else if (!last) {
+			ss_add(&n, "_");
+			last = 1;
+		}
+	}
+	while (n.n > 0 && n.p[n.n - 1] == '_') n.p[--n.n] = 0;
+	if (n.n == 0) ss_add(&n, "action");
+	return n.p;
+}
+
+int d_scaffold_event_fn(const char *action, char *out, int cap)
+{
+	char *id;
+	int n;
+	if (!out || cap <= 0) return 0;
+	id = scaf_ident_alloc(action);
+	if (!id) return 0;
+	n = (int)strlen(id) + 3;
+	if (n + 1 > cap) {
+		sc_free(id);
+		return 0;
+	}
+	snprintf(out, (size_t)cap, "on_%s", id);
+	sc_free(id);
+	return 1;
+}
+
+static void scaf_add_cstr(ScStr *c, const char *s)
+{
+	ss_add(c, "\"");
+	for (; s && *s; s++) {
+		unsigned char ch = (unsigned char)*s;
+		if (ch == '\\' || ch == '"') { char e[3]; e[0] = '\\'; e[1] = (char)ch; e[2] = 0; ss_add(c, e); }
+		else if (ch == '\n') ss_add(c, "\\n");
+		else if (ch == '\r') ss_add(c, "\\r");
+		else if (ch == '\t') ss_add(c, "\\t");
+		else { char one[2]; one[0] = (char)ch; one[1] = 0; ss_add(c, one); }
+	}
+	ss_add(c, "\"");
+}
+
+typedef struct ScafEv {
+	char *id;
+	char *action;
+} ScafEv;
+
+/* 收集 onClick/onChange/RadioGroup onChange, 按归一化后的标识符去重. */
+static ScafEv *scaf_collect_events(const UiDesignDoc *doc, int *outCount)
+{
+	ScafEv *list;
+	int cap = doc->nodeCount + doc->radioGroupCount, n = 0, i;
+	*outCount = 0;
+	if (cap <= 0) return NULL;
+	list = (ScafEv *)sc_alloc((size_t)cap * sizeof(*list));
+	if (!list) return NULL;
+	for (i = 0; i < doc->nodeCount; i++) {
+		const char *acts[2];
+		int k;
+		acts[0] = doc->nodes[i].onClick;
+		acts[1] = doc->nodes[i].onChange;
+		for (k = 0; k < 2; k++) {
+			char *id;
+			int j, dup = 0;
+			if (!acts[k] || !acts[k][0]) continue;
+			id = scaf_ident_alloc(acts[k]);
+			if (!id) continue;
+			for (j = 0; j < n; j++)
+				if (strcmp(list[j].id, id) == 0) dup = 1;
+			if (dup) {
+				sc_free(id);
+				continue;
+			}
+			list[n].id = id;
+			list[n].action = sc_strdup(acts[k]);
+			if (!list[n].action) {
+				sc_free(id);
+				continue;
+			}
+			n++;
+		}
+	}
+	for (i = 0; i < doc->radioGroupCount; i++) {
+		const char *act = doc->radioGroups[i].onChange;
+		char *id;
+		int j, dup = 0;
+		if (!act || !act[0]) continue;
+		id = scaf_ident_alloc(act);
+		if (!id) continue;
+		for (j = 0; j < n; j++)
+			if (strcmp(list[j].id, id) == 0) dup = 1;
+		if (dup) {
+			sc_free(id);
+			continue;
+		}
+		list[n].id = id;
+		list[n].action = sc_strdup(act);
+		if (!list[n].action) {
+			sc_free(id);
+			continue;
+		}
+		n++;
+	}
+	*outCount = n;
+	return list;
+}
+
+static void scaf_free_events(ScafEv *list, int n)
+{
+	int i;
+	if (!list) return;
+	for (i = 0; i < n; i++) {
+		sc_free(list[i].id);
+		sc_free(list[i].action);
+	}
+	sc_free(list);
+}
+
+static char *scaf_host_prefix(const UiDesignDoc *doc, const UiDesignHost *hs)
+{
+	if (hs->group >= 0 && hs->group < doc->groupCount) {
+		const UiDesignGroup *g = &doc->groups[hs->group];
+		return scaf_sym_alloc(g->symbolPrefix[0] ? g->symbolPrefix : g->id);
+	}
+	return scaf_sym_alloc(hs->id);
+}
+
+/* 非主宿主的可编译注释说明 (Dialog 打开/绘制示例、多窗口 TODO). */
+static void scaf_host_notes(ScStr *c, const UiDesignDoc *doc, int mainIdx)
+{
+	int i;
+	for (i = 0; i < doc->hostCount; i++) {
+		const UiDesignHost *hs = &doc->hosts[i];
+		char *prefix, *sym;
+		if (i == mainIdx || hs->view < 0) continue;
+		if (hs->kind == UI_DH_WINDOW) {
+			prefix = scaf_host_prefix(doc, hs);
+			sym = scaf_sym_alloc(hs->id);
+			ss_add(c, "/* TODO: 其它窗口宿主 \"");
+			ss_add(c, hs->name[0] ? hs->name : hs->id);
+			ss_add(c, "\": ");
+			if (prefix && sym) {
+				ss_add(c, prefix); ss_add(c, "_"); ss_add(c, sym);
+				ss_add(c, "_Init/_Draw");
+			}
+			ss_add(c, "; 多窗口需各自 UiDesignInstance. */\n\n");
+			sc_free(prefix); sc_free(sym);
+			continue;
+		}
+		if (hs->kind != UI_DH_DIALOG) continue;
+		prefix = scaf_host_prefix(doc, hs);
+		sym = scaf_sym_alloc(hs->id);
+		ss_add(c, "/* 虚拟 Dialog 宿主 \"");
+		ss_add(c, hs->name[0] ? hs->name : hs->id);
+		ss_add(c, "\": 绑定该宿主的实例里调用\n");
+		if (prefix && sym) {
+			ss_add(c, " *   "); ss_add(c, prefix); ss_add(c, "_"); ss_add(c, sym);
+			ss_add(c, "_DialogOpen(&inst, ownerNodeId);\n");
+			ss_add(c, " *   "); ss_add(c, prefix); ss_add(c, "_"); ss_add(c, sym);
+			ss_add(c, "_DialogDraw(&inst);\n");
+		}
+		ss_add(c, " * 本模板只启动主窗口. */\n\n");
+		sc_free(prefix); sc_free(sym);
+	}
+}
+
+static void scaf_add_path_slash(ScStr *s, const char *path)
+{
+	for (; path && *path; path++) {
+		char one[2];
+		one[0] = (*path == '\\') ? '/' : *path;
+		one[1] = 0;
+		ss_add(s, one);
+	}
+}
+
+/* ── build.mk ──────────────────────────────────────────────────────── */
+
+static void scaf_emit_rule(ScStr *mk, const ScafSrc *src)
+{
+	int is_cpp = strcmp(src->name, "gfx_d2d") == 0;
+	int is_avx2 = strcmp(src->name, "mem_avx2") == 0;
+	ss_addf(mk, "$(OBJ)\\%s.obj: \"$(CUI_ROOT)\\src\\%s%s%s%s\"",
+		src->name, src->dir, src->dir[0] ? "\\" : "", src->name,
+		is_cpp ? ".cpp" : ".c");
+	if (is_cpp) ss_add(mk, " build\\grain_cso.h");
+	ss_add(mk, " $(HEADERS) build.mk\n");
+	ss_addf(mk, "\t@echo [cui] src\\%s%s%s%s\n", src->dir,
+		src->dir[0] ? "\\" : "", src->name, is_cpp ? ".cpp" : ".c");
+	if (is_cpp) {
+		ss_addf(mk, "\t@cl $(CXXFLAGS) \"$(CUI_ROOT)\\src\\%s%s%s.cpp\" /Fo$@\n",
+			src->dir, src->dir[0] ? "\\" : "", src->name);
+	} else if (is_avx2) {
+		ss_addf(mk, "\t@cl $(CFLAGS) /arch:AVX2 \"$(CUI_ROOT)\\src\\%s%s%s.c\" /Fo$@\n",
+			src->dir, src->dir[0] ? "\\" : "", src->name);
+	} else {
+		ss_addf(mk, "\t@cl $(CFLAGS) \"$(CUI_ROOT)\\src\\%s%s%s.c\" /Fo$@\n",
+			src->dir, src->dir[0] ? "\\" : "", src->name);
+	}
+	ss_add(mk, "\n");
+}
+
+/* ── app.c ──────────────────────────────────────────────────────────── */
+
+static void scaf_app_c(ScStr *c, const char *header, const char *init,
+	const char *draw, const wchar_t *title, int w, int h, int theme, int kind,
+	const ScafEv *ev, int evCount, const UiDesignDoc *doc, int mainIdx)
+{
+	int net = (kind == D_SCAFFOLD_UI_NET);
+	int i;
+	char *t8 = scaf_utf8(title);
+	ss_add(c, "/* CUI app skeleton - edit freely. Generated once by CUI Designer scaffold. */\n");
+	ss_add(c, "#include <windows.h>\n");
+	ss_add(c, "#include <string.h>\n");
+	ss_add(c, "#include \"ui/ui_app.h\"\n");
+	ss_add(c, "#include \"ui/ui_popup.h\"\n");
+	ss_add(c, "#include \"ui/ui_design.h\"\n");
+	if (net) ss_add(c, "#include \"net/ui_net.h\"\n");
+	ss_add(c, "#include \"app.h\"\n");
+	ss_add(c, "#include \""); scaf_add_path_slash(c, header); ss_add(c, "\"\n\n");
+	ss_add(c, "struct App {\n\tUiPopupManager pm;\n\tUiDesignInstance inst;\n");
+	if (net) ss_add(c, "\tUiNet *net;\n");
+	ss_add(c, "};\n\n");
+	ss_add(c, "static App g_app;\n\nApp *App_Get(void)\n{\n\treturn &g_app;\n}\n\n");
+	if (net) {
+		ss_add(c, "/* TODO: HTTP 完成回调 (GUI 线程). resp->status==0 看 resp->error. */\n"
+			"static void on_http_done(void *user, const UiHttpResponse *resp)\n{\n"
+			"\t(void)user; (void)resp;\n}\n\n"
+			"/* 发送示例 (GUI 线程; 回调最多一次):\n"
+			" * UiHttpRequest rq = {0};\n"
+			" * rq.url = \"https://example.com/\";\n"
+			" * UiHttp_Send(a->net, &rq, on_http_done, a);\n"
+			" * TODO: WS 回调用 UiWsCallbacks + UiWs_Open; 关闭窗口前 UiWs_Close. */\n\n");
+	}
+	for (i = 0; i < evCount; i++) {
+		ss_add(c, "static void on_");
+		ss_add(c, ev[i].id);
+		ss_add(c, "(App *a, const char *nodeId)\n{\n"
+			"\t(void)a; (void)nodeId;\n"
+			"\t/* TODO: 实现业务; nodeId 为触发节点 ID, 可为 NULL. */\n}\n\n");
+	}
+	ss_add(c, "static void on_event(void *user, UiDesignInstance *inst,\n"
+		"\tconst char *nodeId, const char *action, int kind)\n{\n\t");
+	if (evCount > 0) {
+		ss_add(c, "App *a = (App *)user;\n\t(void)inst; (void)kind;\n"
+			"\tif (!action) return;\n");
+		for (i = 0; i < evCount; i++) {
+			ss_add(c, "\tif (strcmp(action, ");
+			scaf_add_cstr(c, ev[i].action);
+			ss_add(c, ") == 0) { on_");
+			ss_add(c, ev[i].id);
+			ss_add(c, "(a, nodeId); return; }\n");
+		}
+		ss_add(c, "\t/* TODO: kind 1=click, 2=change; 未命名事件在这里分发. */\n");
+	} else {
+		ss_add(c, "(void)user; (void)inst; (void)nodeId; (void)action; (void)kind;\n"
+			"\t/* TODO: kind 1=click, 2=change; 按 nodeId/action 分发业务. */\n");
+	}
+	ss_add(c, "}\n\n");
+	scaf_host_notes(c, doc, mainIdx);
+	ss_add(c, "static void on_init(UiApp *app, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n"
+		"\tUiPopupManager_Init(&a->pm);\n");
+	if (net)
+		ss_add(c, "\ta->net = UiNet_Create(NULL); /* NULL = 默认 UiNetConfig */\n");
+	ss_add(c, "\t");
+	ss_add(c, init);
+	ss_add(c, "(&a->inst, &app->ui, &a->pm, &app->ime);\n"
+		"\tUiDesignInstance_SetEventFn(&a->inst, on_event, a);\n}\n\n");
+	ss_add(c, "static void on_frame(UiApp *app, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n"
+		"\tUiTheme *t = &app->theme;\n"
+		"\tUiPopupManager_BeginFrame(&a->pm, &app->ui);\n"
+		"\t/* 窗口背景: 无重定向位图时没人画就是全透明, 设计树只画有背景的节点 */\n"
+		"\tGfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),\n"
+		"\t\tt->windowRadius, t->page, t->page2);\n"
+		"\tGfx_StrokeRoundRect(app->gfx, Ui_Rect(0.5f, 0.5f, app->w - 1.0f,\n"
+		"\t\tapp->h - 1.0f), t->windowRadius - 0.5f, t->frame, 1.0f);\n\t");
+	ss_add(c, draw);
+	ss_add(c, "(&a->inst, Ui_Rect(0, 0, app->w, app->h));\n"
+		"\tUiDesign_DrawOverlay(&a->inst);\n}\n\n");
+	ss_add(c, "static void on_after_frame(UiApp *app, void *user)\n{\n"
+		"\t(void)app; (void)user;\n"
+		"\tUiDesign_EndFrame(&g_app.inst);\n}\n\n");
+	ss_add(c, "static void on_mouse(UiApp *app, int msg, float x, float y, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n\t(void)app;\n"
+		"\tif (msg == UI_APP_MOUSE_DOWN) {\n"
+		"\t\tif (UiPopupManager_AnyOpen(&a->pm)) return;\n"
+		"\t\tUiDesign_MouseDown(&a->inst, x, y);\n"
+		"\t} else if (msg == UI_APP_MOUSE_MOVE) {\n"
+		"\t\tUiDesign_MouseMove(&a->inst, x, y);\n"
+		"\t} else if (msg == UI_APP_MOUSE_UP) {\n"
+		"\t\tUiDesign_MouseUp(&a->inst);\n\t}\n}\n\n");
+	ss_add(c, "static int on_key(UiApp *app, UINT vk, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n"
+		"\tif (UiDesign_Key(&a->inst, vk)) return 1;\n"
+		"\tif (UiPopupManager_Key(&a->pm, &app->ui, vk)) return 1;\n"
+		"\treturn 0;\n}\n\n");
+	ss_add(c, "static int on_char(UiApp *app, wchar_t ch, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n\t(void)app;\n"
+		"\treturn UiDesign_Char(&a->inst, ch);\n}\n\n");
+	ss_add(c, "static void on_ime(UiApp *app, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n\t(void)app;\n"
+		"\tUiDesign_OnIme(&a->inst);\n}\n\n");
+	ss_add(c, "static void on_timer(UiApp *app, void *user)\n{\n"
+		"\tApp *a = (App *)user;\n\t(void)app;\n"
+		"\tUiDesign_Blink(&a->inst);\n}\n\n");
+	ss_add(c, "static void on_shutdown(UiApp *app, void *user)\n{\n"
+		"\t(void)app; (void)user;\n"
+		"\tUiDesignInstance_Shutdown(&g_app.inst);\n");
+	if (net)
+		ss_add(c, "\tif (g_app.net) { UiNet_Destroy(g_app.net); g_app.net = NULL; }\n");
+	ss_add(c, "}\n\n");
+	ss_add(c, "int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)\n{\n"
+		"\tUiAppCallbacks cb;\n"
+		"\t(void)inst; (void)prev; (void)cmd; (void)show;\n"
+		"\tZeroMemory(&cb, sizeof(cb));\n"
+		"\tcb.init = on_init;\n\tcb.frame = on_frame;\n"
+		"\tcb.after_frame = on_after_frame;\n\tcb.shutdown = on_shutdown;\n"
+		"\tcb.mouse = on_mouse;\n\tcb.key = on_key;\n\tcb.chr = on_char;\n"
+		"\tcb.ime = on_ime;\n\tcb.timer = on_timer;\n"
+		"\treturn UiApp_Run(");
+	scaf_add_wliteral(c, t8 ? t8 : "CUI App");
+	ss_addf(c, ", %d, %d, (UiThemeId)%d, &cb, &g_app);\n}\n\n", w, h,
+		theme ? 1 : 0);
+	ss_add(c, "#ifdef NO_CRT_NO_DEFAULTLIB\n"
+		"void __security_init_cookie(void);\n"
+		"void __stdcall startup(void)\n{\n"
+		"\t__security_init_cookie();\n"
+		"\tExitProcess(WinMain(GetModuleHandleA(NULL), NULL, GetCommandLineA(), SW_SHOWDEFAULT));\n"
+		"}\n#endif\n");
+	sc_free(t8);
+}
+
+/* ── build.mk ──────────────────────────────────────────────────────── */
+
+static void scaf_build_mk(ScStr *mk, const char *exeName,
+	char *const *genSrcs, char *const *genObjs, int genCount)
+{
+	int i;
+	const ScafSrc *srcs = kUiSources;
+	int srcCount = (int)(sizeof(kUiSources) / sizeof(kUiSources[0]));
+	ss_add(mk, "# Generated by CUI Designer scaffold - DO NOT EDIT.\n"
+		"# Build: run build.cmd (loads VC env, writes build\\headers.mk, calls nmake).\n\n"
+		"!IFNDEF CUI_ROOT\nCUI_ROOT = .\n!ENDIF\n"
+		"OBJ = build\\obj\nBIN = bin\n\n");
+	ss_add(mk, "CFLAGS = /nologo /c /std:c11 /O1 /Oi- /GS- /Gy /Gs32768 /W3 /utf-8 "
+		"/wd4244 /wd4996 /DNO_CRT_NO_DEFAULTLIB /D_WIN32_WINNT=0x0A00 "
+		"/DUNICODE /D_UNICODE /I\"$(CUI_ROOT)\\src\"\n");
+	ss_add(mk, "CXXFLAGS = /nologo /c /std:c++17 /O1 /GS- /Gy /Gs32768 /W3 /utf-8 "
+		"/wd4244 /wd4996 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0 /DNO_CRT_NO_DEFAULTLIB "
+		"/D_WIN32_WINNT=0x0A00 /DUNICODE /D_UNICODE /I\"$(CUI_ROOT)\\src\" /Ibuild\n");
+	ss_add(mk, "LIBS = kernel32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib "
+		"d3d11.lib dxgi.lib dcomp.lib ole32.lib uuid.lib advapi32.lib "
+		"shell32.lib imm32.lib winmm.lib windowscodecs.lib "
+		"ws2_32.lib secur32.lib crypt32.lib bcrypt.lib iphlpapi.lib\n");
+	ss_add(mk, "LIBS_WIN = /nologo /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF "
+		"/NODEFAULTLIB /Brepro /ENTRY:startup /MANIFEST:NO\n\n");
+	ss_add(mk, "!IF EXIST(\"build\\headers.mk\")\n!INCLUDE build\\headers.mk\n!ENDIF\n\n");
+	ss_add(mk, "TARGET = $(BIN)\\"); ss_add(mk, exeName); ss_add(mk, ".exe\n\n");
+
+	ss_add(mk, "APP_OBJS = $(OBJ)\\app.obj");
+	for (i = 0; i < genCount; i++) {
+		ss_add(mk, " $(OBJ)\\"); ss_add(mk, genObjs[i]); ss_add(mk, ".obj");
+	}
+	ss_add(mk, "\nCUI_OBJS =");
+	for (i = 0; i < srcCount; i++) {
+		ss_add(mk, " $(OBJ)\\"); ss_add(mk, srcs[i].name); ss_add(mk, ".obj");
+	}
+	for (i = 0; i < (int)(sizeof(kNetSources) / sizeof(kNetSources[0])); i++) {
+		ss_add(mk, " $(OBJ)\\"); ss_add(mk, kNetSources[i].name);
+		ss_add(mk, ".obj");
+	}
+	ss_add(mk, "\n\nall: $(TARGET)\n\n");
+
+	ss_add(mk, "# Custom D2D effect shader: compiled offline into a byte array.\n");
+	ss_add(mk, "build\\grain_cso.h: \"$(CUI_ROOT)\\src\\gfx\\grain.hlsl\"\n"
+		"\t@\"$(FXC)\" /nologo /T ps_4_0 /E main /Fh $@ /Vn g_grainCso $**\n\n");
+	for (i = 0; i < srcCount; i++) scaf_emit_rule(mk, &srcs[i]);
+	for (i = 0; i < (int)(sizeof(kNetSources) / sizeof(kNetSources[0])); i++)
+		scaf_emit_rule(mk, &kNetSources[i]);
+
+	ss_add(mk, "$(OBJ)\\app.obj: app.c app.h $(HEADERS) build.mk\n"
+		"\t@echo [app] app.c\n\t@cl $(CFLAGS) app.c /Fo$@\n\n");
+	for (i = 0; i < genCount; i++) {
+		ss_addf(mk, "$(OBJ)\\%s.obj: \"%s\" $(HEADERS) build.mk\n",
+			genObjs[i], genSrcs[i]);
+		ss_addf(mk, "\t@echo [app] %s\n\t@cl $(CFLAGS) \"%s\" /Fo$@\n\n",
+			genSrcs[i], genSrcs[i]);
+	}
+	ss_add(mk, "$(OBJ)\\app.res: res\\app.rc res\\app.ico\n"
+		"\t@echo [app] res\\app.rc\n\t@rc /nologo /fo $@ res\\app.rc\n\n");
+	ss_add(mk, "$(TARGET): $(APP_OBJS) $(CUI_OBJS) $(OBJ)\\app.res\n"
+		"\t@echo [app] link\n"
+		"\t@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)\n\n");
+	ss_add(mk, "clean:\n"
+		"\t-@if exist \"$(OBJ)\" rmdir /s /q \"$(OBJ)\"\n"
+		"\t-@if exist \"$(BIN)\" rmdir /s /q \"$(BIN)\"\n");
+}
+
+/* ── build.cmd / README ────────────────────────────────────────────── */
+
+static void scaf_build_cmd(ScStr *b, const char *exeName)
+{
+	ss_add(b, "@ECHO OFF\n"
+		"REM Generated by CUI Designer scaffold. Build the app with MSVC x64.\n"
+		"SETLOCAL EnableDelayedExpansion\nCD /D \"%~dp0\"\n\n"
+		"SET \"VCVARS=\"\n"
+		"FOR %%V IN (18,2022,2019) DO (\n"
+		"    IF NOT DEFINED VCVARS IF EXIST \"C:\\Program Files\\Microsoft Visual Studio\\%%V\\Community\\VC\\Auxiliary\\Build\\vcvarsall.bat\" SET \"VCVARS=C:\\Program Files\\Microsoft Visual Studio\\%%V\\Community\\VC\\Auxiliary\\Build\\vcvarsall.bat\"\n"
+		"    IF NOT DEFINED VCVARS IF EXIST \"C:\\Program Files\\Microsoft Visual Studio\\%%V\\Professional\\VC\\Auxiliary\\Build\\vcvarsall.bat\" SET \"VCVARS=C:\\Program Files\\Microsoft Visual Studio\\%%V\\Professional\\VC\\Auxiliary\\Build\\vcvarsall.bat\"\n"
+		"    IF NOT DEFINED VCVARS IF EXIST \"C:\\Program Files\\Microsoft Visual Studio\\%%V\\Enterprise\\VC\\Auxiliary\\Build\\vcvarsall.bat\" SET \"VCVARS=C:\\Program Files\\Microsoft Visual Studio\\%%V\\Enterprise\\VC\\Auxiliary\\Build\\vcvarsall.bat\"\n"
+		")\n"
+		"IF NOT DEFINED VCVARS (\n"
+		"    ECHO [app] vcvarsall.bat not found - install Visual Studio C++ tools\n"
+		"    EXIT /B 1\n)\n"
+		"CALL \"%VCVARS%\" x64 >NUL\n"
+		"IF ERRORLEVEL 1 (\n    ECHO [app] failed to load VS environment\n    EXIT /B 1\n)\n\n"
+		"IF NOT DEFINED CUI_ROOT IF EXIST cui_root.txt FOR /F \"usebackq delims=\" %%R IN (\"cui_root.txt\") DO SET \"CUI_ROOT=%%R\"\n"
+		"IF NOT DEFINED CUI_ROOT (\n"
+		"    ECHO [app] CUI_ROOT is not set: define CUI_ROOT or keep cui_root.txt\n"
+		"    EXIT /B 1\n)\n"
+		"IF NOT EXIST \"%CUI_ROOT%\\src\\ui\\ui_app.h\" (\n"
+		"    ECHO [app] bad CUI_ROOT - missing src\\ui\\ui_app.h: %CUI_ROOT%\n"
+		"    EXIT /B 1\n)\n\n"
+		"IF NOT EXIST bin MKDIR bin\nIF NOT EXIST build MKDIR build\n"
+		"IF NOT EXIST build\\obj MKDIR build\\obj\n\n"
+		"SET \"FXC=%WindowsSdkVerBinPath%x64\\fxc.exe\"\n"
+		"IF NOT EXIST \"%FXC%\" (\n"
+		"    ECHO [app] fxc.exe not found - install Windows SDK\n"
+		"    EXIT /B 1\n)\n\n"
+		"SET \"HDRS=\"\n"
+		"FOR /R \"%CUI_ROOT%\\src\" %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
+		"FOR /R . %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
+		"> \"build\\headers.mk\" ECHO HEADERS =!HDRS!\n\n"
+		"nmake /NOLOGO /f build.mk \"CUI_ROOT=%CUI_ROOT%\" \"FXC=%FXC%\" || GOTO :err\n\n"
+		"dumpbin /imports \"bin\\");
+	ss_add(b, exeName);
+	ss_add(b, ".exe\" | findstr /i \"msvcrt ucrtbase api-ms-win-crt\" >NUL\n"
+		"IF ERRORLEVEL 1 (ECHO [OK] no CRT dependency) ELSE (\n"
+		"    ECHO [app] CRT dependency detected - 0CRT build broken\n    GOTO :err\n)\n"
+		"ECHO === BUILD OK ===\n"
+		"FOR %%I IN (\"bin\\");
+	ss_add(b, exeName);
+	ss_add(b, ".exe\") DO ECHO Output: %%~fI (%%~zI bytes)\n"
+		"EXIT /B 0\n\n"
+		":err\nECHO === BUILD FAILED ===\nEXIT /B 1\n");
+}
+
+static void scaf_readme(ScStr *r, const char *exeName, const char *header,
+	int kind)
+{
+	ss_addf(r, "# %s\n\nCUI Designer 生成的应用工程.\n\n", exeName);
+	ss_add(r, "## 构建\n\n```\nbuild.cmd\n```\n\n"
+		"需要 Visual Studio 2019/2022/2026 (x64) 与 Windows SDK.\n"
+		"CUI 源码位置: 环境变量 `CUI_ROOT`, 或本目录 `cui_root.txt`.\n\n");
+	ss_add(r, "## 文件\n\n"
+		"- `app.c` / `app.h`: 手写 (WinMain、UiApp 回调、事件分发); 重新生成不覆盖.\n");
+	ss_addf(r, "- `%s`: 设计器生成; 重新生成会覆盖, 不要手改.\n", header);
+	ss_add(r, "- `build.mk` / `build.cmd`: 构建图; 已存在时脚手架不覆盖.\n"
+		"- `res/`: 图标与资源.\n\n");
+	ss_add(r, "## 扩展\n\n"
+		"- 事件: 设计器里的 onClick/onChange 会生成 `on_<action>` 空桩, "
+		"并在 `on_event` 中按 action 分发.\n"
+		"- 改 UI: 回到设计器修改 .cui 后重新生成, `.ui.*` 会更新.\n"
+		"- 新源文件: 加入 `build.mk` 的 `APP_OBJS` 并补一条编译规则.\n\n");
+	if (kind == D_SCAFFOLD_UI_NET)
+		ss_add(r, "UiNet: `UiNet_Create/Destroy` 与所有回调都在 GUI 线程; "
+			"`UiApp_Run` 已进入 alertable 等待.\n");
+}
+
+/* ── 主流程 ────────────────────────────────────────────────────────── */
+
+int d_scaffold_dir_from_file(const wchar_t *cuiPath, wchar_t *out, int cap)
+{
+	int i, cut = -1;
+	if (!out || cap < 2) return -1;
+	out[0] = 0;
+	if (!cuiPath || !cuiPath[0]) return -1;
+	for (i = 0; cuiPath[i]; i++)
+		if (cuiPath[i] == L'\\' || cuiPath[i] == L'/') cut = i;
+	if (cut < 0) {
+		out[0] = L'.';
+		out[1] = 0;
+		return 0;
+	}
+	if (cut >= cap - 1) return -1;
+	for (i = 0; i <= cut; i++) out[i] = cuiPath[i];
+	out[cut + 1] = 0;
+	/* 去掉末尾分隔符; 盘符根 "C:\" 保留. */
+	if (cut > 0 && (out[cut] == L'\\' || out[cut] == L'/') &&
+	    !(cut == 2 && out[1] == L':'))
+		out[cut] = 0;
+	return 0;
+}
+
+int d_scaffold_name_from_file(const wchar_t *cuiPath, char *out, int cap)
+{
+	int i, start = 0, end = -1, n;
+	if (!out || cap <= 0) return -1;
+	out[0] = 0;
+	if (!cuiPath || !cuiPath[0]) return -1;
+	for (i = 0; cuiPath[i]; i++) {
+		if (cuiPath[i] == L'\\' || cuiPath[i] == L'/') start = i + 1;
+		if (cuiPath[i] == L'.') end = i;
+	}
+	if (end < start) end = i;
+	n = end - start;
+	if (n <= 0) return -1;
+	n = WideCharToMultiByte(CP_UTF8, 0, cuiPath + start, n, out, cap - 1,
+		NULL, NULL);
+	if (n <= 0) return -1;
+	out[n] = 0;
+	return 0;
+}
+
+int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
+	const char *name, const wchar_t *cuiRoot, int kind,
+	char *report, int cap)
+{
+	ScStr appC, appH, mk, cmd, readme, ign, rc, rootTxt;
+	int i, wrote = 0, skipped = 0, hostIdx = -1, ok = 1;
+	int genCount = 0, genCap = 0, genWritten = 0;
+	ScafEv *evs = NULL;
+	int evCount = 0;
+	char **genSrcs = NULL, **genObjs = NULL;
+	char *exeName = NULL, *header = NULL, *initName = NULL, *drawName = NULL;
+	char *root8 = NULL;
+	wchar_t *resDir = NULL, *path = NULL;
+	wchar_t *iconSrc = NULL, *iconDst = NULL, *iconRoot = NULL;
+	char rbuf[256];
+
+	ss_init(&appC); ss_init(&appH); ss_init(&mk); ss_init(&cmd);
+	ss_init(&readme); ss_init(&ign); ss_init(&rc); ss_init(&rootTxt);
+	if (report && cap > 0) report[0] = 0;
+	if (!doc || !dir || !dir[0]) return -1;
+	if (kind != D_SCAFFOLD_UI && kind != D_SCAFFOLD_UI_NET) {
+		if (report) snprintf(report, cap, "未知脚手架类型: %d", kind);
+		return -1;
+	}
+	if (!cuiRoot || !cuiRoot[0]) {
+		if (report) snprintf(report, cap, "CUI_ROOT 为空");
+		return -1;
+	}
+	iconRoot = scaf_join(cuiRoot, L"src\\ui\\ui_app.h");
+	iconSrc = scaf_join(cuiRoot, L"res\\cui_app.ico");
+	if (!iconRoot || !iconSrc || !scaf_exists(iconRoot) || !scaf_exists(iconSrc)) {
+		if (report) snprintf(report, cap, "CUI_ROOT 无效 (缺 ui_app.h 或 cui_app.ico)");
+		sc_free(iconRoot); sc_free(iconSrc);
+		return -1;
+	}
+	sc_free(iconRoot);
+	iconRoot = NULL;
+
+	for (i = 0; i < doc->hostCount; i++) {
+		if (doc->hosts[i].kind != UI_DH_WINDOW) continue;
+		if (doc->hosts[i].view < 0) continue;
+		hostIdx = i;
+		break;
+	}
+	if (hostIdx < 0) {
+		if (report) snprintf(report, cap, "没有可用的 Window 宿主 (需要挂载视图)");
+		sc_free(iconSrc);
+		return -1;
+	}
+	exeName = scaf_name_alloc(name && name[0] ? name : doc->name, "app");
+
+	{
+		const UiDesignHost *hs = &doc->hosts[hostIdx];
+		char *prefix, *hsym;
+		if (hs->group >= 0 && hs->group < doc->groupCount) {
+			const UiDesignGroup *g = &doc->groups[hs->group];
+			prefix = scaf_sym_alloc(g->symbolPrefix[0] ? g->symbolPrefix : g->id);
+			if (g->outputH[0]) {
+				header = sc_strdup(g->outputH);
+			} else {
+				ScStr h;
+				ss_init(&h);
+				ss_add(&h, g->id ? g->id : "group");
+				ss_add(&h, ".ui.h");
+				header = h.p;
+			}
+		} else {
+			ScStr h;
+			prefix = scaf_sym_alloc(hs->id);
+			ss_init(&h);
+			ss_add(&h, prefix ? prefix : "host");
+			ss_add(&h, ".ui.h");
+			header = h.p;
+		}
+		hsym = scaf_sym_alloc(hs->id);
+		if (!prefix || !hsym || !header) {
+			sc_free(prefix); sc_free(hsym);
+			ok = 0;
+		} else {
+			ScStr n;
+			ss_init(&n);
+			ss_add(&n, prefix); ss_add(&n, "_"); ss_add(&n, hsym);
+			ss_add(&n, "_Init");
+			initName = n.p;
+			ss_init(&n);
+			ss_add(&n, prefix); ss_add(&n, "_"); ss_add(&n, hsym);
+			ss_add(&n, "_Draw");
+			drawName = n.p;
+			sc_free(prefix); sc_free(hsym);
+		}
+	}
+
+	/* 生成组/独立宿主的 .ui.c 清单 (与 UiDesign_GenerateAll 同规则). */
+	genCap = doc->groupCount + doc->hostCount;
+	if (genCap > 0) {
+		genSrcs = (char **)sc_alloc((size_t)genCap * sizeof(*genSrcs));
+		genObjs = (char **)sc_alloc((size_t)genCap * sizeof(*genObjs));
+		if (!genSrcs || !genObjs) ok = 0;
+	}
+	for (i = 0; ok && i < doc->groupCount; i++) {
+		const UiDesignGroup *g = &doc->groups[i];
+		ScStr s, o;
+		char *sym = scaf_sym_alloc(g->id);
+		ss_init(&s);
+		if (g->outputC[0]) ss_add(&s, g->outputC);
+		else { ss_add(&s, g->id ? g->id : "group"); ss_add(&s, ".ui.c"); }
+		ss_init(&o);
+		ss_add(&o, "gen_"); ss_add(&o, sym ? sym : "group");
+		sc_free(sym);
+		genSrcs[genCount] = s.p;
+		genObjs[genCount] = o.p;
+		genCount++;
+	}
+	for (i = 0; ok && i < doc->hostCount; i++) {
+		const UiDesignHost *hs = &doc->hosts[i];
+		ScStr s, o;
+		char *sym;
+		if (hs->group >= 0) continue;
+		sym = scaf_sym_alloc(hs->id);
+		ss_init(&s);
+		ss_add(&s, sym ? sym : "host"); ss_add(&s, ".ui.c");
+		ss_init(&o);
+		ss_add(&o, "gen_"); ss_add(&o, sym ? sym : "host");
+		sc_free(sym);
+		genSrcs[genCount] = s.p;
+		genObjs[genCount] = o.p;
+		genCount++;
+	}
+	if (!exeName || !header || !initName || !drawName || !ok) {
+		if (report) snprintf(report, cap, "脚手架名称/宿主解析失败");
+		goto fail;
+	}
+
+	if (!scaf_mkdirs(dir)) {
+		if (report) snprintf(report, cap, "无法创建输出目录");
+		goto fail;
+	}
+	resDir = scaf_join(dir, L"res");
+	if (!resDir || !scaf_mkdirs(resDir)) {
+		if (report) snprintf(report, cap, "无法创建 res 目录");
+		goto fail;
+	}
+
+	genWritten = UiDesign_GenerateAll(doc, dir, rbuf, sizeof(rbuf));
+	if (genWritten < 0) {
+		if (report) snprintf(report, cap, "生成 .ui.c/.h 失败");
+		goto fail;
+	}
+	wrote += genWritten;
+
+	/* app.c/app.h */
+	{
+		const UiDesignHost *hs = &doc->hosts[hostIdx];
+		const UiDesignView *v = hs->view >= 0 && hs->view < doc->viewCount
+			? &doc->views[hs->view] : NULL;
+		int w = (int)(hs->w > 0 ? hs->w : (v && v->w > 0 ? v->w : 800));
+		int h = (int)(hs->h > 0 ? hs->h : (v && v->h > 0 ? v->h : 540));
+		const wchar_t *title = hs->title[0] ? hs->title
+			: hs->name[0] ? hs->name : L"CUI App";
+		ss_init(&appC);
+		evs = scaf_collect_events(doc, &evCount);
+		scaf_app_c(&appC, header, initName, drawName, title, w, h, hs->theme,
+			kind, evs, evCount, doc, hostIdx);
+		ss_init(&appH);
+		ss_add(&appH, "#ifndef APP_H\n#define APP_H\n\n"
+			"typedef struct App App;\n\n"
+			"/* app.c 持有唯一实例; 业务模块通过它访问设计器实例/弹层管理器. */\n"
+			"App *App_Get(void);\n\n#endif\n");
+		path = scaf_join(dir, L"app.c");
+		if (!path || !scaf_put(&appC, path, 0, &wrote, &skipped)) ok = 0;
+		sc_free(path); path = NULL;
+		path = scaf_join(dir, L"app.h");
+		if (!path || !scaf_put(&appH, path, 0, &wrote, &skipped)) ok = 0;
+		sc_free(path); path = NULL;
+	}
+
+	/* build.mk / build.cmd */
+	ss_init(&mk);
+	scaf_build_mk(&mk, exeName, genSrcs, genObjs, genCount);
+	path = scaf_join(dir, L"build.mk");
+	if (!path || !scaf_put(&mk, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	ss_init(&cmd);
+	scaf_build_cmd(&cmd, exeName);
+	path = scaf_join(dir, L"build.cmd");
+	if (!path || !scaf_put(&cmd, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	/* cui_root.txt: 生成时的绝对路径, build.cmd 在无环境变量时使用. */
+	root8 = scaf_utf8(cuiRoot);
+	ss_init(&rootTxt);
+	ss_add(&rootTxt, root8 ? root8 : ".");
+	ss_add(&rootTxt, "\r\n");
+	path = scaf_join(dir, L"cui_root.txt");
+	if (!path || !scaf_put(&rootTxt, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	/* README / .gitignore / res */
+	ss_init(&readme);
+	scaf_readme(&readme, exeName, header, kind);
+	path = scaf_join(dir, L"README.md");
+	if (!path || !scaf_put(&readme, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	ss_init(&ign);
+	ss_add(&ign, "build/\nbin/\n*.obj\n");
+	path = scaf_join(dir, L".gitignore");
+	if (!path || !scaf_put(&ign, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	ss_init(&rc);
+	ss_add(&rc, "// Generated by CUI Designer scaffold.\n\n1 ICON \"app.ico\"\n");
+	path = scaf_join(resDir, L"app.rc");
+	if (!path || !scaf_put(&rc, path, 0, &wrote, &skipped)) ok = 0;
+	sc_free(path); path = NULL;
+
+	iconDst = scaf_join(resDir, L"app.ico");
+	if (!iconDst || !scaf_copy(iconSrc, iconDst, &wrote, &skipped)) ok = 0;
+
+	if (!ok) {
+		if (report) snprintf(report, cap, "脚手架写入失败");
+		goto fail;
+	}
+	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)",
+		exeName, wrote + skipped, wrote, skipped);
+	ok = wrote + skipped;
+	goto done;
+
+fail:
+	ok = -1;
+done:
+	sc_free(iconSrc); sc_free(iconDst); sc_free(root8);
+	sc_free(resDir); sc_free(path);
+	sc_free(exeName); sc_free(header); sc_free(initName); sc_free(drawName);
+	scaf_free_events(evs, evCount);
+	if (genSrcs) {
+		for (i = 0; i < genCount; i++) sc_free(genSrcs[i]);
+		sc_free(genSrcs);
+	}
+	if (genObjs) {
+		for (i = 0; i < genCount; i++) sc_free(genObjs[i]);
+		sc_free(genObjs);
+	}
+	ss_free(&appC); ss_free(&appH); ss_free(&mk); ss_free(&cmd);
+	ss_free(&readme); ss_free(&ign); ss_free(&rc); ss_free(&rootTxt);
+	return ok;
+}
