@@ -792,6 +792,116 @@ void d_dup_node(void)
 	d_status("已复制多个组件");
 }
 
+int d_copy_selection(void)
+{
+	UiDesignDoc tmp;
+	int v, root, i, count = 0;
+	char *json;
+	if (g_d.selKind != DSEL_NODE || g_d.selSetN <= 0) return 0;
+	d_after_edit();
+	UiDesign_Init(&tmp);
+	v = UiDesign_AddView(&tmp, "clip", "剪贴板");
+	root = UiDesign_AddNode(&tmp, v, UI_DN_ABSOLUTE, -1, "root", "根");
+	if (v < 0 || root < 0) {
+		UiDesign_Free(&tmp);
+		return 0;
+	}
+	UiDesign_View(&tmp, v)->root = root;
+	for (i = 0; i < g_d.selSetN; i++) {
+		int idx = g_d.selSet[i];
+		if (idx < 0 || idx >= g_d.doc.nodeCount) continue;
+		if (idx == d_view_root() || g_d.doc.nodes[idx].parent < 0) continue;
+		if (d_has_selected_ancestor(idx)) continue;
+		if (UiDesign_NodeCloneTo(&g_d.doc, idx, &tmp, v, root) >= 0) count++;
+	}
+	json = count > 0 ? UiDesign_ToJson(&tmp) : NULL;
+	UiDesign_Free(&tmp);
+	if (!json) {
+		d_status("没有可复制的组件");
+		return 0;
+	}
+	if (g_d.clipboard) HeapFree(GetProcessHeap(), 0, g_d.clipboard);
+	g_d.clipboard = json;
+	d_status("已复制组件");
+	return count;
+}
+
+void d_cut_selection(void)
+{
+	if (d_copy_selection() > 0) d_del_selected();
+}
+
+void d_paste(void)
+{
+	UiDesignDoc tmp;
+	int v = -1, root = -1, parent, i, last = -1, count = 0;
+	int *sel;
+	if (!g_d.clipboard || g_d.selView < 0) return;
+	d_after_edit();
+	UiDesign_Init(&tmp);
+	if (!UiDesign_FromJson(&tmp, g_d.clipboard)) {
+		UiDesign_Free(&tmp);
+		d_error("粘贴失败: 剪贴板解析错误");
+		return;
+	}
+	for (i = 0; i < tmp.viewCount; i++) {
+		if (tmp.views[i].root >= 0) {
+			v = i;
+			root = tmp.views[i].root;
+			break;
+		}
+	}
+	parent = d_container_parent();
+	if (root < 0 || parent < 0) {
+		UiDesign_Free(&tmp);
+		return;
+	}
+	sel = (int *)HeapAlloc(GetProcessHeap(), 0,
+		(SIZE_T)(tmp.nodes[root].childCount + 1) * sizeof(*sel));
+	if (!sel) {
+		UiDesign_Free(&tmp);
+		return;
+	}
+	for (i = 0; i < tmp.nodes[root].childCount; i++) {
+		int ni = UiDesign_NodeCloneTo(&tmp, tmp.nodes[root].children[i],
+			&g_d.doc, g_d.selView, parent);
+		if (ni < 0) continue;
+		sel[count++] = ni;
+		last = ni;
+	}
+	UiDesign_Free(&tmp);
+	if (count <= 0) {
+		HeapFree(GetProcessHeap(), 0, sel);
+		return;
+	}
+	d_sel_clear();
+	for (i = 0; i < count; i++) d_sel_add(sel[i]);
+	HeapFree(GetProcessHeap(), 0, sel);
+	g_d.selNode = last;
+	g_d.selKind = DSEL_NODE;
+	g_d.doc.dirty = 1;
+	g_d.layoutReady = 0;
+	d_undo_push();
+	d_status("已粘贴组件");
+}
+
+void d_select_all(void)
+{
+	int i, root = d_view_root();
+	if (g_d.selView < 0) return;
+	d_after_edit();
+	d_sel_clear();
+	for (i = 0; i < g_d.doc.nodeCount; i++) {
+		if (g_d.doc.nodes[i].owner != g_d.selView || i == root) continue;
+		d_sel_add(i);
+	}
+	if (g_d.selSetN > 0) {
+		g_d.selKind = DSEL_NODE;
+		g_d.selNode = g_d.selSet[0];
+	}
+	UiApp_Invalidate(g_d.app);
+}
+
 void d_move_node(int dir)
 {
 	if (g_d.selKind == DSEL_RADIOGROUP) {

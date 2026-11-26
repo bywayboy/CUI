@@ -76,12 +76,30 @@ static void del_file(const wchar_t *path)
 	DeleteFileW(path);
 }
 
+static void rm_tree(const wchar_t *dir)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE h;
+	WCHAR pat[512], p[512];
+	lstrcpyW(pat, dir); lstrcatW(pat, L"\\*");
+	h = FindFirstFileW(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		if (fd.cFileName[0] == L'.') continue;
+		lstrcpyW(p, dir); lstrcatW(p, L"\\"); lstrcatW(p, fd.cFileName);
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) rm_tree(p);
+		else DeleteFileW(p);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+	RemoveDirectoryW(dir);
+}
+
 static void clean_dir(const wchar_t *dir)
 {
 	static const wchar_t *names[] = {
 		L"app.c", L"app.h", L"main.ui.c", L"main.ui.h",
 		L"build.mk", L"build.cmd", L"cui_root.txt", L"README.md",
-		L".gitignore", L"res\\app.rc", L"res\\app.ico"
+		L".gitignore"
 	};
 	WCHAR p[512];
 	int i;
@@ -90,7 +108,9 @@ static void clean_dir(const wchar_t *dir)
 		del_file(p);
 	}
 	lstrcpyW(p, dir); lstrcatW(p, L"\\res");
-	RemoveDirectoryW(p);
+	rm_tree(p);
+	lstrcpyW(p, dir); lstrcatW(p, L"\\cui");
+	rm_tree(p);
 }
 
 /* 检查 build.mk 引用的每个 $(CUI_ROOT)\src\... 源/着色器都存在. */
@@ -177,6 +197,7 @@ static void test_generate_ui(void)
 	CHECK(has_sub(buf, "CUI_ROOT"));
 	CHECK(has_sub(buf, "$(BIN)\\Demo_App.exe"));
 	CHECK(has_sub(buf, "ui_app.obj"));
+	CHECK(has_sub(buf, "ui_code_edit.obj"));
 	CHECK(has_sub(buf, "gfx_d2d"));
 	/* 纯 UI 模板不调用网络, 但 ui_image 依赖 UiNet, 构建仍需链接该层. */
 	CHECK(has_sub(buf, "net_tcp.obj"));
@@ -191,6 +212,36 @@ static void test_generate_ui(void)
 	CHECK(has_sub(buf, "=== BUILD OK ==="));
 	CHECK(has_sub(buf, "SET \"AHDRS=\""));
 	CHECK(has_sub(buf, "ECHO APP_HEADERS =!AHDRS!"));
+	CHECK(has_sub(buf, "IF NOT DEFINED CUI_ROOT SET \"CUI_ROOT=cui\""));
+
+	/* 自包含: cui/ 源清单 + 默认 CUI_ROOT + 资源目录接线. */
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\ui_app.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\gfx\\gfx_d2d.cpp");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\gfx\\grain.hlsl");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\design\\ui_design_runtime.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\ui_app.h");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	/* 纯 UI 也链接 net 层, 源必须一并拷入. */
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\net\\net_base.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui_root.txt");
+	CHECK(GetFileAttributesW(pc) == INVALID_FILE_ATTRIBUTES);
+	CHECK(read_all(pm, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "!IFNDEF CUI_ROOT\nCUI_ROOT = cui\n!ENDIF"));
+	CHECK(!has_sub(buf, "ui_md.obj"));
+	CHECK(!has_sub(buf, "ui_webview.obj"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "app_set_res_dir(&a->inst);"));
+	CHECK(has_sub(buf, "UiDesign_SetResourceDir(in, exe);"));
+	CHECK(has_sub(buf, "GetModuleFileNameW(NULL, exe, MAX_PATH)"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\README.md");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "cui/"));
 
 	/* 幂等: 手写文件保留, 生成代码刷新. */
 	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
@@ -261,7 +312,7 @@ static void test_events_and_hosts(void)
 {
 	UiDesignDoc d;
 	char report[256];
-	static char buf[24576];
+	static char buf[65536];
 	int g, v, hw, hd, h2, root, a, b, vd, rd, v2, r2, rg;
 	const wchar_t *dir = L"build\\gen\\scaf_ev";
 
@@ -306,15 +357,24 @@ static void test_events_and_hosts(void)
 	CHECK(count_sub(buf, "static void on_Save(") == 1);
 	CHECK(count_sub(buf, "static void on_do_it(") == 1);
 	CHECK(has_sub(buf, "static void on_Save(void *user, const char *nodeId)"));
-	CHECK(has_sub(buf, "UiDesign_BindClick(&a->inst, \"save\", on_Save, a);"));
-	CHECK(has_sub(buf, "UiDesign_BindChange(&a->inst, \"name\", on_Save, a);"));
-	CHECK(has_sub(buf, "UiDesign_BindClick(&a->inst, \"name\", on_do_it, a);"));
-	CHECK(has_sub(buf, "UiDesign_BindRadioChange(&a->inst, \"group1\", on_pick, a);"));
+	/* 两个挂视图的 Window 宿主 → 低层多窗口壳, 事件按宿主归属绑定. */
+	CHECK(has_sub(buf, "#define WIN_COUNT 2"));
+	CHECK(!has_sub(buf, "UiApp_Run"));
+	CHECK(has_sub(buf, "MsgWaitForMultipleObjectsEx"));
+	CHECK(has_sub(buf, "MWMO_ALERTABLE"));
+	CHECK(has_sub(buf, "UiTimer_Every(g_timer, 530, blink_tick, NULL);"));
+	CHECK(has_sub(buf, "MWin *w = (MWin *)user;"));
+	CHECK(has_sub(buf, "UiDesign_BindClick(&g_win[0].inst, \"save\", on_Save, &g_win[0]);"));
+	CHECK(has_sub(buf, "UiDesign_BindChange(&g_win[0].inst, \"name\", on_Save, &g_win[0]);"));
+	CHECK(has_sub(buf, "UiDesign_BindClick(&g_win[0].inst, \"name\", on_do_it, &g_win[0]);"));
+	CHECK(has_sub(buf, "UiDesign_BindRadioChange(&g_win[0].inst, \"group1\", on_pick, &g_win[0]);"));
 	CHECK(!has_sub(buf, "strcmp(action"));
 	CHECK(!has_sub(buf, "on_event"));
-	CHECK(has_sub(buf, "main_dlg_DialogOpen"));
-	CHECK(has_sub(buf, "main_dlg_DialogDraw"));
-	CHECK(has_sub(buf, "其它窗口宿主"));
+	CHECK(has_sub(buf, "case 1: main_win2_Init(&w->inst"));
+	CHECK(has_sub(buf, "main_dlg_DialogOpen(&g_dlg[0]"));
+	CHECK(has_sub(buf, "main_dlg_DialogDraw(&g_dlg[0]);"));
+	CHECK(has_sub(buf, "UiDesign_EndFrame(&g_dlg[i]);"));
+	CHECK(has_sub(buf, "UiDesign_DrawOverlay(&w->inst);"));
 	UiDesign_Free(&d);
 
 	/* 无事件文档: 不生成桩/分发表. */
@@ -331,6 +391,176 @@ static void test_events_and_hosts(void)
 	CHECK(!has_sub(buf, "/* TODO: 实现业务"));
 	CHECK(!has_sub(buf, "strcmp(action"));
 	CHECK(!has_sub(buf, "UiDesign_Bind"));
+	UiDesign_Free(&d);
+}
+
+/* 单 Window + Dialog: 真实实例/打开函数/输入路由; Panel 给嵌入示例. */
+static void test_dialog_single(void)
+{
+	UiDesignDoc d;
+	char report[256];
+	static char buf[65536];
+	int g, v, vd, vp, hw, hd, hp, root, btn, rd, bd, rp;
+	WCHAR pc[512];
+	const wchar_t *dir = L"build\\gen\\scaf_dlg";
+
+	CreateDirectoryW(L"build\\gen", NULL);
+	clean_dir(dir);
+	UiDesign_Init(&d);
+	g = UiDesign_AddGroup(&d, "main", "group");
+	v = UiDesign_AddView(&d, "main", "view");
+	UiDesign_View(&d, v)->group = g;
+	root = UiDesign_AddNode(&d, v, UI_DN_COLUMN, -1, "root", "Root");
+	UiDesign_View(&d, v)->root = root;
+	btn = UiDesign_AddNode(&d, v, UI_DN_BUTTON, root, "ok", "OK");
+	CHECK(UiDesign_SetString(&UiDesign_Node(&d, btn)->onClick, "Save"));
+	vd = UiDesign_AddView(&d, "dlgview", "dlgview");
+	UiDesign_View(&d, vd)->group = g;
+	rd = UiDesign_AddNode(&d, vd, UI_DN_COLUMN, -1, "droot", "DRoot");
+	UiDesign_View(&d, vd)->root = rd;
+	bd = UiDesign_AddNode(&d, vd, UI_DN_BUTTON, rd, "dok", "DOK");
+	CHECK(UiDesign_SetString(&UiDesign_Node(&d, bd)->onClick, "DAct"));
+	vp = UiDesign_AddView(&d, "pnlview", "pnlview");
+	UiDesign_View(&d, vp)->group = g;
+	rp = UiDesign_AddNode(&d, vp, UI_DN_COLUMN, -1, "proot", "PRoot");
+	UiDesign_View(&d, vp)->root = rp;
+	hw = UiDesign_AddHost(&d, "win", "win", UI_DH_WINDOW, g);
+	hd = UiDesign_AddHost(&d, "dlg", "dlg", UI_DH_DIALOG, g);
+	hp = UiDesign_AddHost(&d, "pnl", "pnl", UI_DH_PANEL, g);
+	CHECK(hw >= 0 && hd >= 0 && hp >= 0);
+	UiDesign_Host(&d, hw)->view = v;
+	UiDesign_Host(&d, hd)->view = vd;
+	UiDesign_Host(&d, hp)->view = vp;
+	CHECK(d_scaffold_generate(&d, dir, "Dlg Demo", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "UiApp_Run"));
+	CHECK(has_sub(buf, "#include \"ui/ui_dialog.h\""));
+	CHECK(has_sub(buf, "UiDesignInstance dlg_dlg;"));
+	CHECK(has_sub(buf, "main_dlg_Init(&a->dlg_dlg, &app->ui, &a->pm, &app->ime);"));
+	CHECK(has_sub(buf, "app_set_res_dir(&a->dlg_dlg);"));
+	CHECK(has_sub(buf, "void App_OpenDlg_dlg(UiId owner)"));
+	CHECK(has_sub(buf, "main_dlg_DialogOpen(&g_app.dlg_dlg, owner);"));
+	CHECK(has_sub(buf, "main_dlg_DialogDraw(&a->dlg_dlg);"));
+	CHECK(has_sub(buf, "UiDesign_EndFrame(&a->dlg_dlg);"));
+	CHECK(has_sub(buf, "UiDesign_Blink(&a->dlg_dlg);"));
+	CHECK(has_sub(buf, "UiDesignInstance_Shutdown(&g_app.dlg_dlg);"));
+	CHECK(has_sub(buf, "static UiDesignInstance *active_inst(App *a)"));
+	CHECK(has_sub(buf, "UiDialog_Key(&in->dialog, &app->ui, vk)"));
+	CHECK(has_sub(buf, "UiDesign_BindClick(&a->dlg_dlg, \"dok\", on_DAct, a);"));
+	CHECK(has_sub(buf, "UiDesign_BindClick(&a->inst, \"ok\", on_Save, a);"));
+	CHECK(has_sub(buf, "main_pnl_Draw(&inst, Ui_Rect(x, y, w, h));"));
+	UiDesign_Free(&d);
+}
+
+/* 本地图片资源拷入 res/ 并改写路径; http 地址不动; 设计态文档不污染. */
+static void test_resources(void)
+{
+	UiDesignDoc d;
+	char report[256];
+	static char buf[65536];
+	int root, img, img2;
+	WCHAR pc[512];
+	const wchar_t *dir = L"build\\gen\\scaf_res";
+
+	CreateDirectoryW(L"build\\gen", NULL);
+	clean_dir(dir);
+	CreateDirectoryW(dir, NULL);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\pic.png");
+	CHECK(write_text(pc, "PNG-DATA"));
+	UiDesign_Init(&d);
+	UiDesign_DefaultDoc(&d);
+	root = UiDesign_View(&d, 0)->root;
+	img = UiDesign_AddNode(&d, 0, UI_DN_IMAGE, root, "pic", "Pic");
+	CHECK(img >= 0);
+	CHECK(UiDesign_SetString(&UiDesign_Node(&d, img)->src, "pic.png"));
+	img2 = UiDesign_AddNode(&d, 0, UI_DN_IMAGE, root, "remote", "Remote");
+	CHECK(img2 >= 0);
+	CHECK(UiDesign_SetString(&UiDesign_Node(&d, img2)->src,
+		"https://example.com/a.png"));
+	CHECK(d_scaffold_generate(&d, dir, "Res Demo", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\res\\pic.png");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\main.ui.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "../res/pic.png"));
+	CHECK(has_sub(buf, "https://example.com/a.png"));
+	CHECK(!has_sub(buf, "../res/a.png"));
+	CHECK(strcmp(UiDesign_Node(&d, img)->src, "pic.png") == 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "app_set_res_dir(&a->inst);"));
+	UiDesign_Free(&d);
+}
+
+/* 重型模块按需链接: Markdown → md/gfx_rich; WebView → SDK 头 + DLL 规则. */
+static void test_heavy_modules(void)
+{
+	UiDesignDoc d;
+	char report[256];
+	static char buf[65536];
+	int root, n;
+	WCHAR pc[512];
+	const wchar_t *dir = L"build\\gen\\scaf_md";
+
+	CreateDirectoryW(L"build\\gen", NULL);
+	clean_dir(dir);
+	UiDesign_Init(&d);
+	UiDesign_DefaultDoc(&d);
+	root = UiDesign_View(&d, 0)->root;
+	n = UiDesign_AddNode(&d, 0, UI_DN_MARKDOWN, root, "md", "Md");
+	CHECK(n >= 0);
+	CHECK(d_scaffold_generate(&d, dir, "Md Demo", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\build.mk");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "ui_md.obj"));
+	CHECK(has_sub(buf, "gfx_rich.obj"));
+	CHECK(has_sub(buf, "gfx_math.obj"));
+	CHECK(has_sub(buf, "ui_design_heavy.obj"));
+	CHECK(has_sub(buf, "@cl $(CXXFLAGS) \"$(CUI_ROOT)\\src\\gfx\\gfx_rich.cpp\" /Fo$@"));
+	/* heavy 接线 obj 同时引用两类组件, Markdown 工程也链接 webview 源. */
+	CHECK(has_sub(buf, "ui_webview.obj"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "UiDesign_AttachHeavy();"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\ui_md.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\gfx\\gfx_rich.cpp");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\third_party\\webview2\\include\\WebView2.h");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	UiDesign_Free(&d);
+
+	dir = L"build\\gen\\scaf_web";
+	clean_dir(dir);
+	UiDesign_Init(&d);
+	UiDesign_DefaultDoc(&d);
+	root = UiDesign_View(&d, 0)->root;
+	n = UiDesign_AddNode(&d, 0, UI_DN_WEBVIEW, root, "web", "Web");
+	CHECK(n >= 0);
+	CHECK(d_scaffold_generate(&d, dir, "Web Demo", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\build.mk");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "ui_webview.obj"));
+	CHECK(has_sub(buf, "/I\"$(CUI_ROOT)\\third_party\\webview2\\include\""));
+	CHECK(has_sub(buf, "all: $(TARGET) $(BIN)\\WebView2Loader.dll"));
+	CHECK(has_sub(buf, "$(BIN)\\WebView2Loader.dll: "
+		"\"$(CUI_ROOT)\\third_party\\webview2\\x64\\WebView2Loader.dll\""));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "UiDesign_AttachHeavy();"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\third_party\\webview2\\include\\WebView2.h");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\third_party\\webview2\\x64\\WebView2Loader.dll");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\ui_webview.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\cui\\src\\ui\\ui_md.c");
+	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
 	UiDesign_Free(&d);
 }
 
@@ -588,6 +818,9 @@ void __stdcall startup(void)
 	test_generate_ui();
 	test_generate_net();
 	test_events_and_hosts();
+	test_dialog_single();
+	test_resources();
+	test_heavy_modules();
 	test_migrate_legacy_app();
 	test_title_escapes();
 	test_dir_from_file();

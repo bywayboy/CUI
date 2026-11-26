@@ -95,6 +95,9 @@ enum {
 	DK_N_RINGMAX, DK_N_RINGWIDTH, DK_N_PAGECOUNT, DK_N_ADDPAGE,
 	DK_N_MARGINL, DK_N_MARGINT, DK_N_MARGINR, DK_N_MARGINB,
 	DK_N_RADIOGROUP, DK_N_RADIOSELECTED,
+	DK_N_SRC, DK_N_TIP, DK_N_VALUEMIN, DK_N_VALUEMAX,
+	DK_N_PAGETOTAL, DK_N_PAGESIZE, DK_N_FIT, DK_N_SYNTAX,
+	DK_N_MINW, DK_N_MAXW, DK_N_MINH, DK_N_MAXH,
 	DK_RG_ID = 200, DK_RG_NAME, DK_RG_ENABLED, DK_RG_SELECTED, DK_RG_CHANGE
 };
 
@@ -103,7 +106,7 @@ enum {
 	DNA_UNDO, DNA_REDO, DNA_DUP, DNA_DEL, DNA_UP, DNA_DOWN,
 	DNA_ADDWIN, DNA_ADDDLG, DNA_ADDPANEL, DNA_ADDGRP, DNA_GENALL, DNA_GENWIN,
 	DNA_DESIGN, DNA_PREVIEW, DNA_SCAFFOLD, DNA_SCAFFOLD_NET, DNA_CODE,
-	DNA_BUILD, DNA_RUN
+	DNA_BUILD, DNA_RUN, DNA_RECENT, DNA_RECENT0
 };
 
 typedef struct DProp {
@@ -119,6 +122,12 @@ typedef struct DDragItem {
 	int idx;
 	float x, y;
 } DDragItem;
+
+typedef struct DUndoSel {
+	int kind, win, view, group, node, rg;
+	int *set;
+	int setN;
+} DUndoSel;
 
 typedef struct DTreeRow {
 	UiRect rc;
@@ -227,18 +236,23 @@ typedef struct Designer {
 	int secCollapsed[6];
 	int propContentH;
 	int treeScroll;
+	int treeContentH;
 
 	UiNavBar nav;
 	UiNavItem navRoot[5];
-	UiNavItem navFile[8], navEdit[6], navProj[8], navView[3];
-	UiId navAct[25];
-	int navActKind[25];
+	UiNavItem navFile[9], navEdit[6], navProj[8], navView[3];
+	UiNavItem navRecent[8];
+	UiId navAct[34];
+	int navActKind[34];
 	int navActN;
+	WCHAR *recent[8];
+	int recentN;
+	char recentLabel[8][260];
 	UiMenu toolbarMenu;
 	UiTooltip toolbarTip;
-	UiMenuItem toolbarMenuItems[32];
-	char toolbarMenuLabels[32][96];
-	int toolbarMenuIdx[32];
+	UiMenuItem toolbarMenuItems[40];
+	char toolbarMenuLabels[40][96];
+	int toolbarMenuIdx[40];
 	int toolbarMenuN;
 	UiButtonGroup constraintW, constraintH, constraintAlign, constraintKind;
 	UiButtonGroup multiAlign, multiDist;
@@ -263,7 +277,14 @@ typedef struct Designer {
 
 	/* 撤销 */
 	char *undo[40];
+	DUndoSel undoSel[40];
 	int undoN, undoPos;
+
+	/* 剪贴板 (子树 JSON) 与就地编辑 */
+	char *clipboard;
+	int editInline;          /* 1 = 编辑框覆盖在画布节点矩形上 */
+	DWORD lastClickTime;
+	int lastClickNode;
 
 	char status[320];
 	char error[320];
@@ -303,12 +324,18 @@ typedef struct Designer {
 	int buildLogLen, buildLogCap, buildLogTrunc;
 
 	/* 属性/树行 */
-	DProp props[48];
-	int propN;
-	UiRect propRowRc[48];
+	DProp *props;
+	int propN, propCap;
+	UiRect *propRowRc;
+	int propRowCap;
+	unsigned char *treeCollapsed;
+	int treeCollapsedN;
+	float leftW, rightW;     /* 可调面板宽度 */
+	int panelDrag;           /* 0=无 1=左分隔条 2=右分隔条 */
+	float panelDragX, panelDragBase;
 } Designer;
 extern Designer g_d;
-extern const DToolItem kToolbarItems[29];
+extern const DToolItem kToolbarItems[38];
 #define D_TOOL_ITEM_N ((int)(sizeof(kToolbarItems) / sizeof(kToolbarItems[0])))
 
 /* designer_util.c */
@@ -430,13 +457,18 @@ void d_add_view(void);
 void d_add_window(int kind);
 int d_append_radio(int gi, float x, float y);
 int d_container_parent(void);
+int d_copy_selection(void);
+void d_cut_selection(void);
 void d_del_selected(void);
 void d_dup_node(void);
 void d_grid_defaults(UiDesignNode *n);
 int d_has_selected_ancestor(int idx);
 void d_init_added_node(int idx, int parent, int type, float x, float y);
+void d_inline_edit_start(int idx, int key);
 void d_move_node(int dir);
 int d_new_radio_group(int parent, float x, float y, int selectGroup);
+void d_paste(void);
+void d_select_all(void);
 void d_select_view(int vi);
 void d_select_window(int wi);
 void d_tabs_add_page(void);
@@ -456,6 +488,11 @@ UiRect d_output_area(void);
 void d_draw_all(void);
 int d_in_canvas(float x, float y);
 void d_nav_init(void);
+void d_recent_nav_refresh(void);
+void d_config_load(void);
+void d_config_save(void);
+void d_recent_add(const WCHAR *path);
+void d_recent_open(int i);
 int d_to_design(float sx, float sy, float *x, float *y);
 void d_toolbar_activate(const DToolItem *it);
 

@@ -115,6 +115,22 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 		ds_add(s, ",\"ringWidth\":");
 		ds_num(s, n->ringWidth);
 	}
+	if (n->type == UI_DN_IMAGE || n->type == UI_DN_WEBVIEW) {
+		ds_add(s, ",\"src\":");
+		ds_json_str(s, n->src);
+	}
+	if (n->type == UI_DN_IMAGE)
+		ds_addf(s, ",\"fit\":%d", n->fit);
+	if (n->type == UI_DN_SLIDER || n->type == UI_DN_PROGRESS) {
+		ds_add(s, ",\"valueMin\":"); ds_num(s, n->valueMin);
+		ds_add(s, ",\"valueMax\":"); ds_num(s, n->valueMax);
+	}
+	if (n->type == UI_DN_PAGINATION)
+		ds_addf(s, ",\"pageTotal\":%d,\"pageSize\":%d", n->pageTotal, n->pageSize);
+	if (n->type == UI_DN_CODEEDIT)
+		ds_addf(s, ",\"syntax\":%d", n->syntax);
+	ds_add(s, ",\"tip\":");
+	ds_json_str(s, n->tip);
 	ds_add(s, "},\"onClick\":");
 	ds_json_str(s, n->onClick);
 	ds_add(s, ",\"onChange\":");
@@ -616,8 +632,26 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 					jp_int(j, &doc->nodes[idx].ecc);
 					gotEcc = 1;
 				} else if (strcmp(pk, "src") == 0) {
-					if (!jp_string_dyn(j, &doc->nodes[idx].logoSrc)) return 0;
-					gotLogo = 1;
+					if (type == UI_DN_QRCODE) {
+						if (!jp_string_dyn(j, &doc->nodes[idx].logoSrc)) return 0;
+						gotLogo = 1;
+					} else {
+						if (!jp_string_dyn(j, &doc->nodes[idx].src)) return 0;
+					}
+				} else if (strcmp(pk, "tip") == 0) {
+					if (!jp_string_dyn(j, &doc->nodes[idx].tip)) return 0;
+				} else if (strcmp(pk, "valueMin") == 0) {
+					jp_number(j, &doc->nodes[idx].valueMin);
+				} else if (strcmp(pk, "valueMax") == 0) {
+					jp_number(j, &doc->nodes[idx].valueMax);
+				} else if (strcmp(pk, "pageTotal") == 0) {
+					jp_int(j, &doc->nodes[idx].pageTotal);
+				} else if (strcmp(pk, "pageSize") == 0) {
+					jp_int(j, &doc->nodes[idx].pageSize);
+				} else if (strcmp(pk, "fit") == 0) {
+					jp_int(j, &doc->nodes[idx].fit);
+				} else if (strcmp(pk, "syntax") == 0) {
+					jp_int(j, &doc->nodes[idx].syntax);
 				} else if (strcmp(pk, "logoRatio") == 0) {
 					jp_number(j, &doc->nodes[idx].logoRatio);
 					gotLogoRatio = 1;
@@ -684,6 +718,9 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 		if (doc->nodes[idx].ringWidth < 2.0f) doc->nodes[idx].ringWidth = 2.0f;
 		if (doc->nodes[idx].ringWidth > 64.0f) doc->nodes[idx].ringWidth = 64.0f;
 	}
+	if (doc->nodes[idx].valueMax <= doc->nodes[idx].valueMin)
+		doc->nodes[idx].valueMax = doc->nodes[idx].valueMin + 1.0f;
+	if (doc->nodes[idx].pageSize < 1) doc->nodes[idx].pageSize = 10;
 	return 1;
 }
 

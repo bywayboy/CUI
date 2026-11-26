@@ -134,6 +134,9 @@ static void d_insert_at(float x, float y)
 static int d_tree_row_at(float x, float y)
 {
 	int i;
+	float y0 = TOP_H + PALETTE_H + GAP + 30;
+	float y1 = g_d.app->h - STATUS_H - GAP;
+	if (x < 10 || x > 10 + g_d.leftW || y < y0 || y > y1) return -1;
 	for (i = 0; i < g_d.treeRowN; i++)
 		if (Ui_RectContains(g_d.treeRows[i].rc, x, y)) return i;
 	return -1;
@@ -212,6 +215,22 @@ void d_mouse_down(float x, float y)
 		if (g_d.instReady) UiDesign_MouseDown(&g_d.inst, x, y);
 		return;
 	}
+	if (y >= TOP_H + PALETTE_H + GAP && y <= g_d.app->h - STATUS_H - GAP) {
+		float lx = 10.0f + g_d.leftW;
+		float rx = g_d.app->w - g_d.rightW - 10.0f;
+		if (x >= lx && x <= lx + GAP) {
+			g_d.panelDrag = 1;
+			g_d.panelDragX = x;
+			g_d.panelDragBase = g_d.leftW;
+			return;
+		}
+		if (x >= rx - GAP && x <= rx) {
+			g_d.panelDrag = 2;
+			g_d.panelDragX = x;
+			g_d.panelDragBase = g_d.rightW;
+			return;
+		}
+	}
 	if (d_code_hit(x, y)) {
 		if (g_d.editActive) d_after_edit();
 		g_d.codeFocusedMove = 1;
@@ -236,6 +255,15 @@ void d_mouse_down(float x, float y)
 				d_sel_radio_group(g_d.treeRows[tr].group);
 				g_d.treeDragIdx = -1;
 				g_d.treeDropIdx = -1;
+				return;
+			}
+			if (idx >= 0 && idx < g_d.doc.nodeCount &&
+			    g_d.doc.nodes[idx].childCount > 0 &&
+			    UiDesign_IsContainer(g_d.doc.nodes[idx].type) &&
+			    x < g_d.treeRows[tr].rc.x + 14.0f) {
+				if (idx < g_d.treeCollapsedN)
+					g_d.treeCollapsed[idx] = !g_d.treeCollapsed[idx];
+				UiApp_Invalidate(g_d.app);
 				return;
 			}
 			if (GetKeyState(VK_CONTROL) & 0x8000) d_sel_toggle(idx);
@@ -306,6 +334,21 @@ void d_mouse_down(float x, float y)
 		UiDesignNode *p;
 		UiDesignNode *hn = &g_d.doc.nodes[hitNode];
 		int additive = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+		{
+			DWORD now = GetTickCount();
+			int editable = hn->type == UI_DN_LABEL || hn->type == UI_DN_BUTTON ||
+				hn->type == UI_DN_INPUT || hn->type == UI_DN_CHECKBOX ||
+				hn->type == UI_DN_SWITCH || hn->type == UI_DN_RADIO;
+			if (editable && !additive && hitNode == g_d.lastClickNode &&
+			    now - g_d.lastClickTime < 400u) {
+				g_d.lastClickNode = -1;
+				d_sel_single(hitNode);
+				d_inline_edit_start(hitNode, DK_N_TEXT);
+				return;
+			}
+			g_d.lastClickNode = hitNode;
+			g_d.lastClickTime = now;
+		}
 		if (hn->type == UI_DN_TABS && hn->childCount > 0) {
 			int ti = d_tabs_item_at(hitNode, x, y);
 			if (ti >= 0) {
@@ -405,6 +448,33 @@ static void d_snap_move(UiDesignNode *n, float *x, float *y)
 			}
 		}
 	}
+	{
+		float txs[3] = { inner.x, inner.x + inner.w * 0.5f, inner.x + inner.w };
+		float tys[3] = { inner.y, inner.y + inner.h * 0.5f, inner.y + inner.h };
+		for (k = 0; k < 3; k++) {
+			float ax[3] = { *x + inner.x, *x + inner.x + nr.w * 0.5f,
+				*x + inner.x + nr.w };
+			float ay[3] = { *y + inner.y, *y + inner.y + nr.h * 0.5f,
+				*y + inner.y + nr.h };
+			int a;
+			for (a = 0; a < 3; a++) {
+				float dx = ax[a] - txs[k];
+				float dy = ay[a] - tys[k];
+				if (fabsf_local(dx) < bestX) {
+					bestX = fabsf_local(dx);
+					*x -= dx;
+					g_d.snapX = 1;
+					g_d.snapLineX = txs[k];
+				}
+				if (fabsf_local(dy) < bestY) {
+					bestY = fabsf_local(dy);
+					*y -= dy;
+					g_d.snapY = 1;
+					g_d.snapLineY = tys[k];
+				}
+			}
+		}
+	}
 	*x = d_round4(*x);
 	*y = d_round4(*y);
 }
@@ -452,6 +522,20 @@ void d_mouse_move(float x, float y)
 		return;
 	}
 	if (g_d.codeFocusedMove) return;
+	if (g_d.panelDrag) {
+		float d = x - g_d.panelDragX;
+		if (g_d.panelDrag == 1) {
+			g_d.leftW = g_d.panelDragBase + d;
+			if (g_d.leftW < 200.0f) g_d.leftW = 200.0f;
+			if (g_d.leftW > 480.0f) g_d.leftW = 480.0f;
+		} else {
+			g_d.rightW = g_d.panelDragBase - d;
+			if (g_d.rightW < 260.0f) g_d.rightW = 260.0f;
+			if (g_d.rightW > 560.0f) g_d.rightW = 560.0f;
+		}
+		UiApp_Invalidate(g_d.app);
+		return;
+	}
 	if (g_d.propDrag) {
 		float dv = (x - g_d.propDragX) * (g_d.propDragIsInt ? 0.25f : 0.5f);
 		char b[64];
@@ -567,6 +651,10 @@ void d_mouse_up(void)
 	}
 	if (g_d.codeFocusedMove) {
 		g_d.codeFocusedMove = 0;
+		return;
+	}
+	if (g_d.panelDrag) {
+		g_d.panelDrag = 0;
 		return;
 	}
 	{
@@ -708,6 +796,15 @@ int d_key(UINT vk)
 		}
 	}
 	if (g_d.editActive) {
+		if (g_d.editInline && vk == VK_ESCAPE) {
+			g_d.editActive = 0;
+			g_d.editInline = 0;
+			g_d.propForm.focus = -1;
+			if (g_d.app) UiIme_SetFocus(&g_d.app->ime, NULL);
+			Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
+			UiApp_Invalidate(g_d.app);
+			return 1;
+		}
 		if (vk == VK_ESCAPE || vk == VK_TAB ||
 		    (vk == VK_RETURN && !(GetKeyState(VK_SHIFT) & 0x8000))) {
 			d_after_edit();
@@ -732,6 +829,14 @@ int d_key(UINT vk)
 	if (ctrl && vk == 'Z') { d_undo_step(0); return 1; }
 	if (ctrl && vk == 'Y') { d_undo_step(1); return 1; }
 	if (ctrl && vk == 'D') { d_dup_node(); return 1; }
+	if (ctrl && vk == 'C') { d_copy_selection(); return 1; }
+	if (ctrl && vk == 'X') { d_cut_selection(); return 1; }
+	if (ctrl && vk == 'V') { d_paste(); return 1; }
+	if (ctrl && vk == 'A') { d_select_all(); return 1; }
+	if (vk == VK_F2 && g_d.selKind == DSEL_NODE && g_d.selNode >= 0) {
+		d_inline_edit_start(g_d.selNode, DK_N_NAME);
+		return 1;
+	}
 	if (ctrl && vk == 'G') { d_generate(); d_code_reload(); return 1; }
 	if (ctrl && (GetKeyState(VK_SHIFT) & 0x8000) && vk == 'B') {
 		d_generate_app();

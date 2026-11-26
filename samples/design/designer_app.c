@@ -49,6 +49,9 @@ static void d_on_init(UiApp *app, void *user)
 	UiButtonGroup_SetSelected(&g_d.multiDist, -1);
 	g_d.insertType = -1;
 	g_d.zoom = 1.0f;
+	g_d.leftW = LEFT_W;
+	g_d.rightW = RIGHT_W;
+	d_config_load();
 	d_nav_init();
 	g_d.selWin = g_d.selView = g_d.selGroup = -1;
 	g_d.selNode = -1;
@@ -63,6 +66,7 @@ static void d_on_init(UiApp *app, void *user)
 			d_reset_selection();
 			d_undo_reset();
 			d_set_dir(&g_d.lastDir, g_d.startupFile);
+			d_recent_add(g_d.startupFile);
 			d_status("已打开 .cui 工程");
 		} else {
 			d_error("打开失败: .cui 解析错误");
@@ -152,7 +156,12 @@ static void d_on_mouse(UiApp *app, int msg, float x, float y, void *user)
 static int d_on_input(UiApp *app, UINT msg, WPARAM wp, LPARAM lp,
 	LRESULT *result, void *user)
 {
-	(void)wp; (void)lp; (void)user;
+	(void)app; (void)user;
+	if (g_d.preview && g_d.instReady &&
+	    UiDesign_Input(&g_d.inst, msg, wp, lp)) {
+		*result = 0;
+		return 1;
+	}
 	if (msg == WM_CLOSE && (g_d.doc.dirty || d_code_any_dirty())) {
 		d_after_edit();
 		if (!d_confirm_discard()) {
@@ -219,7 +228,7 @@ static void d_on_timer(UiApp *app, void *user)
 
 static void d_on_wheel(UiApp *app, float x, float y, float delta, void *user)
 {
-	float rx = app->w - RIGHT_W - 10.0f;
+	float rx = app->w - g_d.rightW - 10.0f;
 	float ry = TOP_H + PALETTE_H + GAP;
 	(void)user;
 	if (g_d.genPreview) return;
@@ -258,12 +267,28 @@ static void d_on_wheel(UiApp *app, float x, float y, float delta, void *user)
 		Ui_OnMouseWheel(&app->ui, x, y, delta);
 		return;
 	}
+	if (!g_d.preview && g_d.leftPage == 0 &&
+	    x >= 10 && x <= 10 + g_d.leftW && y >= ry) {
+		int max = g_d.treeContentH -
+			(int)(app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2 - 34);
+		if (max < 0) max = 0;
+		g_d.treeScroll -= (int)(delta * 54.0f);
+		if (g_d.treeScroll < 0) g_d.treeScroll = 0;
+		if (g_d.treeScroll > max) g_d.treeScroll = max;
+		UiApp_Invalidate(app);
+		return;
+	}
 	if (x >= rx && y >= ry) {
 		int max = g_d.propContentH - (int)(app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2 - 48);
 		if (max < 0) max = 0;
 		g_d.propScroll -= (int)(delta * 54.0f);
 		if (g_d.propScroll < 0) g_d.propScroll = 0;
 		if (g_d.propScroll > max) g_d.propScroll = max;
+		UiApp_Invalidate(app);
+		return;
+	}
+	if (g_d.preview && g_d.instReady &&
+	    UiDesign_Wheel(&g_d.inst, x, y, delta)) {
 		UiApp_Invalidate(app);
 		return;
 	}
@@ -279,8 +304,12 @@ static void d_on_tick(UiApp *app, double dtMs, void *user)
 
 static void d_on_shutdown(UiApp *app, void *user)
 {
+	int i;
 	(void)app; (void)user;
 	d_after_edit();
+	d_config_save();
+	for (i = 0; i < g_d.recentN; i++)
+		HeapFree(GetProcessHeap(), 0, g_d.recent[i]);
 	if (g_d.propColorReady) {
 		UiColorSelect_Shutdown(&g_d.propColor);
 		g_d.propColorReady = 0;
@@ -314,6 +343,10 @@ static void d_on_shutdown(UiApp *app, void *user)
 	HeapFree(GetProcessHeap(), 0, g_d.selSet);
 	HeapFree(GetProcessHeap(), 0, g_d.dragList);
 	HeapFree(GetProcessHeap(), 0, g_d.treeRows);
+	HeapFree(GetProcessHeap(), 0, g_d.props);
+	HeapFree(GetProcessHeap(), 0, g_d.propRowRc);
+	HeapFree(GetProcessHeap(), 0, g_d.treeCollapsed);
+	HeapFree(GetProcessHeap(), 0, g_d.clipboard);
 	if (g_d.genFiles) UiDesign_GenFilesFree(g_d.genFiles, g_d.genFileN);
 	HeapFree(GetProcessHeap(), 0, g_d.genFiles);
 }
@@ -353,6 +386,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 	(void)inst; (void)prev; (void)cmd; (void)show;
 	ZeroMemory(&g_d, sizeof(g_d));
 	g_d.startupFile = d_parse_startup_file();
+	UiDesign_AttachHeavy();
 	ZeroMemory(&cb, sizeof(cb));
 	cb.init = d_on_init;
 	cb.frame = d_on_frame;

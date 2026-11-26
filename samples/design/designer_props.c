@@ -609,7 +609,10 @@ static const char *d_group_name(int gi)
 static void d_prop_add(int key, int kind, const char *label, const char *val)
 {
 	DProp *p;
-	if (g_d.propN >= (int)(sizeof(g_d.props) / sizeof(g_d.props[0]))) return;
+	if (!d_reserve((void **)&g_d.props, &g_d.propCap, g_d.propN + 1,
+	    sizeof(*g_d.props))) return;
+	if (!d_reserve((void **)&g_d.propRowRc, &g_d.propRowCap, g_d.propN + 1,
+	    sizeof(*g_d.propRowRc))) return;
 	p = &g_d.props[g_d.propN++];
 	p->key = key;
 	p->kind = kind;
@@ -618,6 +621,11 @@ static void d_prop_add(int key, int kind, const char *label, const char *val)
 	p->valueRef = (kind == DPK_TEXT || kind == DPK_MULTILINE) ? val : NULL;
 	UiDesign_SetText(p->value, sizeof(p->value), val ? val : "");
 }
+
+static void d_build_node_props(void);
+static void d_build_props_batch(void);
+static void d_cycle_node_key(int idx, int key);
+static void d_apply_node_text(int idx, int key, const char *text);
 
 const char *d_sec_title(int sec)
 {
@@ -696,6 +704,16 @@ void d_build_props(void)
 			rg->onChange ? rg->onChange : "");
 		return;
 	}
+	if (g_d.selKind == DSEL_NODE && g_d.selSetN > 1) {
+		d_build_props_batch();
+		return;
+	}
+	d_build_node_props();
+}
+
+static void d_build_node_props(void)
+{
+	char b[160];
 	{
 		UiDesignNode *n = d_selnode();
 		int layoutParent, freeParent, gridParent;
@@ -719,12 +737,14 @@ void d_build_props(void)
 			d_fmt(b, sizeof(b), n->x); d_prop_add(DK_N_X, DPK_FLOAT, "X", b);
 			d_fmt(b, sizeof(b), n->y); d_prop_add(DK_N_Y, DPK_FLOAT, "Y", b);
 		}
-		if (n->type == UI_DN_RADIO && layoutParent >= 0) {
-			d_fmt(b, sizeof(b), n->margin[0]); d_prop_add(DK_N_MARGINL, DPK_FLOAT, "Margin L", b);
-			d_fmt(b, sizeof(b), n->margin[1]); d_prop_add(DK_N_MARGINT, DPK_FLOAT, "Margin T", b);
-			d_fmt(b, sizeof(b), n->margin[2]); d_prop_add(DK_N_MARGINR, DPK_FLOAT, "Margin R", b);
-			d_fmt(b, sizeof(b), n->margin[3]); d_prop_add(DK_N_MARGINB, DPK_FLOAT, "Margin B", b);
-		}
+		d_fmt(b, sizeof(b), n->margin[0]); d_prop_add(DK_N_MARGINL, DPK_FLOAT, "Margin L", b);
+		d_fmt(b, sizeof(b), n->margin[1]); d_prop_add(DK_N_MARGINT, DPK_FLOAT, "Margin T", b);
+		d_fmt(b, sizeof(b), n->margin[2]); d_prop_add(DK_N_MARGINR, DPK_FLOAT, "Margin R", b);
+		d_fmt(b, sizeof(b), n->margin[3]); d_prop_add(DK_N_MARGINB, DPK_FLOAT, "Margin B", b);
+		d_fmt(b, sizeof(b), n->minW); d_prop_add(DK_N_MINW, DPK_FLOAT, "最小宽 (0=无)", b);
+		d_fmt(b, sizeof(b), n->maxW); d_prop_add(DK_N_MAXW, DPK_FLOAT, "最大宽 (0=无)", b);
+		d_fmt(b, sizeof(b), n->minH); d_prop_add(DK_N_MINH, DPK_FLOAT, "最小高 (0=无)", b);
+		d_fmt(b, sizeof(b), n->maxH); d_prop_add(DK_N_MAXH, DPK_FLOAT, "最大高 (0=无)", b);
 		g_d.propSection = 1;
 		if (UiDesign_IsLayoutContainer(n->type)) {
 			d_fmt(b, sizeof(b), n->padding[0]); d_prop_add(DK_N_PADL, DPK_FLOAT, "Padding L", b);
@@ -732,7 +752,8 @@ void d_build_props(void)
 			d_fmt(b, sizeof(b), n->padding[2]); d_prop_add(DK_N_PADR, DPK_FLOAT, "Padding R", b);
 			d_fmt(b, sizeof(b), n->padding[3]); d_prop_add(DK_N_PADB, DPK_FLOAT, "Padding B", b);
 		}
-		if (n->type == UI_DN_COLUMN || n->type == UI_DN_ROW) {
+		if (n->type == UI_DN_COLUMN || n->type == UI_DN_ROW ||
+		    n->type == UI_DN_SCROLL) {
 			d_fmt(b, sizeof(b), n->gap); d_prop_add(DK_N_GAP, DPK_FLOAT, "Gap", b);
 		}
 		if (n->type == UI_DN_PANEL || n->type == UI_DN_IMAGE) {
@@ -791,10 +812,14 @@ void d_build_props(void)
 			break;
 		case UI_DN_SLIDER:
 			d_fmt(b, sizeof(b), n->value); d_prop_add(DK_N_VALUE, DPK_FLOAT, "Value", b);
+			d_fmt(b, sizeof(b), n->valueMin); d_prop_add(DK_N_VALUEMIN, DPK_FLOAT, "最小值", b);
+			d_fmt(b, sizeof(b), n->valueMax); d_prop_add(DK_N_VALUEMAX, DPK_FLOAT, "最大值", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
 		case UI_DN_PROGRESS:
 			d_fmt(b, sizeof(b), n->value); d_prop_add(DK_N_VALUE, DPK_FLOAT, "Value", b);
+			d_fmt(b, sizeof(b), n->valueMin); d_prop_add(DK_N_VALUEMIN, DPK_FLOAT, "最小值", b);
+			d_fmt(b, sizeof(b), n->valueMax); d_prop_add(DK_N_VALUEMAX, DPK_FLOAT, "最大值", b);
 			break;
 		case UI_DN_SELECT:
 			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "Options", n->options);
@@ -816,6 +841,11 @@ void d_build_props(void)
 			break;
 		}
 		case UI_DN_IMAGE:
+			d_prop_add(DK_N_SRC, DPK_TEXT, "图片路径/URL", n->src);
+			d_prop_add(DK_N_FIT, DPK_ENUM, "缩放",
+				n->fit == UI_IMG_FIT_COVER ? "Cover" :
+				(n->fit == UI_IMG_FIT_STRETCH ? "Stretch" :
+				(n->fit == UI_IMG_FIT_NONE ? "None" : "Contain")));
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			break;
 		case UI_DN_TABS:
@@ -882,9 +912,60 @@ void d_build_props(void)
 			d_prop_add(DK_N_QRPAD, DPK_FLOAT, "留白 (模块)", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
+		case UI_DN_MENU:
+			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
+			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "菜单项 (逗号, - 分隔线)", n->options);
+			snprintf(b, sizeof(b), "%d", n->selected);
+			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
+			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
+			break;
+		case UI_DN_NAVBAR:
+			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "导航项 (逗号)", n->options);
+			snprintf(b, sizeof(b), "%d", n->selected);
+			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
+			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
+			break;
+		case UI_DN_BUTTONGROUP:
+			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "按钮项 (逗号)", n->options);
+			d_prop_add(DK_N_MODE, DPK_ENUM, "选择模式",
+				n->mode == UI_BG_SINGLE ? "Single" :
+				(n->mode == UI_BG_MULTI ? "Multi" : "Normal"));
+			snprintf(b, sizeof(b), "%d", n->selected);
+			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
+			d_prop_add(DK_N_VARIANT, DPK_ENUM, "Variant",
+				n->variant == 2 ? "Danger" : (n->variant == 1 ? "Primary" : "Default"));
+			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
+			break;
+		case UI_DN_PAGINATION:
+			snprintf(b, sizeof(b), "%d", n->pageTotal);
+			d_prop_add(DK_N_PAGETOTAL, DPK_INT, "总条数", b);
+			snprintf(b, sizeof(b), "%d", n->pageSize);
+			d_prop_add(DK_N_PAGESIZE, DPK_INT, "每页条数", b);
+			d_fmt(b, sizeof(b), n->value);
+			d_prop_add(DK_N_VALUE, DPK_FLOAT, "当前页", b);
+			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
+			break;
+		case UI_DN_LOADING:
+			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
+			break;
+		case UI_DN_CODEEDIT:
+			d_prop_add(DK_N_TEXT, DPK_MULTILINE, "Text", n->text);
+			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
+			d_prop_add(DK_N_SYNTAX, DPK_ENUM, "语法着色",
+				n->syntax ? "C/C++" : "Off");
+			d_prop_add(DK_N_READONLY, DPK_BOOL, "只读", n->readonly ? "1" : "0");
+			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
+			break;
+		case UI_DN_MARKDOWN:
+			d_prop_add(DK_N_TEXT, DPK_MULTILINE, "Markdown", n->text);
+			break;
+		case UI_DN_WEBVIEW:
+			d_prop_add(DK_N_SRC, DPK_TEXT, "URL", n->src);
+			break;
 		default:
 			break;
 		}
+		d_prop_add(DK_N_TIP, DPK_TEXT, "悬停提示", n->tip);
 		if (n->type != UI_DN_TABS && n->parent >= 0 &&
 		    g_d.doc.nodes[n->parent].type == UI_DN_TABS) {
 			UiDesignNode *tn = &g_d.doc.nodes[n->parent];
@@ -896,18 +977,63 @@ void d_build_props(void)
 			d_prop_add(DK_N_ADDPAGE, DPK_ENUM, "页面操作", "＋ 新增页");
 		}
 		g_d.propSection = 4;
-		if (n->type == UI_DN_BUTTON)
+		if (n->type == UI_DN_BUTTON || n->type == UI_DN_LABEL ||
+		    n->type == UI_DN_IMAGE || n->type == UI_DN_PANEL)
 			d_prop_add(DK_N_CLICK, DPK_TEXT, "OnClick", n->onClick);
 		switch (n->type) {
 		case UI_DN_INPUT: case UI_DN_CHECKBOX: case UI_DN_SWITCH:
 		case UI_DN_SLIDER: case UI_DN_SELECT: case UI_DN_TEXTAREA:
 		case UI_DN_DATEPICKER: case UI_DN_COLORSEL: case UI_DN_TABS:
+		case UI_DN_MENU: case UI_DN_NAVBAR: case UI_DN_BUTTONGROUP:
+		case UI_DN_PAGINATION: case UI_DN_CODEEDIT:
 			d_prop_add(DK_N_CHANGE, DPK_TEXT, "OnChange", n->onChange);
 			break;
 		default:
 			break;
 		}
 	}
+}
+
+/* 多选: 各节点属性键取交集 (ID/页面操作除外), 值显示锚点节点. */
+static void d_build_props_batch(void)
+{
+	int save = g_d.selNode, i, j, keepN = 0, keepCap = 0, *keep = NULL;
+	int out;
+	g_d.selNode = g_d.selSet[0];
+	g_d.propN = 0;
+	g_d.propSection = 0;
+	d_build_node_props();
+	for (i = 0; i < g_d.propN; i++) {
+		int key = g_d.props[i].key;
+		if (key == DK_N_ID || key == DK_N_ADDPAGE) continue;
+		if (d_reserve((void **)&keep, &keepCap, keepN + 1, sizeof(*keep)))
+			keep[keepN++] = key;
+	}
+	for (i = 1; i < g_d.selSetN && keepN > 0; i++) {
+		g_d.selNode = g_d.selSet[i];
+		g_d.propN = 0;
+		g_d.propSection = 0;
+		d_build_node_props();
+		for (j = 0; j < keepN; j++) {
+			int k, found = 0;
+			for (k = 0; k < g_d.propN; k++)
+				if (g_d.props[k].key == keep[j]) { found = 1; break; }
+			if (!found) { keep[j] = keep[--keepN]; j--; }
+		}
+	}
+	g_d.selNode = save;
+	g_d.propN = 0;
+	g_d.propSection = 0;
+	d_build_node_props();
+	out = 0;
+	for (i = 0; i < g_d.propN; i++) {
+		int k, ok = 0;
+		for (k = 0; k < keepN; k++)
+			if (keep[k] == g_d.props[i].key) { ok = 1; break; }
+		if (ok) g_d.props[out++] = g_d.props[i];
+	}
+	g_d.propN = out;
+	HeapFree(GetProcessHeap(), 0, keep);
 }
 
 /* ── 属性修改 ───────────────────────────────────────────────────────── */
@@ -979,6 +1105,23 @@ static void d_prop_cycle(int key)
 			d_tabs_add_page();
 			return;
 		}
+		if (g_d.selSetN > 1) {
+			int i;
+			for (i = 0; i < g_d.selSetN; i++)
+				d_cycle_node_key(g_d.selSet[i], key);
+		} else {
+			d_cycle_node_key(g_d.selNode, key);
+		}
+	}
+	g_d.doc.dirty = 1;
+	d_undo_push();
+	UiApp_Invalidate(g_d.app);
+}
+
+static void d_cycle_node_key(int idx, int key)
+{
+	UiDesignNode *n = &g_d.doc.nodes[idx];
+	{
 		if (key == DK_N_WMODE) n->wMode = (n->wMode + 1) % 4;
 		else if (key == DK_N_HMODE) n->hMode = (n->hMode + 1) % 4;
 		else if (key == DK_N_ALIGN) n->align = (n->align + 1) % 3;
@@ -989,27 +1132,26 @@ static void d_prop_cycle(int key)
 		else if (key == DK_N_ENABLED) n->enabled = !n->enabled;
 		else if (key == DK_N_SELECTED) {
 			if (n->type == UI_DN_TABS) {
-				int cnt = UiDesign_TabsPageCount(&g_d.doc, g_d.selNode);
+				int cnt = UiDesign_TabsPageCount(&g_d.doc, idx);
 				if (cnt > 0) {
-					int sel = UiDesign_TabsSelectedPage(&g_d.doc,
-						g_d.selNode);
+					int sel = UiDesign_TabsSelectedPage(&g_d.doc, idx);
 					UiDesign_TabsSetSelectedPage(&g_d.doc,
-						g_d.selNode, (sel + 1) % cnt);
+						idx, (sel + 1) % cnt);
 				}
 			} else {
 				int cnt = d_option_count(n->options);
 				if (cnt > 0) n->selected = (n->selected + 1) % cnt;
 			}
-		} else if (key == DK_N_MODE) n->mode = (n->mode + 1) % 4;
+		} else if (key == DK_N_MODE)
+			n->mode = (n->mode + 1) % (n->type == UI_DN_BUTTONGROUP ? 3 : 4);
+		else if (key == DK_N_FIT) n->fit = (n->fit + 1) % 4;
+		else if (key == DK_N_SYNTAX) n->syntax = !n->syntax;
 		else if (key == DK_N_READONLY) n->readonly = !n->readonly;
 		else if (key == DK_N_ECC) {
 			n->ecc = (n->ecc + 1) % 4;
 			d_status("二维码纠错: L 7% / M 15% / Q 25% / H 30%");
 		}
 	}
-	g_d.doc.dirty = 1;
-	d_undo_push();
-	UiApp_Invalidate(g_d.app);
 }
 
 void d_prop_apply_text(int key, const char *text)
@@ -1044,7 +1186,24 @@ void d_prop_apply_text(int key, const char *text)
 		else if (key == DK_RG_NAME) UiDesign_SetString(&rg->name, text);
 		else if (key == DK_RG_CHANGE) UiDesign_SetString(&rg->onChange, text);
 	} else if (g_d.selKind == DSEL_NODE && n) {
-		if (key == DK_N_ID) d_node_set_id(g_d.selNode, text);
+		if (g_d.selSetN > 1) {
+			int i;
+			for (i = 0; i < g_d.selSetN; i++)
+				d_apply_node_text(g_d.selSet[i], key, text);
+		} else {
+			d_apply_node_text(g_d.selNode, key, text);
+		}
+	}
+	g_d.doc.dirty = 1;
+	g_d.layoutReady = 0;
+	if (g_d.app) UiApp_Invalidate(g_d.app);
+}
+
+static void d_apply_node_text(int idx, int key, const char *text)
+{
+	UiDesignNode *n = &g_d.doc.nodes[idx];
+	{
+		if (key == DK_N_ID) d_node_set_id(idx, text);
 		else if (key == DK_N_NAME) UiDesign_SetString(&n->name, text);
 		else if (key == DK_N_W) n->w = (float)d_atof(text);
 		else if (key == DK_N_H) n->h = (float)d_atof(text);
@@ -1114,10 +1273,35 @@ void d_prop_apply_text(int key, const char *text)
 			if (w > 64.0f) w = 64.0f;
 			n->ringWidth = w;
 		}
+		else if (key == DK_N_SRC) UiDesign_SetString(&n->src, text);
+		else if (key == DK_N_TIP) UiDesign_SetString(&n->tip, text);
+		else if (key == DK_N_VALUEMIN) n->valueMin = (float)d_atof(text);
+		else if (key == DK_N_VALUEMAX) n->valueMax = (float)d_atof(text);
+		else if (key == DK_N_PAGETOTAL) {
+			int t = d_atoi(text);
+			n->pageTotal = t > 0 ? t : 0;
+		}
+		else if (key == DK_N_PAGESIZE) {
+			int s = d_atoi(text);
+			n->pageSize = s > 0 ? s : 10;
+		}
+		else if (key == DK_N_MINW) {
+			float v = (float)d_atof(text);
+			n->minW = v > 0.0f ? v : 0.0f;
+		}
+		else if (key == DK_N_MAXW) {
+			float v = (float)d_atof(text);
+			n->maxW = v > 0.0f ? v : 0.0f;
+		}
+		else if (key == DK_N_MINH) {
+			float v = (float)d_atof(text);
+			n->minH = v > 0.0f ? v : 0.0f;
+		}
+		else if (key == DK_N_MAXH) {
+			float v = (float)d_atof(text);
+			n->maxH = v > 0.0f ? v : 0.0f;
+		}
 	}
-	g_d.doc.dirty = 1;
-	g_d.layoutReady = 0;
-	if (g_d.app) UiApp_Invalidate(g_d.app);
 }
 
 void d_prop_start_edit(int row)
@@ -1150,6 +1334,27 @@ void d_prop_start_edit(int row)
 	if (g_d.app)
 		UiIme_SetFocus(&g_d.app->ime, UiInput_Edit(&g_d.propForm, 0));
 	Ui_SetFocusId(&g_d.app->ui, g_d.propForm.fields[0].id);
+}
+
+void d_inline_edit_start(int idx, int key)
+{
+	UiDesignNode *n;
+	if (idx < 0 || idx >= g_d.doc.nodeCount) return;
+	n = &g_d.doc.nodes[idx];
+	d_after_edit();
+	g_d.editActive = 1;
+	g_d.editInline = 1;
+	g_d.editKey = key;
+	g_d.editChanged = 0;
+	g_d.editMultiline = 0;
+	g_d.propForm.focus = 0;
+	g_d.propForm.blinkOn = 1;
+	Edit_SetTextUtf8(UiInput_Edit(&g_d.propForm, 0),
+		key == DK_N_NAME ? n->name : n->text);
+	if (g_d.app)
+		UiIme_SetFocus(&g_d.app->ime, UiInput_Edit(&g_d.propForm, 0));
+	Ui_SetFocusId(&g_d.app->ui, g_d.propForm.fields[0].id);
+	UiApp_Invalidate(g_d.app);
 }
 
 void d_prop_apply_edit(void)

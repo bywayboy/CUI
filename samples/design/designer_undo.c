@@ -11,9 +11,33 @@ void d_undo_free(void)
 	for (i = 0; i < g_d.undoN; i++) {
 		if (g_d.undo[i]) HeapFree(GetProcessHeap(), 0, g_d.undo[i]);
 		g_d.undo[i] = NULL;
+		if (g_d.undoSel[i].set) HeapFree(GetProcessHeap(), 0, g_d.undoSel[i].set);
+		g_d.undoSel[i].set = NULL;
+		g_d.undoSel[i].setN = 0;
 	}
 	g_d.undoN = 0;
 	g_d.undoPos = -1;
+}
+
+static void d_undo_sel_capture(DUndoSel *s)
+{
+	int i;
+	s->kind = g_d.selKind;
+	s->win = g_d.selWin;
+	s->view = g_d.selView;
+	s->group = g_d.selGroup;
+	s->node = g_d.selNode;
+	s->rg = g_d.selRadioGroup;
+	s->set = NULL;
+	s->setN = 0;
+	if (g_d.selSetN > 0) {
+		s->set = (int *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)g_d.selSetN * sizeof(int));
+		if (s->set) {
+			for (i = 0; i < g_d.selSetN; i++) s->set[i] = g_d.selSet[i];
+			s->setN = g_d.selSetN;
+		}
+	}
 }
 
 void d_undo_push(void)
@@ -24,18 +48,29 @@ void d_undo_push(void)
 		for (i = g_d.undoPos + 1; i < g_d.undoN; i++) {
 			if (g_d.undo[i]) HeapFree(GetProcessHeap(), 0, g_d.undo[i]);
 			g_d.undo[i] = NULL;
+			if (g_d.undoSel[i].set) HeapFree(GetProcessHeap(), 0, g_d.undoSel[i].set);
+			g_d.undoSel[i].set = NULL;
+			g_d.undoSel[i].setN = 0;
 		}
 		g_d.undoN = g_d.undoPos + 1;
 	}
 	if (g_d.undoN >= (int)(sizeof(g_d.undo) / sizeof(g_d.undo[0]))) {
 		if (g_d.undo[0]) HeapFree(GetProcessHeap(), 0, g_d.undo[0]);
-		for (i = 1; i < g_d.undoN; i++) g_d.undo[i - 1] = g_d.undo[i];
+		if (g_d.undoSel[0].set) HeapFree(GetProcessHeap(), 0, g_d.undoSel[0].set);
+		for (i = 1; i < g_d.undoN; i++) {
+			g_d.undo[i - 1] = g_d.undo[i];
+			g_d.undoSel[i - 1] = g_d.undoSel[i];
+		}
+		g_d.undoSel[g_d.undoN - 1].set = NULL;
+		g_d.undoSel[g_d.undoN - 1].setN = 0;
 		g_d.undoN--;
 		g_d.undoPos--;
 	}
 	j = UiDesign_ToJson(&g_d.doc);
 	if (!j) return;
-	g_d.undo[g_d.undoN++] = j;
+	g_d.undo[g_d.undoN] = j;
+	d_undo_sel_capture(&g_d.undoSel[g_d.undoN]);
+	g_d.undoN++;
 	g_d.undoPos = g_d.undoN - 1;
 }
 
@@ -91,6 +126,7 @@ void d_after_edit(void)
 	}
 	g_d.editActive = 0;
 	g_d.editMultiline = 0;
+	g_d.editInline = 0;
 	g_d.propForm.focus = -1;
 	if (g_d.app) UiIme_SetFocus(&g_d.app->ime, NULL);
 	Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
@@ -147,11 +183,36 @@ void d_undo_step(int redo)
 	if (g_d.selWin >= 0) g_d.selView = g_d.doc.hosts[g_d.selWin].view;
 	g_d.selNode = -1;
 	g_d.selRadioGroup = -1;
-	g_d.selKind = g_d.selView >= 0 ? DSEL_VIEW : DSEL_WINDOW;
 	d_sel_clear();
-	if (d_view_root() >= 0) {
-		g_d.selNode = d_view_root();
-		d_sel_add(g_d.selNode);
+	{
+		const DUndoSel *s = &g_d.undoSel[np];
+		int i, nc = g_d.doc.nodeCount;
+		if (s->win >= 0 && s->win < g_d.doc.hostCount) g_d.selWin = s->win;
+		if (s->group >= 0 && s->group < g_d.doc.groupCount) g_d.selGroup = s->group;
+		if (s->view >= 0 && s->view < g_d.doc.viewCount) g_d.selView = s->view;
+		else if (g_d.selWin >= 0) g_d.selView = g_d.doc.hosts[g_d.selWin].view;
+		if (s->kind == DSEL_NODE && s->node >= 0 && s->node < nc) {
+			g_d.selKind = DSEL_NODE;
+			g_d.selNode = s->node;
+			for (i = 0; i < s->setN; i++)
+				if (s->set[i] >= 0 && s->set[i] < nc) d_sel_add(s->set[i]);
+			if (g_d.selSetN == 0) d_sel_add(s->node);
+		} else if (s->kind == DSEL_RADIOGROUP && s->rg >= 0 &&
+		           s->rg < d_rg_count()) {
+			d_sel_radio_group(s->rg);
+		} else if (s->kind == DSEL_WINDOW && g_d.selWin >= 0) {
+			g_d.selKind = DSEL_WINDOW;
+		} else if (s->kind == DSEL_GROUP && g_d.selGroup >= 0) {
+			g_d.selKind = DSEL_GROUP;
+		} else if (g_d.selView >= 0) {
+			g_d.selKind = DSEL_VIEW;
+			if (d_view_root() >= 0) {
+				g_d.selNode = d_view_root();
+				d_sel_add(g_d.selNode);
+			}
+		} else {
+			g_d.selKind = DSEL_WINDOW;
+		}
 	}
 	g_d.treeDragIdx = -1;
 	g_d.marquee = 0;

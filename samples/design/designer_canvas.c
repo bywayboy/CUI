@@ -7,8 +7,8 @@
 
 static UiRect d_work_area(void)
 {
-	return Ui_Rect(LEFT_W + GAP * 2.0f, TOP_H + PALETTE_H + GAP,
-		g_d.app->w - LEFT_W - RIGHT_W - GAP * 4.0f,
+	return Ui_Rect(g_d.leftW + GAP * 2.0f, TOP_H + PALETTE_H + GAP,
+		g_d.app->w - g_d.leftW - g_d.rightW - GAP * 4.0f,
 		g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2.0f);
 }
 
@@ -336,8 +336,8 @@ enum {
 	DTB_RADIOGROUP
 };
 
-#define D_TOOL_LAYOUT_N 6
-#define D_TOOL_COMP_N   18
+#define D_TOOL_LAYOUT_N 7
+#define D_TOOL_COMP_N   26
 #define D_TOOL_ACTION_N 5
 #define D_TOOL_LEFT_N   (D_TOOL_LAYOUT_N + D_TOOL_COMP_N)
 
@@ -350,6 +350,7 @@ const DToolItem kToolbarItems[] = {
 	{ "行布局", DTB_LAYOUT, UI_DN_ROW, 0xE76Fu },
 	{ "Grid 布局", DTB_LAYOUT, UI_DN_GRID, 0xF0E2u },
 	{ "面板布局", DTB_LAYOUT, UI_DN_PANEL, 0xE8A5u },
+	{ "滚动容器", DTB_LAYOUT, UI_DN_SCROLL, 0x0000u },
 	{ "标签", DTB_COMPONENT, UI_DN_LABEL, 0xE8D2u },
 	{ "按钮", DTB_COMPONENT, UI_DN_BUTTON, 0xEECAu },
 	{ "输入框", DTB_COMPONENT, UI_DN_INPUT, 0xE961u },
@@ -368,6 +369,14 @@ const DToolItem kToolbarItems[] = {
 	{ "颜色选择", DTB_COMPONENT, UI_DN_COLORSEL, 0xE790u },
 	{ "二维码", DTB_COMPONENT, UI_DN_QRCODE, 0xED14u },
 	{ "圆环进度", DTB_COMPONENT, UI_DN_RINGPROGRESS, 0xEA3Au },
+	{ "菜单按钮", DTB_COMPONENT, UI_DN_MENU, 0xE700u },
+	{ "导航条", DTB_COMPONENT, UI_DN_NAVBAR, 0x0000u },
+	{ "按钮组", DTB_COMPONENT, UI_DN_BUTTONGROUP, 0x0000u },
+	{ "分页", DTB_COMPONENT, UI_DN_PAGINATION, 0x0000u },
+	{ "加载遮罩", DTB_COMPONENT, UI_DN_LOADING, 0x0000u },
+	{ "代码编辑", DTB_COMPONENT, UI_DN_CODEEDIT, 0xE943u },
+	{ "Markdown", DTB_COMPONENT, UI_DN_MARKDOWN, 0x0000u },
+	{ "WebView", DTB_COMPONENT, UI_DN_WEBVIEW, 0xE774u },
 	{ "删除", DTB_DELETE, 0, 0xE74Du },
 	{ "复制", DTB_DUPLICATE, 0, 0xE8C8u },
 	{ "上移", DTB_MOVE_UP, 0, 0xE74Au },
@@ -514,19 +523,27 @@ void d_nav_init(void)
 	g_d.navActN = 0;
 	g_d.navFile[0] = d_nav_leaf("dsn.nav.new", DNA_NEW, "新建");
 	g_d.navFile[1] = d_nav_leaf("dsn.nav.open", DNA_OPEN, "打开");
-	g_d.navFile[2] = d_nav_leaf("dsn.nav.save", DNA_SAVE, "保存");
-	g_d.navFile[3] = d_nav_leaf("dsn.nav.saveas", DNA_SAVEAS, "另存为");
-	g_d.navFile[4] = d_nav_leaf("dsn.nav.gen", DNA_GENERATE, "生成代码");
-	g_d.navFile[5] = d_nav_leaf("dsn.nav.scaffold", DNA_SCAFFOLD, "生成应用（纯 UI）…");
-	g_d.navFile[6] = d_nav_leaf("dsn.nav.scaffoldnet", DNA_SCAFFOLD_NET, "生成应用（含 UiNet）…");
-	g_d.navFile[7] = d_nav_leaf("dsn.nav.exit", DNA_EXIT, "退出");
+	g_d.navFile[2] = d_nav_leaf("dsn.nav.recent", DNA_RECENT, "最近打开");
+	g_d.navFile[3] = d_nav_leaf("dsn.nav.save", DNA_SAVE, "保存");
+	g_d.navFile[4] = d_nav_leaf("dsn.nav.saveas", DNA_SAVEAS, "另存为");
+	g_d.navFile[5] = d_nav_leaf("dsn.nav.gen", DNA_GENERATE, "生成代码");
+	g_d.navFile[6] = d_nav_leaf("dsn.nav.scaffold", DNA_SCAFFOLD, "生成应用（纯 UI）…");
+	g_d.navFile[7] = d_nav_leaf("dsn.nav.scaffoldnet", DNA_SCAFFOLD_NET, "生成应用（含 UiNet）…");
+	g_d.navFile[8] = d_nav_leaf("dsn.nav.exit", DNA_EXIT, "退出");
 	g_d.navFile[0].shortcut = "Ctrl+N";
 	g_d.navFile[1].shortcut = "Ctrl+O";
-	g_d.navFile[2].shortcut = "Ctrl+S";
-	g_d.navFile[3].shortcut = "Ctrl+Shift+S";
-	g_d.navFile[4].shortcut = "Ctrl+G";
-	g_d.navFile[7].shortcut = "Alt+F4";
-	g_d.navFile[5].shortcut = "Ctrl+Shift+B";
+	g_d.navFile[3].shortcut = "Ctrl+S";
+	g_d.navFile[4].shortcut = "Ctrl+Shift+S";
+	g_d.navFile[5].shortcut = "Ctrl+G";
+	g_d.navFile[8].shortcut = "Alt+F4";
+	g_d.navFile[6].shortcut = "Ctrl+Shift+B";
+	{
+		int i;
+		for (i = 0; i < 8; i++)
+			g_d.navRecent[i] = d_nav_leaf("dsn.nav.recentitem",
+				DNA_RECENT0 + i, "");
+	}
+	d_recent_nav_refresh();
 	g_d.navEdit[0] = d_nav_leaf("dsn.nav.undo", DNA_UNDO, "撤销");
 	g_d.navEdit[1] = d_nav_leaf("dsn.nav.redo", DNA_REDO, "重做");
 	g_d.navEdit[2] = d_nav_leaf("dsn.nav.dup", DNA_DUP, "复制组件");
@@ -565,6 +582,16 @@ void d_nav_init(void)
 	st.barBg = 0;
 	st.barBorder = 0;
 	UiNavBar_SetStyle(&g_d.nav, &st);
+}
+
+void d_recent_nav_refresh(void)
+{
+	int i;
+	for (i = 0; i < 8; i++)
+		g_d.navRecent[i].label = g_d.recentLabel[i];
+	g_d.navFile[2].children = g_d.recentN > 0 ? g_d.navRecent : NULL;
+	g_d.navFile[2].childCount = g_d.recentN;
+	g_d.navFile[2].label = g_d.recentN > 0 ? "最近打开" : "最近打开（空）";
 }
 
 static void d_nav_do(int kind)
@@ -610,7 +637,11 @@ static void d_nav_do(int kind)
 	case DNA_CODE: d_code_toggle(); break;
 	case DNA_BUILD: d_code_build(0); break;
 	case DNA_RUN: d_code_build(1); break;
-	default: break;
+	case DNA_RECENT: break;
+	default:
+		if (kind >= DNA_RECENT0 && kind < DNA_RECENT0 + 8)
+			d_recent_open(kind - DNA_RECENT0);
+		break;
 	}
 }
 
@@ -809,6 +840,24 @@ static void d_draw_toolbar(void)
 }
 
 /* 该 Radio 是否为其父容器中同组第一项: 决定虚拟组行插入位置. */
+static void d_draw_inline_edit(void)
+{
+	UiRect r;
+	if (!g_d.editActive || !g_d.editInline || g_d.editMultiline) return;
+	if (g_d.selKind != DSEL_NODE || g_d.selNode < 0 ||
+	    g_d.selNode >= g_d.doc.nodeCount || !g_d.layoutReady) return;
+	if (g_d.doc.nodes[g_d.selNode].owner != g_d.selView) return;
+	r = g_d.rects[g_d.selNode];
+	r = Ui_Rect(r.x * g_d.zoom + g_d.viewTx, r.y * g_d.zoom + g_d.viewTy,
+		r.w * g_d.zoom, r.h * g_d.zoom);
+	if (r.w < 60.0f) r.w = 60.0f;
+	if (r.h < 24.0f) r.h = 24.0f;
+	UiInput_BeginFrame(&g_d.propForm);
+	UiInput_SetRect(&g_d.propForm, 0, r);
+	UiInput_Draw(&g_d.propForm, 0);
+	d_prop_apply_edit();
+}
+
 void d_draw_all(void)
 {
 	UiTheme *t = &g_d.app->theme;
@@ -822,6 +871,7 @@ void d_draw_all(void)
 	else d_draw_canvas();
 	d_draw_output();
 	d_draw_props();
+	d_draw_inline_edit();
 	d_draw_status();
 	Gfx_StrokeRoundRect(g, Ui_Rect(0.5f, 0.5f, g_d.app->w - 1.0f,
 		g_d.app->h - 1.0f), t->windowRadius - 0.5f, t->border, 1.0f);

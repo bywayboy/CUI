@@ -64,4 +64,23 @@ float dn_clampf(float v, float lo, float hi);
 float dn_tabs_header_h(int variant);
 void dn_inset(UiRect r, const float *pad, UiRect *out);
 
+/* 可选重型组件钩子 (ui_design_runtime.c 持有, ui_design_heavy.c 注册).
+ * 未注册时 Markdown/WebView 节点走占位绘制, 不链接重型模块. */
+typedef struct DnHeavyApi {
+	void *(*md_create)(Gfx *g, UiId id);
+	void (*md_destroy)(void *md);
+	void (*md_set_text)(void *md, const char *utf8);
+	void (*md_set_base)(void *md, const wchar_t *dir);
+	int (*md_draw)(void *md, UiContext *ui, UiRect rc);
+	int (*md_busy)(const void *md);
+	void *(*web_create)(Gfx *g, UiId id);
+	void (*web_destroy)(void *web);
+	void (*web_navigate)(void *web, const wchar_t *url);
+	int (*web_draw)(void *web, UiContext *ui, UiRect rc);
+	int (*web_input)(void *web, UiContext *ui, UINT msg,
+		WPARAM wp, LPARAM lp);
+} DnHeavyApi;
+
+void dn_set_heavy_api(const DnHeavyApi *api);
+
 #endif

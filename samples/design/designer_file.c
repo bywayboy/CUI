@@ -166,6 +166,156 @@ int d_confirm_discard(void)
 		MB_YESNO | MB_ICONWARNING) == IDYES;
 }
 
+/* ── 配置与最近文件 (%APPDATA%\cui_designer\config.txt) ─────────────── */
+
+static int d_config_path(WCHAR *out, int cap)
+{
+	WCHAR dir[MAX_PATH];
+	DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH - 32) return 0;
+	if (lstrlenW(dir) + 24 >= cap) return 0;
+	lstrcpyW(out, dir);
+	lstrcatW(out, L"\\cui_designer");
+	CreateDirectoryW(out, NULL);
+	lstrcatW(out, L"\\config.txt");
+	return 1;
+}
+
+static void d_recent_label(const WCHAR *path, char *out, int cap)
+{
+	const WCHAR *base = path + lstrlenW(path);
+	while (base > path && base[-1] != L'\\' && base[-1] != L'/') base--;
+	WideCharToMultiByte(CP_UTF8, 0, base, -1, out, cap, NULL, NULL);
+}
+
+void d_config_load(void)
+{
+	WCHAR path[1024];
+	HANDLE h;
+	static char buf[8192];
+	DWORD got = 0;
+	char *line;
+	int first = 1;
+	if (!d_config_path(path, 1024)) return;
+	h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+		OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE) return;
+	ReadFile(h, buf, sizeof(buf) - 1, &got, NULL);
+	CloseHandle(h);
+	buf[got] = 0;
+	line = buf;
+	while (line && *line) {
+		char *end = line, *next;
+		int len;
+		while (*end && *end != '\n') end++;
+		next = *end ? end + 1 : NULL;
+		*end = 0;
+		len = (int)strlen(line);
+		while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' '))
+			line[--len] = 0;
+		if (!line[0]) { line = next; continue; }
+		if (first) {
+			char *sp = line;
+			float lw = (float)d_atof(line), rw = 0;
+			while (*sp && *sp != ' ') sp++;
+			if (*sp) rw = (float)d_atof(sp + 1);
+			if (lw >= 200.0f && lw <= 480.0f) g_d.leftW = lw;
+			if (rw >= 260.0f && rw <= 560.0f) g_d.rightW = rw;
+			first = 0;
+		} else if (g_d.recentN < 8) {
+			WCHAR *w = d_wide_alloc(line);
+			if (w) {
+				if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
+					g_d.recent[g_d.recentN] = w;
+					d_recent_label(w, g_d.recentLabel[g_d.recentN], 260);
+					g_d.recentN++;
+				} else {
+					HeapFree(GetProcessHeap(), 0, w);
+				}
+			}
+		}
+		line = next;
+	}
+}
+
+void d_config_save(void)
+{
+	WCHAR path[1024];
+	HANDLE h;
+	char buf[8192];
+	int off, i;
+	DWORD wrote;
+	if (!d_config_path(path, 1024)) return;
+	off = snprintf(buf, sizeof(buf), "%d %d\n",
+		(int)g_d.leftW, (int)g_d.rightW);
+	for (i = 0; i < g_d.recentN && off < (int)sizeof(buf) - 1024; i++) {
+		char u8[1024];
+		WideCharToMultiByte(CP_UTF8, 0, g_d.recent[i], -1, u8,
+			sizeof(u8), NULL, NULL);
+		off += snprintf(buf + off, sizeof(buf) - off, "%s\n", u8);
+	}
+	h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE) return;
+	WriteFile(h, buf, (DWORD)off, &wrote, NULL);
+	CloseHandle(h);
+}
+
+void d_recent_add(const WCHAR *path)
+{
+	int i, j;
+	WCHAR *copy;
+	if (!path || !path[0]) return;
+	for (i = 0; i < g_d.recentN; i++)
+		if (lstrcmpiW(g_d.recent[i], path) == 0) break;
+	if (i < g_d.recentN) {
+		copy = g_d.recent[i];
+		for (j = i; j > 0; j--) {
+			g_d.recent[j] = g_d.recent[j - 1];
+			memcpy(g_d.recentLabel[j], g_d.recentLabel[j - 1], 260);
+		}
+	} else {
+		copy = d_wstrdup(path);
+		if (!copy) return;
+		if (g_d.recentN >= 8) {
+			HeapFree(GetProcessHeap(), 0, g_d.recent[7]);
+			g_d.recentN = 7;
+		}
+		for (j = g_d.recentN; j > 0; j--) {
+			g_d.recent[j] = g_d.recent[j - 1];
+			memcpy(g_d.recentLabel[j], g_d.recentLabel[j - 1], 260);
+		}
+		g_d.recentN++;
+	}
+	g_d.recent[0] = copy;
+	d_recent_label(copy, g_d.recentLabel[0], 260);
+	d_recent_nav_refresh();
+	d_config_save();
+}
+
+void d_recent_open(int i)
+{
+	WCHAR *file;
+	if (i < 0 || i >= g_d.recentN) return;
+	d_after_edit();
+	if (!d_confirm_discard()) return;
+	file = d_wstrdup(g_d.recent[i]);
+	if (!file) return;
+	d_preview_shutdown();
+	if (!UiDesign_LoadFile(&g_d.doc, file)) {
+		d_error("打开失败: .cui 解析错误或文件不存在");
+		HeapFree(GetProcessHeap(), 0, file);
+		return;
+	}
+	d_normalize_modes();
+	d_set_dir(&g_d.lastDir, file);
+	d_recent_add(file);
+	HeapFree(GetProcessHeap(), 0, file);
+	d_code_close_all_force();
+	d_reset_selection();
+	d_undo_reset();
+	d_status("打开工程");
+}
+
 void d_new_doc(void)
 {
 	d_after_edit();
@@ -193,6 +343,7 @@ void d_open_file(void)
 	}
 	d_normalize_modes();
 	d_set_dir(&g_d.lastDir, file);
+	d_recent_add(file);
 	HeapFree(GetProcessHeap(), 0, file);
 	d_code_close_all_force();
 	d_reset_selection();
@@ -221,6 +372,7 @@ void d_save_file(int saveAs)
 		return;
 	}
 	d_set_dir(&g_d.lastDir, file);
+	d_recent_add(file);
 	HeapFree(GetProcessHeap(), 0, file);
 	d_undo_reset();
 	d_status("已保存 .cui");

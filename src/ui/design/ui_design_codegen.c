@@ -63,6 +63,8 @@ static int cg_uses_enabled(int t)
 	case UI_DN_SELECT: case UI_DN_TEXTAREA: case UI_DN_DATEPICKER:
 	case UI_DN_COLORSEL: case UI_DN_TABS:
 	case UI_DN_RADIO:
+	case UI_DN_MENU: case UI_DN_NAVBAR: case UI_DN_BUTTONGROUP:
+	case UI_DN_PAGINATION: case UI_DN_CODEEDIT:
 		return 1;
 	default:
 		return 0;
@@ -76,6 +78,7 @@ static int cg_uses_text(int t)
 	case UI_DN_CHECKBOX: case UI_DN_SWITCH: case UI_DN_IMAGE:
 	case UI_DN_TEXTAREA: case UI_DN_DATEPICKER: case UI_DN_QRCODE:
 	case UI_DN_RINGPROGRESS: case UI_DN_RADIO:
+	case UI_DN_MENU: case UI_DN_CODEEDIT: case UI_DN_MARKDOWN:
 		return 1;
 	default:
 		return 0;
@@ -95,6 +98,30 @@ static int cg_uses_change(int t)
 	case UI_DN_INPUT: case UI_DN_CHECKBOX: case UI_DN_SWITCH:
 	case UI_DN_SLIDER: case UI_DN_SELECT: case UI_DN_TEXTAREA:
 	case UI_DN_DATEPICKER: case UI_DN_COLORSEL: case UI_DN_TABS:
+	case UI_DN_MENU: case UI_DN_NAVBAR: case UI_DN_BUTTONGROUP:
+	case UI_DN_PAGINATION: case UI_DN_CODEEDIT:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int cg_uses_click(int t)
+{
+	switch (t) {
+	case UI_DN_BUTTON: case UI_DN_LABEL: case UI_DN_IMAGE:
+	case UI_DN_PANEL: case UI_DN_MENU:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static int cg_uses_options(int t)
+{
+	switch (t) {
+	case UI_DN_SELECT: case UI_DN_MENU: case UI_DN_NAVBAR:
+	case UI_DN_BUTTONGROUP:
 		return 1;
 	default:
 		return 0;
@@ -171,8 +198,8 @@ static void cg_node(UiDStr *s, const UiDesignDoc *doc, int old, int viewNew,
 		if (n->textVAlign != UI_DN_VALIGN_CENTER)
 			ds_addf(s, "    p%d->textVAlign=%d;\n", old, n->textVAlign);
 	}
-	if ((n->type == UI_DN_COLUMN || n->type == UI_DN_ROW) &&
-	    n->gap != 8.0f) {
+	if ((n->type == UI_DN_COLUMN || n->type == UI_DN_ROW ||
+	    n->type == UI_DN_SCROLL) && n->gap != 8.0f) {
 		ds_addf(s, "    p%d->gap=", old); cg_num(s, n->gap); ds_add(s, ";\n");
 	}
 	if ((n->type == UI_DN_PANEL || n->type == UI_DN_IMAGE) &&
@@ -203,7 +230,7 @@ static void cg_node(UiDStr *s, const UiDesignDoc *doc, int old, int viewNew,
 		if (n->anchors)
 			ds_addf(s, "    p%d->anchors=%u;\n", old, n->anchors);
 	}
-	if (!freeParent && n->type == UI_DN_RADIO) {
+	if (!freeParent) {
 		for (i = 0; i < 4; i++)
 			if (n->margin[i] != 0.0f) {
 				ds_addf(s, "    p%d->margin[%d]=", old, i);
@@ -253,7 +280,7 @@ static void cg_node(UiDStr *s, const UiDesignDoc *doc, int old, int viewNew,
 		cg_quote(s, n->hint);
 		ds_add(s, ");\n");
 	}
-	if ((n->type == UI_DN_SELECT ||
+	if ((cg_uses_options(n->type) ||
 	    (n->type == UI_DN_DATEPICKER && n->mode >= UI_DP_RANGE_DATE)) &&
 	    n->options && n->options[0]) {
 		ds_addf(s, "    UiDesign_NodeSetOptions(p%d, ", old);
@@ -266,19 +293,58 @@ static void cg_node(UiDStr *s, const UiDesignDoc *doc, int old, int viewNew,
 		cg_num(s, n->value);
 		ds_add(s, ";\n");
 	}
+	if (n->type == UI_DN_PAGINATION && n->value != 0.0f) {
+		ds_addf(s, "    p%d->value=", old);
+		cg_num(s, n->value);
+		ds_add(s, ";\n");
+	}
+	if ((n->type == UI_DN_SLIDER || n->type == UI_DN_PROGRESS) &&
+	    (n->valueMin != 0.0f || n->valueMax != 1.0f)) {
+		ds_addf(s, "    p%d->valueMin=", old);
+		cg_num(s, n->valueMin);
+		ds_add(s, ";\n");
+		ds_addf(s, "    p%d->valueMax=", old);
+		cg_num(s, n->valueMax);
+		ds_add(s, ";\n");
+	}
+	if (n->type == UI_DN_PAGINATION) {
+		if (n->pageTotal != 0)
+			ds_addf(s, "    p%d->pageTotal=%d;\n", old, n->pageTotal);
+		if (n->pageSize != 10)
+			ds_addf(s, "    p%d->pageSize=%d;\n", old, n->pageSize);
+	}
+	if ((n->type == UI_DN_IMAGE || n->type == UI_DN_WEBVIEW) && n->src[0]) {
+		ds_addf(s, "    UiDesign_SetString(&p%d->src, ", old);
+		cg_quote(s, n->src);
+		ds_add(s, ");\n");
+	}
+	if (n->type == UI_DN_IMAGE && n->fit != UI_IMG_FIT_CONTAIN)
+		ds_addf(s, "    p%d->fit=%d;\n", old, n->fit);
+	if (n->type == UI_DN_CODEEDIT && !n->syntax)
+		ds_addf(s, "    p%d->syntax=0;\n", old);
+	if (n->tip[0]) {
+		ds_addf(s, "    UiDesign_SetString(&p%d->tip, ", old);
+		cg_quote(s, n->tip);
+		ds_add(s, ");\n");
+	}
 	if ((n->type == UI_DN_CHECKBOX || n->type == UI_DN_SWITCH) && n->checked)
 		ds_addf(s, "    p%d->checked=1;\n", old);
 	if (n->type == UI_DN_RINGPROGRESS && !n->checked)
 		ds_addf(s, "    p%d->checked=0;\n", old);
-	if ((n->type == UI_DN_SELECT || n->type == UI_DN_TABS) && n->selected > 0)
+	if ((n->type == UI_DN_SELECT || n->type == UI_DN_TABS ||
+	    n->type == UI_DN_BUTTONGROUP || n->type == UI_DN_NAVBAR) &&
+	    n->selected > 0)
 		ds_addf(s, "    p%d->selected=%d;\n", old, n->selected);
 	if (n->type == UI_DN_RADIO && n->radioGroupUid)
 		ds_addf(s, "    p%d->radioGroupUid=%u;\n", old, n->radioGroupUid);
-	if ((n->type == UI_DN_BUTTON || n->type == UI_DN_TABS) && n->variant)
+	if ((n->type == UI_DN_BUTTON || n->type == UI_DN_TABS ||
+	    n->type == UI_DN_BUTTONGROUP) && n->variant)
 		ds_addf(s, "    p%d->variant=%d;\n", old, n->variant);
-	if (n->type == UI_DN_DATEPICKER && n->mode)
+	if ((n->type == UI_DN_DATEPICKER || n->type == UI_DN_BUTTONGROUP) &&
+	    n->mode)
 		ds_addf(s, "    p%d->mode=%d;\n", old, n->mode);
-	if (n->type == UI_DN_TEXTAREA && n->readonly)
+	if ((n->type == UI_DN_TEXTAREA || n->type == UI_DN_CODEEDIT) &&
+	    n->readonly)
 		ds_addf(s, "    p%d->readonly=1;\n", old);
 	if (n->type == UI_DN_COLORSEL && n->color != 0xFF3B82F6u)
 		ds_addf(s, "    p%d->color=0x%08Xu;\n", old, n->color);
@@ -320,7 +386,7 @@ static void cg_node(UiDStr *s, const UiDesignDoc *doc, int old, int viewNew,
 			ds_add(s, ");\n");
 		}
 	}
-	if (n->type == UI_DN_BUTTON && n->onClick[0]) {
+	if (cg_uses_click(n->type) && n->onClick[0]) {
 		ds_addf(s, "    UiDesign_SetString(&p%d->onClick, ", old);
 		cg_quote(s, n->onClick);
 		ds_add(s, ");\n");
@@ -577,6 +643,8 @@ static int cg_build_group(const UiDesignDoc *doc, int group, int onlyHost,
 		if (w->kind == UI_DH_DIALOG) {
 			ds_addf(c, "int %s_%s_DialogOpen(UiDesignInstance *inst, UiId owner)\n{\n    return UiDesign_DialogOpen(inst, owner);\n}\n\n", prefix, ws);
 			ds_addf(c, "void %s_%s_DialogDraw(UiDesignInstance *inst)\n{\n    UiDesign_DialogDraw(inst);\n}\n\n", prefix, ws);
+		} else if (w->kind == UI_DH_PANEL) {
+			ds_addf(c, "void %s_%s_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_Draw(inst, rc);\n}\n\n", prefix, ws);
 		} else {
 			ds_addf(c, "void %s_%s_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_DrawWindow(inst, rc);\n}\n\n", prefix, ws);
 		}

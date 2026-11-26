@@ -724,7 +724,17 @@ static void test_radiogroup_metadata(void)
 	CHECK(UI_DN_TABS == 15);
 	CHECK(UI_DN_RINGPROGRESS == 20);
 	CHECK(UI_DN_RADIO == 21);
-	CHECK(UI_DN_COUNT == 22);
+	CHECK(UI_DN_SCROLL == 22);
+	CHECK(UI_DN_WEBVIEW == 30);
+	CHECK(UI_DN_COUNT == 31);
+	CHECK(UiDesign_IsContainer(UI_DN_SCROLL));
+	CHECK(UiDesign_IsLayoutContainer(UI_DN_SCROLL));
+	CHECK(!UiDesign_IsContainer(UI_DN_MENU));
+	CHECK(!UiDesign_IsContainer(UI_DN_MARKDOWN));
+	CHECK(UiDesign_DefaultW(UI_DN_SCROLL) == 320.0f);
+	CHECK(UiDesign_DefaultH(UI_DN_WEBVIEW) == 320.0f);
+	CHECK(UiDesign_TypeFromName("buttongroup") == UI_DN_BUTTONGROUP);
+	CHECK(UiDesign_TypeFromName("codeedit") == UI_DN_CODEEDIT);
 	CHECK(!UiDesign_IsContainer(UI_DN_RADIO));
 	CHECK(!UiDesign_IsLayoutContainer(UI_DN_RADIO));
 	CHECK(UiDesign_DefaultW(UI_DN_RADIO) == 120.0f);

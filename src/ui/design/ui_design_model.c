@@ -62,6 +62,8 @@ static void dn_free_node_strings(UiDesignNode *n)
 	dn_free(n->hint);
 	dn_free(n->options);
 	dn_free(n->logoSrc);
+	dn_free(n->src);
+	dn_free(n->tip);
 	dn_free(n->onClick);
 	dn_free(n->onChange);
 }
@@ -175,7 +177,16 @@ static const struct {
 	{ "colorsel", 180, 34, 0 },
 	{ "qrcode", 120, 120, 0 },
 	{ "ringprogress", 160, 160, 0 },
-	{ "radio", 120, 24, 0 }
+	{ "radio", 120, 24, 0 },
+	{ "scroll", 320, 240, 1 },
+	{ "menu", 120, 32, 0 },
+	{ "navbar", 200, 160, 0 },
+	{ "buttongroup", 240, 32, 0 },
+	{ "pagination", 240, 32, 0 },
+	{ "loading", 240, 160, 0 },
+	{ "codeedit", 320, 200, 0 },
+	{ "markdown", 320, 240, 0 },
+	{ "webview", 480, 320, 0 }
 };
 
 const char *UiDesign_TypeName(int type)
@@ -205,7 +216,7 @@ int UiDesign_IsLayoutContainer(int type)
 {
 	return type == UI_DN_ABSOLUTE || type == UI_DN_COLUMN ||
 		type == UI_DN_ROW || type == UI_DN_GRID || type == UI_DN_PANEL ||
-		type == UI_DN_TABS;
+		type == UI_DN_TABS || type == UI_DN_SCROLL;
 }
 
 int UiDesign_CanParent(int parentType, int childType)
@@ -823,6 +834,12 @@ int UiDesign_AddNode(UiDesignDoc *doc, int view, int type, int parent,
 	n->rowSpan = 1;
 	n->colSpan = 1;
 	n->value = 0.5f;
+	if (type == UI_DN_PAGINATION) n->value = 0.0f;
+	n->valueMin = 0.0f;
+	n->valueMax = 1.0f;
+	n->pageSize = 10;
+	n->fit = UI_IMG_FIT_CONTAIN;
+	n->syntax = 1;
 	n->selected = type == UI_DN_TABS ? -1 : 0;
 	n->color = type == UI_DN_QRCODE ? 0xFF000000u :
 		(type == UI_DN_RINGPROGRESS ? 0xFF4F6FF3u : 0xFF3B82F6u);
@@ -840,6 +857,8 @@ int UiDesign_AddNode(UiDesignDoc *doc, int view, int type, int parent,
 	    !UiDesign_SetString(&n->hint, "") ||
 	    !UiDesign_SetString(&n->options, "") ||
 	    !UiDesign_SetString(&n->logoSrc, "") ||
+	    !UiDesign_SetString(&n->src, "") ||
+	    !UiDesign_SetString(&n->tip, "") ||
 	    !UiDesign_SetString(&n->onClick, "") ||
 	    !UiDesign_SetString(&n->onChange, "")) {
 		dn_free_node_strings(n);
@@ -1178,14 +1197,17 @@ static char *dn_clone_id(const UiDesignDoc *doc, const char *base, int owner)
 	}
 }
 
-static int dn_clone_node(UiDesignDoc *doc, int src, int parent)
+static int dn_clone_node_to(const UiDesignDoc *src, int srcIdx,
+	UiDesignDoc *dst, int view, int parent, int crossDoc)
 {
-	UiDesignNode *s = UiDesign_Node(doc, src), *n;
+	const UiDesignNode *s;
 	UiDesignNode copy;
 	int *children = NULL;
 	char *id;
 	int idx, i, childCount;
-	if (!s) return -1;
+	UiDesignNode *n;
+	if (!src || srcIdx < 0 || srcIdx >= src->nodeCount) return -1;
+	s = &src->nodes[srcIdx];
 	copy = *s;
 	childCount = s->childCount;
 	if (childCount > 0) {
@@ -1194,7 +1216,8 @@ static int dn_clone_node(UiDesignDoc *doc, int src, int parent)
 		memcpy(children, s->children, (size_t)childCount * sizeof(*children));
 	}
 	copy.id = copy.name = copy.gridColTracks = copy.text = copy.hint = NULL;
-	copy.options = copy.logoSrc = copy.onClick = copy.onChange = NULL;
+	copy.options = copy.logoSrc = copy.src = copy.tip = NULL;
+	copy.onClick = copy.onChange = NULL;
 	if (!(copy.id = dn_strdup(s->id)) ||
 	    !(copy.name = dn_strdup(s->name)) ||
 	    !(copy.gridColTracks = dn_strdup(s->gridColTracks)) ||
@@ -1202,13 +1225,15 @@ static int dn_clone_node(UiDesignDoc *doc, int src, int parent)
 	    !(copy.hint = dn_strdup(s->hint)) ||
 	    !(copy.options = dn_strdup(s->options)) ||
 	    !(copy.logoSrc = dn_strdup(s->logoSrc)) ||
+	    !(copy.src = dn_strdup(s->src)) ||
+	    !(copy.tip = dn_strdup(s->tip)) ||
 	    !(copy.onClick = dn_strdup(s->onClick)) ||
 	    !(copy.onChange = dn_strdup(s->onChange))) {
 		dn_free_node_strings(&copy);
 		dn_free(children);
 		return -1;
 	}
-	id = dn_clone_id(doc, copy.id, copy.owner);
+	id = dn_clone_id(dst, copy.id, view);
 	if (!id) {
 		dn_free_node_strings(&copy);
 		dn_free(children);
@@ -1216,8 +1241,8 @@ static int dn_clone_node(UiDesignDoc *doc, int src, int parent)
 	}
 	dn_free(copy.id);
 	copy.id = id;
-	idx = UiDesign_AddNode(doc, copy.owner, copy.type, parent, copy.id, copy.name);
-	n = UiDesign_Node(doc, idx);
+	idx = UiDesign_AddNode(dst, view, copy.type, parent, copy.id, copy.name);
+	n = UiDesign_Node(dst, idx);
 	if (!n) {
 		dn_free_node_strings(&copy);
 		dn_free(children);
@@ -1225,11 +1250,13 @@ static int dn_clone_node(UiDesignDoc *doc, int src, int parent)
 	}
 	dn_free_node_strings(n);
 	*n = copy;
+	n->owner = view;
 	n->parent = parent;
+	if (crossDoc) n->radioGroupUid = 0;
 	n->children = NULL;
 	n->childCount = n->childCap = 0;
 	for (i = 0; i < childCount; i++)
-		dn_clone_node(doc, children[i], idx);
+		dn_clone_node_to(src, children[i], dst, view, idx, crossDoc);
 	dn_free(children);
 	return idx;
 }
@@ -1245,10 +1272,19 @@ int UiDesign_NodeDuplicate(UiDesignDoc *doc, int index)
 	for (i = 0; i < doc->nodes[p].childCount; i++)
 		if (doc->nodes[p].children[i] == index) break;
 	pos = i + 1;
-	dup = dn_clone_node(doc, index, p);
+	dup = dn_clone_node_to(doc, index, doc, s->owner, p, 0);
 	if (dup < 0) return -1;
 	UiDesign_NodeMove(doc, dup, p, pos);
 	return dup;
+}
+
+int UiDesign_NodeCloneTo(const UiDesignDoc *src, int index,
+	UiDesignDoc *dst, int view, int parent)
+{
+	if (!src || !dst || index < 0 || index >= src->nodeCount) return -1;
+	if (view < 0 || view >= dst->viewCount) return -1;
+	if (parent < 0 || parent >= dst->nodeCount) return -1;
+	return dn_clone_node_to(src, index, dst, view, parent, src != dst);
 }
 
 int UiDesign_FindNode(const UiDesignDoc *doc, int view, const char *id)

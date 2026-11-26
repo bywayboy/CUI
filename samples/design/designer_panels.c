@@ -30,8 +30,8 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 	UiWidgetState st;
 	UiId id;
 	char b[160];
+	int collapsed, hasKids;
 	if (idx < 0 || idx >= g_d.doc.nodeCount) return;
-	if (*y + ROW_H > panel.y + panel.h - 8) return;
 	if (d_rg_parent_first(idx)) {
 		int gi = d_node_group_index(idx);
 		UiDesignRadioGroup *rg = d_rg(gi);
@@ -61,7 +61,6 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 				Ui_Rect(grc.x + grc.w - 74, grc.y, 70, grc.h),
 				g_d.app->theme.text4, GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
 			*y += ROW_H + 1;
-			if (*y + ROW_H > panel.y + panel.h - 8) return;
 		}
 	}
 	nd = &g_d.doc.nodes[idx];
@@ -92,15 +91,28 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 			Gfx_StrokeRoundRect(g_d.app->gfx, rc, 4.0f,
 				g_d.app->theme.primary.base, 2.0f);
 	}
+	hasKids = nd->childCount > 0 && UiDesign_IsContainer(nd->type);
+	collapsed = hasKids && idx < g_d.treeCollapsedN &&
+		g_d.treeCollapsed[idx];
+	if (hasKids) {
+		float ax = rc.x + 3, ay = rc.y + rc.h * 0.5f;
+		if (collapsed)
+			Gfx_FillTriangle(g_d.app->gfx, ax, ay - 4, ax, ay + 4,
+				ax + 6, ay, g_d.app->theme.text3);
+		else
+			Gfx_FillTriangle(g_d.app->gfx, ax - 1, ay - 2, ax + 7, ay - 2,
+				ax + 3, ay + 4, g_d.app->theme.text3);
+	}
 	snprintf(b, sizeof(b), "%s", nd->name);
 	Gfx_Text(g_d.app->gfx, g_d.app->theme.fSmall, b,
-		Ui_Rect(rc.x + 6, rc.y, rc.w - 70, rc.h), g_d.app->theme.text2,
+		Ui_Rect(rc.x + (hasKids ? 16 : 6), rc.y,
+			rc.w - (hasKids ? 80 : 70), rc.h), g_d.app->theme.text2,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 	Gfx_Text(g_d.app->gfx, g_d.app->theme.fMini, UiDesign_TypeName(nd->type),
 		Ui_Rect(rc.x + rc.w - 62, rc.y, 58, rc.h), g_d.app->theme.text4,
 		GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
 	*y += ROW_H + 1;
-	{
+	if (!collapsed) {
 		int k;
 		for (k = 0; k < nd->childCount; k++)
 			d_draw_tree_rec(nd->children[k], depth + 1, y, panel);
@@ -233,7 +245,7 @@ void d_draw_left(void)
 	UiContext *ui = &g_d.app->ui;
 	Gfx *g = g_d.app->gfx;
 	UiRect panel = Ui_Rect(10, TOP_H + PALETTE_H + GAP,
-		LEFT_W, g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2);
+		g_d.leftW, g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2);
 	float y;
 	int i;
 
@@ -244,6 +256,21 @@ void d_draw_left(void)
 		return;
 	}
 	y = panel.y + 34;
+	if (g_d.doc.nodeCount > g_d.treeCollapsedN) {
+		int old = g_d.treeCollapsedN;
+		unsigned char *p = g_d.treeCollapsed
+			? (unsigned char *)HeapReAlloc(GetProcessHeap(), 0,
+				g_d.treeCollapsed, (SIZE_T)g_d.doc.nodeCount)
+			: (unsigned char *)HeapAlloc(GetProcessHeap(), 0,
+				(SIZE_T)g_d.doc.nodeCount);
+		if (p) {
+			ZeroMemory(p + old, (SIZE_T)(g_d.doc.nodeCount - old));
+			g_d.treeCollapsed = p;
+			g_d.treeCollapsedN = g_d.doc.nodeCount;
+		}
+	}
+	Gfx_PushClip(g, Ui_Rect(panel.x, panel.y + 30, panel.w, panel.h - 30));
+	y -= (float)g_d.treeScroll;
 	Gfx_Text(g, t->fLabel, "宿主 (窗口/Dialog/Panel)",
 		Ui_Rect(panel.x + 12, y, panel.w - 50, 18),
 		t->text2, GFX_TEXT_VCENTER);
@@ -254,7 +281,7 @@ void d_draw_left(void)
 		UiApp_Invalidate(g_d.app);
 	}
 	y += 24;
-	for (i = 0; i < g_d.doc.hostCount && i < 4; i++) {
+	for (i = 0; i < g_d.doc.hostCount; i++) {
 		UiDesignHost *w = &g_d.doc.hosts[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.winrow", i, 0, 0), rc, 1);
@@ -273,12 +300,6 @@ void d_draw_left(void)
 		}
 		y += ROW_H + 2;
 	}
-	if (g_d.doc.hostCount > 4) {
-		Gfx_Text(g, t->fMini, "…", Ui_Rect(panel.x + 20, y, 40, 14),
-			t->text4, GFX_TEXT_VCENTER);
-		y += 16;
-	}
-
 	y += 4;
 	Gfx_Text(g, t->fLabel, "视图 (可复用内容)",
 		Ui_Rect(panel.x + 12, y, panel.w - 50, 18),
@@ -290,7 +311,7 @@ void d_draw_left(void)
 		UiApp_Invalidate(g_d.app);
 	}
 	y += 24;
-	for (i = 0; i < g_d.doc.viewCount && i < 4; i++) {
+	for (i = 0; i < g_d.doc.viewCount; i++) {
 		UiDesignView *v = &g_d.doc.views[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.viewrow", i, 0, 0), rc, 1);
@@ -311,7 +332,7 @@ void d_draw_left(void)
 	Gfx_Text(g, t->fSmall, "生成组", Ui_Rect(panel.x + 12, y, panel.w - 24, 18),
 		t->text3, GFX_TEXT_VCENTER);
 	y += 20;
-	for (i = 0; i < g_d.doc.groupCount && i < 4; i++) {
+	for (i = 0; i < g_d.doc.groupCount; i++) {
 		UiDesignGroup *gr = &g_d.doc.groups[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.grprow", i, 0, 0), rc, 1);
@@ -338,6 +359,14 @@ void d_draw_left(void)
 		int root = d_view_root();
 		g_d.treeRowN = 0;
 		if (root >= 0) d_draw_tree_rec(root, 0, &y, panel);
+	}
+	Gfx_PopClip(g);
+	g_d.treeContentH = (int)(y + (float)g_d.treeScroll - (panel.y + 34));
+	{
+		int max = g_d.treeContentH - (int)(panel.h - 34);
+		if (max < 0) max = 0;
+		if (g_d.treeScroll > max) g_d.treeScroll = max;
+		if (g_d.treeScroll < 0) g_d.treeScroll = 0;
 	}
 }
 
@@ -708,8 +737,8 @@ void d_draw_props(void)
 	UiTheme *t = &g_d.app->theme;
 	UiContext *ui = &g_d.app->ui;
 	Gfx *g = g_d.app->gfx;
-	UiRect panel = Ui_Rect(g_d.app->w - RIGHT_W - 10,
-		TOP_H + PALETTE_H + GAP, RIGHT_W,
+	UiRect panel = Ui_Rect(g_d.app->w - g_d.rightW - 10,
+		TOP_H + PALETTE_H + GAP, g_d.rightW,
 		g_d.app->h - TOP_H - PALETTE_H - STATUS_H - GAP * 2);
 	UiRect props = Ui_Rect(panel.x + 8, panel.y + 40, panel.w - 16, panel.h - 48);
 	float y;
@@ -780,12 +809,12 @@ void d_draw_props(void)
 		return;
 	}
 
+	float multiHead = 0.0f;
 	if (g_d.propsTab == 0 && g_d.selSetN > 1) {
 		static const char *const aLabels[6] = { "左", "水平", "右", "上", "垂直", "下" };
 		static const char *const dLabels[2] = { "横向分布", "纵向分布" };
 		char b[64];
 		int c;
-		g_d.propN = 0;
 		snprintf(b, sizeof(b), "已选 %d 个组件", g_d.selSetN);
 		Gfx_Text(g, t->fLabel, b,
 			Ui_Rect(props.x, props.y, props.w, 22), t->text2,
@@ -803,16 +832,16 @@ void d_draw_props(void)
 		Gfx_Text(g, t->fMini, "对齐/分布作用于自由布局子项",
 			Ui_Rect(props.x, props.y + 90, props.w, 16), t->text4,
 			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-		g_d.propContentH = 110;
-		g_d.propScroll = 0;
-		return;
+		multiHead = 110.0f;
 	}
 
 	d_build_props();
-	if (g_d.editActive && !g_d.editMultiline) UiInput_BeginFrame(&g_d.propForm);
-	Gfx_PushClip(g, props);
-	y = props.y - (float)g_d.propScroll;
-	if (g_d.selKind == DSEL_NODE && d_selnode())
+	if (g_d.editActive && !g_d.editMultiline && !g_d.editInline)
+		UiInput_BeginFrame(&g_d.propForm);
+	Gfx_PushClip(g, Ui_Rect(props.x, props.y + multiHead,
+		props.w, props.h - multiHead));
+	y = props.y + multiHead - (float)g_d.propScroll;
+	if (g_d.selKind == DSEL_NODE && d_selnode() && g_d.selSetN <= 1)
 		y = d_draw_constraints(ui, props, y);
 	{
 		int lastSec = -1;
@@ -838,7 +867,8 @@ void d_draw_props(void)
 				Gfx_Text(g, t->fSmall, d_sec_title(p->sec),
 					Ui_Rect(hr.x + 22, hr.y, hr.w - 26, hr.h), t->text2,
 					GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-				if (ui->clicked == hid) {
+				if (ui->clicked == hid &&
+				    (multiHead == 0.0f || hr.y >= props.y + multiHead)) {
 					d_after_edit();
 					g_d.secCollapsed[p->sec] = !g_d.secCollapsed[p->sec];
 					UiApp_Invalidate(g_d.app);
@@ -852,6 +882,11 @@ void d_draw_props(void)
 			rr.h = rowH;
 			vr.h = rowH - 4.0f;
 			g_d.propRowRc[i] = rr;
+			if (multiHead > 0.0f && rr.y + rowH <= props.y + multiHead) {
+				g_d.propRowRc[i] = Ui_Rect(0, 0, 0, 0);
+				y += rowH;
+				continue;
+			}
 			if (y > props.y + props.h) break;
 			if (g_d.secCollapsed[p->sec]) {
 				g_d.propRowRc[i] = Ui_Rect(0, 0, 0, 0);
@@ -880,10 +915,19 @@ void d_draw_props(void)
 					drew = UiColorSelect_Draw(cs, &g_d.pm, ui, vr, cn->enabled);
 					if (drew || wasChanged || cs->committed) {
 						unsigned c = UiColorSelect_GetColor(cs);
-						unsigned old = isBg ? cn->bgColor : cn->color;
-						if (c != old) {
-							if (isBg) cn->bgColor = c;
-							else cn->color = c;
+						int si, changed = 0;
+						int cnt = g_d.selSetN > 1 ? g_d.selSetN : 1;
+						for (si = 0; si < cnt; si++) {
+							UiDesignNode *sn = cnt > 1
+								? &g_d.doc.nodes[g_d.selSet[si]] : cn;
+							unsigned old = isBg ? sn->bgColor : sn->color;
+							if (c != old) {
+								if (isBg) sn->bgColor = c;
+								else sn->color = c;
+								changed = 1;
+							}
+						}
+						if (changed) {
 							g_d.doc.dirty = 1;
 							UiApp_Invalidate(g_d.app);
 						}
@@ -924,12 +968,13 @@ void d_draw_props(void)
 					if (ui->clicked == jid) d_code_jump_action(p->value, p->key);
 				}
 			}
-			if (ui->clicked == rid && !(g_d.editActive && g_d.editKey == p->key))
+			if (ui->clicked == rid && !(g_d.editActive && g_d.editKey == p->key) &&
+			    (multiHead == 0.0f || rr.y + rowH * 0.5f >= props.y + multiHead))
 				d_prop_start_edit(i);
 			y += rowH;
 		}
 	}
-	if (g_d.editActive) {
+	if (g_d.editActive && !g_d.editInline) {
 		for (i = 0; i < g_d.propN; i++) {
 			if (g_d.props[i].key == g_d.editKey) {
 				UiRect vr = Ui_Rect(props.x + 128, g_d.propRowRc[i].y + 2,
@@ -946,9 +991,9 @@ void d_draw_props(void)
 		d_prop_apply_edit();
 	}
 	Gfx_PopClip(g);
-	g_d.propContentH = (int)(y - (props.y - (float)g_d.propScroll));
-	if (g_d.propContentH > (int)props.h) {
-		int max = g_d.propContentH - (int)props.h;
+	g_d.propContentH = (int)(y - (props.y + multiHead - (float)g_d.propScroll));
+	if (g_d.propContentH > (int)(props.h - multiHead)) {
+		int max = g_d.propContentH - (int)(props.h - multiHead);
 		if (g_d.propScroll > max) g_d.propScroll = max;
 	} else {
 		g_d.propScroll = 0;

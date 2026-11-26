@@ -88,7 +88,8 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\svg_edit_test.obj \
     $(OBJ)\ui_color_test.obj $(OBJ)\feecard_test.obj \
     $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj \
-    $(OBJ)\code_edit_test.obj $(OBJ)\scaffold_test.obj
+    $(OBJ)\code_edit_test.obj $(OBJ)\scaffold_test.obj \
+    $(OBJ)\design_runtime_test.obj
 
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_multi.exe $(BIN)\cui_mvvm.exe $(BIN)\cui_scroll.exe \
@@ -109,6 +110,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
     $(BIN)\cui_code_edit_test.exe $(BIN)\cui_scaffold_test.exe \
+    $(BIN)\cui_design_runtime_test.exe \
     $(BIN)\cui_gallery.exe $(BIN)\cui_webview.exe $(BIN)\cui_svgedit.exe \
     $(BIN)\cui_designer.exe
 
@@ -131,7 +133,7 @@ link: $(TARGETS)
 
 # Rebuild every object when any header or this makefile changes.
 COMPILED_OBJS = $(CORE_OBJS) $(OPT_OBJS) $(THEME_EDIT_OBJS) \
-    $(WEBVIEW_OBJS) $(SAMPLE_OBJS) $(TEST_OBJS)
+    $(WEBVIEW_OBJS) $(SAMPLE_OBJS) $(TEST_OBJS) $(OBJ)\ui_design_heavy.obj
 $(COMPILED_OBJS): $(HEADERS) build.mk
 
 # Custom D2D effect shader: compiled offline into a byte array.
@@ -285,7 +287,8 @@ $(BIN)\cui_svgedit.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\svgedit.obj
 	@echo [cui] link svgedit
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
-$(BIN)\cui_designer.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(DESIGNER_OBJS)
+$(BIN)\cui_designer.exe: $(CORE_OBJS) $(OPT_OBJS) $(WEBVIEW_OBJS) \
+    $(OBJ)\ui_design_heavy.obj $(OBJ)\cui_app.res $(DESIGNER_OBJS)
 	@echo [cui] link designer
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
@@ -385,6 +388,10 @@ $(BIN)\cui_code_edit_test.exe: $(CORE_OBJS) $(OBJ)\code_edit_test.obj
 
 $(BIN)\cui_scaffold_test.exe: $(CORE_OBJS) $(OBJ)\designer_scaffold.obj $(OBJ)\scaffold_test.obj
 	@echo [cui] link scaffold_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_design_runtime_test.exe: $(CORE_OBJS) $(OBJ)\design_runtime_test.obj
+	@echo [cui] link design_runtime_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_qrcode_test.exe: $(CORE_OBJS) $(OBJ)\qrcode_test.obj

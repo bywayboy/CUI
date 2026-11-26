@@ -8,19 +8,31 @@
 #ifndef CUI_UI_DESIGN_H
 #define CUI_UI_DESIGN_H
 
+#include "ui/ui_button_group.h"
+#include "ui/ui_code_edit.h"
 #include "ui/ui_color_select.h"
 #include "ui/ui_context.h"
 #include "ui/ui_controls.h"
 #include "ui/ui_datepicker.h"
 #include "ui/ui_dialog.h"
+#include "ui/ui_image.h"
 #include "ui/ui_ime.h"
 #include "ui/ui_input.h"
+#include "ui/ui_loading.h"
+#include "ui/ui_md.h"
+#include "ui/ui_menu.h"
+#include "ui/ui_nav.h"
+#include "ui/ui_pagination.h"
 #include "ui/ui_popup.h"
 #include "ui/ui_qrcode.h"
 #include "ui/ui_ring_progress.h"
+#include "ui/ui_scroll.h"
 #include "ui/ui_select.h"
 #include "ui/ui_tab.h"
 #include "ui/ui_textarea.h"
+#include "ui/ui_toast.h"
+#include "ui/ui_tooltip.h"
+#include "ui/ui_webview.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +61,15 @@ typedef enum {
 	UI_DN_QRCODE,
 	UI_DN_RINGPROGRESS,
 	UI_DN_RADIO,
+	UI_DN_SCROLL,       /* 容器: 子节点按列排布, 内容超出视口可滚动 */
+	UI_DN_MENU,         /* 菜单按钮: 点击弹出 UiMenu, 项来自 options */
+	UI_DN_NAVBAR,       /* 行内导航条, 项来自 options */
+	UI_DN_BUTTONGROUP,  /* 按钮组, 项来自 options */
+	UI_DN_PAGINATION,   /* 分页条 */
+	UI_DN_LOADING,      /* 父容器级遮罩, visible 控制显示 */
+	UI_DN_CODEEDIT,     /* 代码编辑器 */
+	UI_DN_MARKDOWN,     /* Markdown 渲染 (自带滚动) */
+	UI_DN_WEBVIEW,      /* WebView2 托管 (设计态占位) */
 	UI_DN_COUNT
 } UiDesignType;
 
@@ -128,6 +149,12 @@ typedef struct UiDesignNode {
 	char *logoSrc;      /* QR 中央 Logo 图片路径 (UTF-8) */
 	float logoRatio;    /* QR Logo 边长 / 码区边长 */
 	float qrPad;        /* QR 绘制区域到组件四边留白 (模块) */
+	char *src;          /* Image 路径/URL; WebView URL (UTF-8) */
+	char *tip;          /* 悬停提示 (全类型, UTF-8) */
+	float valueMin, valueMax; /* Slider/Progress 数值范围, 默认 0/1 */
+	int pageTotal, pageSize;  /* Pagination: 总条数 / 每页条数 */
+	int fit;            /* Image: UiImageFit */
+	int syntax;         /* CodeEdit: 0=off 1=C/C++ */
 	float ringMax;      /* RingProgress 数值范围上限 */
 	float ringWidth;    /* RingProgress 环宽 (DIP) */
 	char *onClick;
@@ -223,6 +250,10 @@ void UiDesign_NodeDetach(UiDesignDoc *doc, int index);
 int  UiDesign_NodeRemove(UiDesignDoc *doc, int index);
 int  UiDesign_NodeMove(UiDesignDoc *doc, int index, int newParent, int pos);
 int  UiDesign_NodeDuplicate(UiDesignDoc *doc, int index);
+/* 跨文档深克隆子树到 dst 的 view/parent 末尾; ID 在目标视图内唯一化,
+ * 跨文档时 Radio 解除分组. 返回新节点索引, 失败 -1. */
+int  UiDesign_NodeCloneTo(const UiDesignDoc *src, int index,
+	UiDesignDoc *dst, int view, int parent);
 int  UiDesign_NodeMoveUp(UiDesignDoc *doc, int index);
 int  UiDesign_NodeMoveDown(UiDesignDoc *doc, int index);
 
@@ -306,6 +337,10 @@ int UiDesign_FindNodeAt(const UiDesignDoc *doc, int view,
 int UiDesign_GridColumns(const UiDesignDoc *doc, const UiDesignNode *n,
 	UiRect inner, float *xs, float *ws, int cap);
 
+/* Scroll 内容高度: 子节点按列排布的自然高之和 + gap + padding.
+ * 布局把 Scroll 子节点排在视口顶部对齐的内容坐标里, 滚动偏移由运行时施加. */
+float UiDesign_ScrollContentH(const UiDesignDoc *doc, int node);
+
 /* ── 运行时 ─────────────────────────────────────────────────────────── */
 
 /* 节点事件回调: 初始化时按节点绑定, 触发时直接调用函数指针 (不比较字符串).
@@ -334,8 +369,25 @@ typedef struct UiDesignNodeState {
 	const char **tabLabels;
 	int tabLabelCap;
 	wchar_t *taHint;      /* TextArea placeholder 由控件保存指针, 需自持 */
+	wchar_t *inputHint;   /* UiInput 同样保存 hint 指针 */
 	char *text;
 	UiDesignOptions options;
+	UiImage *image;
+	char *srcCache;       /* 已加载的 src, 变化时重载 */
+	UiScrollView scroll;
+	float scrollContentH;
+	UiMenu menu;
+	UiMenuItem *menuItems;
+	int menuItemCap;
+	UiNavBar nav;
+	UiNavItem *navItems;
+	int navItemCap;
+	UiButtonGroup bgroup;
+	UiPagination pager;
+	UiLoading loading;
+	UiCodeEdit ce;
+	void *md;             /* UiMarkdown*, 仅链接 ui_design_heavy 时真实 */
+	void *web;            /* UiWebView*, 同上 */
 } UiDesignNodeState;
 
 /* 每个 RadioGroup 的运行时状态, 下标与 doc->radioGroups 对齐. */
@@ -361,6 +413,15 @@ typedef struct UiDesignInstance {
 	int radioStateCount;
 	UiDialog dialog;
 	int dialogReady;
+	UiToast toast;
+	int toastReady;
+	UiTooltip tip;
+	wchar_t *resDir;      /* 本地资源解析目录 (exe 目录或 .cui 目录) */
+	int hoverNode;
+	UiId hoverId;         /* MouseMove 时的命中 id (Tooltip target) */
+	int pressNode;        /* MouseDown 命中的节点, MouseUp 同点触发 click */
+	double lastNow;       /* Scroll Tick 的 dt 来源 */
+	UiRect lastRc;        /* 最近一次 Draw 的视图矩形 (Toast/Tooltip 尺寸) */
 } UiDesignInstance;
 
 int  UiDesignInstance_Init(UiDesignInstance *inst, UiDesignDoc *doc,
@@ -378,6 +439,28 @@ int UiDesign_BindRadioChange(UiDesignInstance *inst, const char *groupId,
 const char *UiDesign_GetText(UiDesignInstance *inst, const char *nodeId);
 void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 	const char *text);
+/* 统一值/状态 API: 同时写模型与控件状态; 节点不存在或类型不适用返回 0.
+ * value: Slider/Progress/Ring/Pagination(页); checked: Checkbox/Switch;
+ * selected: Select/Tabs/ButtonGroup/NavBar. */
+int   UiDesign_SetValue(UiDesignInstance *inst, const char *nodeId, float v);
+float UiDesign_GetValue(UiDesignInstance *inst, const char *nodeId);
+int   UiDesign_SetChecked(UiDesignInstance *inst, const char *nodeId, int on);
+int   UiDesign_GetChecked(UiDesignInstance *inst, const char *nodeId);
+int   UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index);
+int   UiDesign_GetSelected(UiDesignInstance *inst, const char *nodeId);
+int   UiDesign_SetVisible(UiDesignInstance *inst, const char *nodeId, int on);
+int   UiDesign_SetEnabled(UiDesignInstance *inst, const char *nodeId, int on);
+/* 宿主级 Toast (全窗 overlay, 非节点). kind: UiToastKind. */
+void  UiDesign_Toast(UiDesignInstance *inst, const char *text, int kind);
+/* 本地图片/QR logo 的解析目录; NULL = 进程当前目录. */
+void  UiDesign_SetResourceDir(UiDesignInstance *inst, const wchar_t *dir);
+/* 可选重型组件 (Markdown/WebView2): 链接 ui_design_heavy.obj (+OPT_OBJS/
+ * WEBVIEW_OBJS) 后在 init 调用一次, 运行时才创建真实控件; 未链接时占位绘制.
+ * 不含这两类节点的工程无需链接, 保持体积. */
+void  UiDesign_AttachHeavy(void);
+int   UiDesign_Wheel(UiDesignInstance *inst, float x, float y, float delta);
+/* 宿主原始消息钩子 (UiApp cb.input): 转发 WebView 等需要原始消息的控件. */
+int   UiDesign_Input(UiDesignInstance *inst, UINT msg, WPARAM wp, LPARAM lp);
 void UiDesign_Draw(UiDesignInstance *inst, UiRect rc);
 /* 窗口宿主入口: 先按主题画窗口背景与边框, 再画视图.
  * 生成代码的 <host>_Draw 与设计器预览共用, 保证空容器窗口不透明. */
