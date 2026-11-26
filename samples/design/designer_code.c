@@ -594,69 +594,91 @@ static int d_line_of(const char *s, int pos)
 	return line;
 }
 
-/* app.c 是在首次生成时写出的 (之后不覆盖). 新接入的事件在这里补桩:
- * 在 on_event 前插入事件函数, 并在分发处插入 strcmp 分支.
- * 支持两种脚手架: 已有事件 (TODO 注释锚点) / 零事件 (全 void 形参锚点). */
-static int d_app_patch_stub(const WCHAR *path, const char *action,
-	const char *fn, int *lineOut)
+/* app.c 是在首次生成时写出的 (之后不覆盖). 新接入的事件在这里补:
+ * 缺 on_<action> 函数就插到 on_init 前; 缺绑定就在 on_init 的绑定标记
+ * 行后插一行 UiDesign_BindClick/BindChange/BindRadioChange.
+ * kind: 1=click, 2=change, 3=RadioGroup change. */
+static const char kBindMark[] = "/* 设计器补桩: 新事件绑定插在本行之后 */";
+
+static void d_bind_line(char *out, int cap, int kind, const char *targetId,
+	const char *fn)
 {
-	static const char kNoEvAnchor[] =
-		"(void)user; (void)inst; (void)nodeId; (void)action; (void)kind;";
+	char esc[400];
+	const char *api = kind == 3 ? "UiDesign_BindRadioChange" :
+		(kind == 1 ? "UiDesign_BindClick" : "UiDesign_BindChange");
+	d_cstr_escape(esc, sizeof(esc), targetId);
+	snprintf(out, (size_t)cap, "\t%s(&a->inst, \"%s\", %s, a);\n",
+		api, esc, fn);
+}
+
+static int d_app_patch_stub(const WCHAR *path, const char *fn,
+	const char *targetId, int kind, int *lineOut)
+{
 	char *text, *out;
-	const char *p1c, *p2c, *mark;
-	char esc[400], stub[800], ins[1000];
-	int len = 0, p1, p2, p2end, stubLen, insLen, newLen, line, noEv = 0;
+	const char *p1c, *mark;
+	char bind[700], stub[900], needle[240];
+	int len = 0, p1, p2, stubLen, bindLen, needStub, needBind, newLen;
 	text = d_read_utf8(path, &len);
 	if (!text) return 0;
-	p1c = strstr(text, "static void on_event(");
-	if (!p1c || strstr(text, fn) != NULL) {
+	snprintf(needle, sizeof(needle), "static void %s(", fn);
+	needStub = strstr(text, needle) == NULL;
+	d_bind_line(bind, sizeof(bind), kind, targetId, fn);
+	needBind = strstr(text, bind) == NULL;
+	if (!needStub && !needBind) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	mark = strstr(text, "未命名事件在这里分发");
-	if (!mark) {
-		mark = strstr(text, kNoEvAnchor);
-		noEv = mark != NULL;
-	}
-	if (!mark || mark < p1c) {
+	p1c = needStub ? strstr(text, "static void on_init(") : NULL;
+	mark = strstr(text, kBindMark);
+	if ((needStub && !p1c) || (needBind && !mark)) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	p1 = (int)(p1c - text);
-	while (p1 > 0 && text[p1 - 1] != '\n') p1--;
-	p2 = (int)(mark - text);
-	while (p2 > 0 && text[p2 - 1] != '\n') p2--;
-	p2end = p2;
-	if (noEv) {
-		p2end = (int)(mark - text) + (int)sizeof(kNoEvAnchor) - 1;
-		while (p2end < len && text[p2end] != '\n') p2end++;
-		if (p2end < len) p2end++;
+	p1 = needStub ? (int)(p1c - text) : -1;
+	if (needStub) while (p1 > 0 && text[p1 - 1] != '\n') p1--;
+	/* 绑定插在标记行之后; 标记行可能没有换行 (文件尾). */
+	p2 = mark ? (int)(mark - text) : -1;
+	if (needBind) {
+		while (p2 < len && text[p2] != '\n') p2++;
+		if (p2 < len) p2++;
 	}
-	d_cstr_escape(esc, sizeof(esc), action);
-	snprintf(ins, sizeof(ins), "%s\tif (strcmp(action, \"%s\") == 0) {"
-		" %s(a, nodeId); return; }\n",
-		noEv ? "\tApp *a = (App *)user;\n\t(void)inst; (void)kind;\n"
-		"\tif (!action) return;\n" : "",
-		esc, fn);
-	snprintf(stub, sizeof(stub), "static void %s(App *a, const char *nodeId)\n"
-		"{\n\t(void)a; (void)nodeId;\n"
-		"\t/* TODO: 实现业务; nodeId 为触发节点 ID, 可为 NULL. */\n}\n\n",
+	snprintf(stub, sizeof(stub), "static void %s(void *user, const char *nodeId)\n"
+		"{\n\tApp *a = (App *)user;\n\t(void)a; (void)nodeId;\n"
+		"\t/* TODO: 实现业务; nodeId 为触发节点 ID. */\n}\n\n",
 		fn);
-	stubLen = (int)strlen(stub);
-	insLen = (int)strlen(ins);
-	newLen = len + stubLen + insLen - (p2end - p2);
+	stubLen = needStub ? (int)strlen(stub) : 0;
+	bindLen = needBind ? (int)strlen(bind) : 0;
+	newLen = len + stubLen + bindLen;
 	out = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)newLen + 1);
 	if (!out) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	memcpy(out, text, (size_t)p1);
-	memcpy(out + p1, stub, (size_t)stubLen);
-	memcpy(out + p1 + stubLen, text + p1, (size_t)(p2 - p1));
-	memcpy(out + p2 + stubLen, ins, (size_t)insLen);
-	memcpy(out + p2 + stubLen + insLen, text + p2end, (size_t)(len - p2end));
-	out[newLen] = 0;
-	line = d_line_of(out, p1);
+	{
+		int pos = 0, src = 0;
+		/* on_init 在标记行之前, 先插桩再插绑定. */
+		if (needStub) {
+			memcpy(out + pos, text + src, (size_t)(p1 - src));
+			pos += p1 - src; src = p1;
+			memcpy(out + pos, stub, (size_t)stubLen);
+			pos += stubLen;
+		}
+		if (needBind) {
+			memcpy(out + pos, text + src, (size_t)(p2 - src));
+			pos += p2 - src; src = p2;
+			memcpy(out + pos, bind, (size_t)bindLen);
+			pos += bindLen;
+		}
+		memcpy(out + pos, text + src, (size_t)(len - src));
+		pos += len - src;
+		out[pos] = 0;
+		newLen = pos;
+	}
+	{
+		int stubPosOut = p1;
+		int bindPosOut = needStub ? p2 + stubLen : p2;
+		*lineOut = d_line_of(out, needStub ? stubPosOut : bindPosOut);
+	}
 	HeapFree(GetProcessHeap(), 0, text);
 	if (!d_write_utf8(path, out, newLen)) {
 		HeapFree(GetProcessHeap(), 0, out);
@@ -669,21 +691,22 @@ static int d_app_patch_stub(const WCHAR *path, const char *action,
 			d_tab_activate(idx);
 			UiCodeEdit_SetTextUtf8(&tb->ce, out);
 			tb->dirty = 0;
-			UiCodeEdit_GotoLine(&tb->ce, line);
+			UiCodeEdit_GotoLine(&tb->ce, *lineOut);
 		} else {
-			d_code_open_ex(path, line, NULL, 1);
+			d_code_open_ex(path, *lineOut, NULL, 1);
 		}
 	}
 	HeapFree(GetProcessHeap(), 0, out);
-	*lineOut = line;
 	return 1;
 }
 
-void d_code_jump_action(const char *action)
+void d_code_jump_action(const char *action, int propKey)
 {
 	WCHAR path[900];
 	char fn[200], needle[240], title[300];
-	int len = 0, line = 1, found = 0;
+	char target[300], bind[700];
+	int kind = 1;
+	int len = 0, line = 1, found = 0, hasBind = 0;
 	char *text;
 	if (!action || !action[0]) {
 		d_error("该事件还没有名称");
@@ -693,33 +716,67 @@ void d_code_jump_action(const char *action)
 		d_error("事件名无法生成 C 函数名");
 		return;
 	}
+	/* 绑定目标是事件所在的具体节点/单选组, 不是 action 文本. */
+	if (propKey == DK_RG_CHANGE) {
+		UiDesignRadioGroup *rg = d_rg(g_d.selRadioGroup);
+		if (!rg) {
+			d_error("先选中单选组再跳转事件");
+			return;
+		}
+		snprintf(target, sizeof(target), "%s", rg->id);
+		kind = 3;
+	} else {
+		UiDesignNode *n = d_selnode();
+		if (!n) {
+			d_error("先选中节点再跳转事件");
+			return;
+		}
+		snprintf(target, sizeof(target), "%s", n->id);
+		kind = propKey == DK_N_CHANGE ? 2 : 1;
+	}
 	if (!d_code_app_path(path, 900)) {
 		d_error("事件桩写在 app.c: 先“文件 > 生成应用”再跳转");
 		return;
 	}
-	snprintf(needle, sizeof(needle), "void %s(", fn);
+	snprintf(needle, sizeof(needle), "static void %s(", fn);
+	d_bind_line(bind, sizeof(bind), kind, target, fn);
 	text = d_read_utf8(path, &len);
 	if (text) {
 		found = d_code_find(text, len, needle, &line);
+		hasBind = strstr(text, bind) != NULL;
+		{
+			char oldSig[260];
+			snprintf(oldSig, sizeof(oldSig), "static void %s(App *", fn);
+			if (found && strstr(text, oldSig)) {
+				HeapFree(GetProcessHeap(), 0, text);
+				d_error("app.c 事件桩是旧签名 (App *): 改成 (void *user, const char *nodeId)");
+				return;
+			}
+		}
 		HeapFree(GetProcessHeap(), 0, text);
 	}
-	if (!found) {
-		char msg[300];
-		WCHAR wmsg[340];
+	if (!found || !hasBind) {
+		char msg[420];
+		WCHAR wmsg[460];
 		int idx = d_tab_find(path);
 		if (idx >= 0) d_tab_sync_dirty(&g_d.codeTab[idx]);
 		if (idx >= 0 && g_d.codeTab[idx].dirty) {
 			d_error("app.c 有未保存修改: 先保存 (Ctrl+S) 再跳转");
 			return;
 		}
-		snprintf(msg, sizeof(msg),
-			"app.c 缺少事件桩 %s()，是否自动添加函数与分发？", fn);
-		if (MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, 340) <= 0)
-			lstrcpynW(wmsg, L"app.c 缺少事件桩，是否自动添加？", 340);
+		if (!found)
+			snprintf(msg, sizeof(msg),
+				"app.c 缺少事件桩 %s()，是否自动添加函数并绑定节点 %s？",
+				fn, target);
+		else
+			snprintf(msg, sizeof(msg),
+				"app.c 未绑定节点 %s，是否自动补上绑定？", target);
+		if (MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, 460) <= 0)
+			lstrcpynW(wmsg, L"app.c 缺少事件桩，是否自动添加？", 460);
 		if (MessageBoxW(g_d.app ? g_d.app->hwnd : NULL, wmsg,
 		    L"CUI Designer", MB_YESNO | MB_ICONQUESTION) == IDYES &&
-		    d_app_patch_stub(path, action, fn, &line)) {
-			snprintf(msg, sizeof(msg), "已添加事件桩 %s() · %d 行", fn, line);
+		    d_app_patch_stub(path, fn, target, kind, &line)) {
+			snprintf(msg, sizeof(msg), "已添加事件绑定 %s · %d 行", fn, line);
 			d_status(msg);
 			return;
 		}
@@ -731,7 +788,7 @@ void d_code_jump_action(const char *action)
 		snprintf(msg, sizeof(msg), "已定位事件桩 %s() · %d 行", fn, line);
 		d_status(msg);
 	} else {
-		d_status("app.c 中未找到该事件桩 · 分发 TODO 被改动时需手动添加");
+		d_status("app.c 中未找到该事件桩 · 可先保存后重试");
 	}
 }
 

@@ -308,8 +308,16 @@ int UiDesign_GridColumns(const UiDesignDoc *doc, const UiDesignNode *n,
 
 /* ── 运行时 ─────────────────────────────────────────────────────────── */
 
+/* 节点事件回调: 初始化时按节点绑定, 触发时直接调用函数指针 (不比较字符串).
+ * nodeId = 触发节点的 ID; user = 绑定时传入的上下文. */
+typedef void (*UiDesignEventFn)(void *user, const char *nodeId);
+
 typedef struct UiDesignNodeState {
 	int inited;
+	UiDesignEventFn clickFn;
+	void *clickUser;
+	UiDesignEventFn changeFn;
+	void *changeUser;
 	UiInput input;
 	UiCheckbox checkbox;
 	UiSwitch sw;
@@ -335,6 +343,8 @@ typedef struct UiDesignRadioGroupState {
 	UiRadioGroup radio;
 	UiRadio *items;
 	int itemCap;
+	UiDesignEventFn changeFn;
+	void *changeUser;
 } UiDesignRadioGroupState;
 
 typedef struct UiDesignInstance {
@@ -351,19 +361,20 @@ typedef struct UiDesignInstance {
 	int radioStateCount;
 	UiDialog dialog;
 	int dialogReady;
-	int lastEventNode;
-	int lastEventKind;   /* 1=click 2=change */
-	void (*eventFn)(void *user, struct UiDesignInstance *inst,
-		const char *nodeId, const char *action, int kind);
-	void *eventUser;
 } UiDesignInstance;
 
 int  UiDesignInstance_Init(UiDesignInstance *inst, UiDesignDoc *doc,
 	int host, UiContext *ui, UiPopupManager *pm, UiIme *ime);
 void UiDesignInstance_Shutdown(UiDesignInstance *inst);
-void UiDesignInstance_SetEventFn(UiDesignInstance *inst,
-	void (*fn)(void *, UiDesignInstance *, const char *, const char *, int),
-	void *user);
+/* 按节点 ID 绑定 click/change, 初始化阶段调用; 节点不存在返回 0.
+ * 同一节点同类事件后绑定的覆盖先前的; 未绑定的节点触发时不做任何事. */
+int UiDesign_BindClick(UiDesignInstance *inst, const char *nodeId,
+	UiDesignEventFn fn, void *user);
+int UiDesign_BindChange(UiDesignInstance *inst, const char *nodeId,
+	UiDesignEventFn fn, void *user);
+/* RadioGroup 的组级 onChange, 按组 ID 绑定. */
+int UiDesign_BindRadioChange(UiDesignInstance *inst, const char *groupId,
+	UiDesignEventFn fn, void *user);
 const char *UiDesign_GetText(UiDesignInstance *inst, const char *nodeId);
 void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 	const char *text);

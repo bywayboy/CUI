@@ -29,22 +29,30 @@ static void out_(const char *s)
 } while (0)
 
 static int g_radio_change_events;
+static int g_radio_rebind_events;
+static int g_btn_clicks;
+
+static void radio_bound_change(void *user, const char *nodeId)
+{
+	(void)user;
+	if (nodeId && strcmp(nodeId, "radio") == 0) g_radio_change_events++;
+}
+
+static void radio_rebind_change(void *user, const char *nodeId)
+{
+	(void)user;
+	if (nodeId && strcmp(nodeId, "radio") == 0) g_radio_rebind_events++;
+}
+
+static void btn_click_event(void *user, const char *nodeId)
+{
+	(void)user;
+	if (nodeId && strcmp(nodeId, "btn") == 0) g_btn_clicks++;
+}
 
 static LRESULT CALLBACK test_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void radio_change_event(void *user, UiDesignInstance *inst,
-	const char *nodeId, const char *action, int kind)
-{
-	(void)user;
-	(void)inst;
-	if (!nodeId || !action || kind != 2) return;
-	if ((strcmp(nodeId, "radio") == 0 && strcmp(action, "on_radio") == 0) ||
-	    (strcmp(nodeId, "empty") == 0 && strcmp(action, "on_empty") == 0) ||
-	    (strcmp(nodeId, "disabled") == 0 && strcmp(action, "on_disabled") == 0))
-		g_radio_change_events++;
 }
 
 /* 建一个宿主 + 同名视图, 返回视图下标. */
@@ -1286,7 +1294,7 @@ static void test_radiogroup_runtime(void)
 	HWND hwnd = NULL;
 	Gfx *g = NULL;
 	UiRect rc = { 0.0f, 0.0f, 600.0f, 400.0f };
-	int grp, w, root, group, empty, r[3], i, ready = 0;
+	int grp, w, root, group, empty, r[3], btn, i, ready = 0;
 	float x, y;
 	UiId id;
 	UiDesignRadioGroup *rg;
@@ -1325,6 +1333,17 @@ static void test_radiogroup_runtime(void)
 	}
 	CHECK(UiDesign_RadioGroupSetSelectedNode(&d, group, r[0]));
 	UiDesign_RadioGroupNormalize(&d, group);
+	btn = UiDesign_AddNode(&d, w, UI_DN_BUTTON, root, "btn", "Btn");
+	CHECK(btn >= 0);
+	if (btn >= 0) {
+		UiDesign_Node(&d, btn)->wMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&d, btn)->hMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&d, btn)->w = 120.0f;
+		UiDesign_Node(&d, btn)->h = 32.0f;
+		UiDesign_Node(&d, btn)->x = 300.0f;
+		UiDesign_Node(&d, btn)->y = 20.0f;
+		UiDesign_SetString(&UiDesign_Node(&d, btn)->onClick, "on_btn");
+	}
 
 	ZeroMemory(&wc, sizeof(wc));
 	wc.cbSize = sizeof(wc);
@@ -1349,7 +1368,14 @@ static void test_radiogroup_runtime(void)
 		}
 	}
 	if (ready) {
-		UiDesignInstance_SetEventFn(&inst, radio_change_event, NULL);
+		CHECK(UiDesign_BindRadioChange(&inst, "radio",
+			radio_bound_change, NULL));
+		CHECK(UiDesign_BindRadioChange(&inst, "empty",
+			radio_bound_change, NULL));
+		CHECK(UiDesign_BindRadioChange(&inst, "nope",
+			radio_bound_change, NULL) == 0);
+		CHECK(UiDesign_BindClick(&inst, "btn", btn_click_event, NULL));
+		CHECK(UiDesign_BindClick(&inst, "nope", btn_click_event, NULL) == 0);
 		radio_draw_frame(g, &inst, rc);
 		CHECK(inst.radioStateCount == d.radioGroupCount);
 		CHECK(inst.radioStates[group].radio.count == 3);
@@ -1362,7 +1388,7 @@ static void test_radiogroup_runtime(void)
 		CHECK(g_rg_ctx.navId == 0);
 		CHECK(g_radio_change_events == 0);
 
-		/* 点击 radio2: 选中改变, 组级事件 (lastEventNode = -1). */
+		/* 点击 radio2: 选中改变, 组级绑定回调收到组 ID. */
 		x = inst.rects[r[1]].x + inst.rects[r[1]].w * 0.5f;
 		y = inst.rects[r[1]].y + inst.rects[r[1]].h * 0.5f;
 		id = Ui_HitTest(&g_rg_ctx, x, y);
@@ -1370,15 +1396,12 @@ static void test_radiogroup_runtime(void)
 		radio_click_at(&inst, id, x, y);
 		CHECK(g_rg_ctx.navId != 0);
 		radio_draw_frame(g, &inst, rc);
-		CHECK(inst.lastEventNode == -1);
-		CHECK(inst.lastEventKind == 2);
 		CHECK(g_radio_change_events == 1);
 		CHECK(strcmp(d.radioGroups[group].selectedRadioId, "radio2") == 0);
 
 		/* 方向键只移动焦点; 空格提交选择. */
 		CHECK(UiDesign_Key(&inst, VK_RIGHT) == 1);
 		CHECK(UiDesign_Key(&inst, VK_SPACE) == 1);
-		CHECK(inst.lastEventNode == -1 && inst.lastEventKind == 2);
 		CHECK(g_radio_change_events == 2);
 		CHECK(strcmp(d.radioGroups[group].selectedRadioId, "radio3") == 0);
 		CHECK(UiDesign_Key(&inst, VK_HOME) == 1);
@@ -1411,6 +1434,32 @@ static void test_radiogroup_runtime(void)
 		CHECK(g_rg_ctx.navId != 0);
 		radio_draw_frame(g, &inst, rc);
 		CHECK(g_radio_change_events == 4);
+
+		/* 节点 click 绑定: 回调直接收到节点 ID. */
+		CHECK(g_btn_clicks == 0);
+		x = inst.rects[btn].x + inst.rects[btn].w * 0.5f;
+		y = inst.rects[btn].y + inst.rects[btn].h * 0.5f;
+		id = Ui_HitTest(&g_rg_ctx, x, y);
+		CHECK(id != 0);
+		if (id) radio_click_at(&inst, id, x, y);
+		radio_draw_frame(g, &inst, rc);
+		CHECK(g_btn_clicks == 1);
+
+		/* 重新绑定覆盖旧回调. */
+		{
+			CHECK(UiDesign_BindRadioChange(&inst, "radio",
+				radio_rebind_change, NULL));
+			d.nodes[r[1]].enabled = 1;
+			radio_draw_frame(g, &inst, rc);
+			x = inst.rects[r[1]].x + inst.rects[r[1]].w * 0.5f;
+			y = inst.rects[r[1]].y + inst.rects[r[1]].h * 0.5f;
+			id = Ui_HitTest(&g_rg_ctx, x, y);
+			CHECK(id != 0);
+			if (id) radio_click_at(&inst, id, x, y);
+			radio_draw_frame(g, &inst, rc);
+			CHECK(g_radio_rebind_events == 1);
+			CHECK(g_radio_change_events == 4);
+		}
 	}
 	if (ready) UiDesignInstance_Shutdown(&inst);
 	if (g) {

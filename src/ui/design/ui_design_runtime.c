@@ -282,26 +282,64 @@ void UiDesignInstance_Shutdown(UiDesignInstance *inst)
 	memset(inst, 0, sizeof(*inst));
 }
 
-void UiDesignInstance_SetEventFn(UiDesignInstance *inst,
-	void (*fn)(void *, UiDesignInstance *, const char *, const char *, int),
-	void *user)
+/* 绑定按 ID 全文档查找 (跨视图), 之后按节点索引直接调用. */
+static int dn_find_node_id(const UiDesignDoc *doc, const char *id)
 {
-	if (!inst) return;
-	inst->eventFn = fn;
-	inst->eventUser = user;
+	int i;
+	if (!doc || !id) return -1;
+	for (i = 0; i < doc->nodeCount; i++)
+		if (strcmp(doc->nodes[i].id, id) == 0) return i;
+	return -1;
+}
+
+int UiDesign_BindClick(UiDesignInstance *inst, const char *nodeId,
+	UiDesignEventFn fn, void *user)
+{
+	int idx;
+	if (!inst) return 0;
+	idx = dn_find_node_id(inst->doc, nodeId);
+	if (idx < 0) return 0;
+	inst->states[idx].clickFn = fn;
+	inst->states[idx].clickUser = user;
+	return 1;
+}
+
+int UiDesign_BindChange(UiDesignInstance *inst, const char *nodeId,
+	UiDesignEventFn fn, void *user)
+{
+	int idx;
+	if (!inst) return 0;
+	idx = dn_find_node_id(inst->doc, nodeId);
+	if (idx < 0) return 0;
+	inst->states[idx].changeFn = fn;
+	inst->states[idx].changeUser = user;
+	return 1;
+}
+
+int UiDesign_BindRadioChange(UiDesignInstance *inst, const char *groupId,
+	UiDesignEventFn fn, void *user)
+{
+	int g;
+	if (!inst || !groupId) return 0;
+	for (g = 0; g < inst->radioStateCount && g < inst->doc->radioGroupCount; g++)
+		if (strcmp(inst->doc->radioGroups[g].id, groupId) == 0) {
+			inst->radioStates[g].changeFn = fn;
+			inst->radioStates[g].changeUser = user;
+			return 1;
+		}
+	return 0;
 }
 
 static void dn_emit_event(UiDesignInstance *inst, int idx, int kind)
 {
-	const UiDesignNode *n;
-	const char *action;
+	UiDesignNodeState *st;
 	if (!inst || idx < 0 || idx >= inst->doc->nodeCount) return;
-	n = &inst->doc->nodes[idx];
-	action = kind == 1 ? n->onClick : n->onChange;
-	inst->lastEventNode = idx;
-	inst->lastEventKind = kind;
-	if (inst->eventFn)
-		inst->eventFn(inst->eventUser, inst, n->id, action, kind);
+	st = &inst->states[idx];
+	if (kind == 1) {
+		if (st->clickFn) st->clickFn(st->clickUser, inst->doc->nodes[idx].id);
+	} else if (st->changeFn) {
+		st->changeFn(st->changeUser, inst->doc->nodes[idx].id);
+	}
 }
 
 const char *UiDesign_GetText(UiDesignInstance *inst, const char *nodeId)
@@ -412,13 +450,11 @@ static void dn_radio_prepare(UiDesignInstance *inst)
 
 static void dn_radio_group_event(UiDesignInstance *inst, int group)
 {
-	UiDesignRadioGroup *rg;
+	UiDesignRadioGroupState *gs;
 	if (!inst || group < 0 || group >= inst->doc->radioGroupCount) return;
-	rg = &inst->doc->radioGroups[group];
-	inst->lastEventNode = -1;
-	inst->lastEventKind = 2;
-	if (inst->eventFn)
-		inst->eventFn(inst->eventUser, inst, rg->id, rg->onChange, 2);
+	if (group >= inst->radioStateCount) return;
+	gs = &inst->radioStates[group];
+	if (gs->changeFn) gs->changeFn(gs->changeUser, inst->doc->radioGroups[group].id);
 }
 
 static void dn_radio_sync(UiDesignInstance *inst)
@@ -696,8 +732,6 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 {
 	int i;
 	if (!inst || !inst->doc || !inst->ui) return;
-	inst->lastEventNode = -1;
-	inst->lastEventKind = 0;
 	if (inst->view < 0 || inst->view >= inst->doc->viewCount) return;
 	UiDesign_Layout(inst->doc, inst->view, rc, inst->rects, inst->stateCount);
 	dn_radio_prepare(inst);

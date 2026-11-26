@@ -29,13 +29,16 @@
 - 代码生成：`UiDesign_GenerateAll(doc, dir, report, cap)`
   （`src/ui/ui_design.h`），按生成组输出 `<group>.ui.c/.h`，含
   `Prefix_host_Init / _Draw / _DialogOpen / _DialogDraw` 与 `Prefix_Doc()`。
-- 运行时：`UiDesignInstance_Init/SetEventFn/Draw/DrawOverlay/EndFrame`，
-  鼠标/键盘/字符/IME/Blink，事件回调 `(user, inst, nodeId, action, kind)`，
-  `kind: 1=click 2=change`。
+- 运行时：`UiDesignInstance_Init/BindClick/BindChange/BindRadioChange/Draw/DrawOverlay/EndFrame`，
+  每个组件的 click/change 函数指针在初始化时按节点 ID 绑定，RadioGroup 按组 ID 绑定；
+  触发路径只查节点状态并直接调指针，不读取也不比较事件名字符串。
+  没有全局事件入口，未绑定的节点触发时不做任何事。
 - 窗口壳：`UiApp_Run` 接管 HWND、DPI、IME、动画节拍、消息循环；
   `UiApp` 已持有 `UiContext ui`、`UiIme ime`。应用自持 `UiPopupManager`。
 - 构建：MSVC x64 / C11 / 0CRT，`build.cmd` 找 vcvarsall → 生成 headers.mk →
-  nmake；对象目录扁平，按源目录写推理规则；资源走 `rc.exe`。
+  nmake；对象目录扁平，按源目录写推理规则；资源走 `rc.exe`。头文件清单
+  拆成 `HEADERS`（CUI 源）与 `APP_HEADERS`（工程目录），重生成 `.ui.h`
+  不触发 CUI 源重编。
 - 验证环境为 200% DPI 桌面；本次**不依赖**窗口截图判断成败。
 
 设计器现状：生成入口 `d_generate / d_generate_window` 在
@@ -48,14 +51,14 @@
 
 ```
 MyApp\
-  app.c              手写：WinMain + UiApp 回调 + 事件分发（首次生成，之后不覆盖）
+  app.c              手写：WinMain + UiApp 回调 + 事件函数（首次生成，之后不覆盖）
   app.h              手写：App 结构/导出（同上）
   main.ui.c          生成：设计器代码生成产物（每次覆盖）
   main.ui.h          生成
   res\app.rc         生成：1 ICON "app.ico"
   res\app.ico        生成：复制 CUI_ROOT\res\cui_app.ico
   build.mk           生成：工程构建图（存在则不覆盖）
-  build.cmd          生成：VC 环境 + 头文件清单 + nmake + 0CRT 校验
+  build.cmd          生成：VC 环境 + 双头文件清单(HEADERS/APP_HEADERS) + nmake + 0CRT 校验
   cui_root.txt       生成：绝对路径，作为 CUI_ROOT 默认值（存在则不覆盖）
   README.md          生成：如何编译/扩展（存在则不覆盖）
   .gitignore         生成：build\ bin\
@@ -77,7 +80,8 @@ M1 采用“源码引用”，不做预编译库：
   `..`）；设计器通过自身 exe 路径推导，不读环境变量。
 - `build.cmd` 解析顺序：`CUI_ROOT` 环境变量 > `cui_root.txt` > 报错。
 - `build.mk` 的推理规则使用 `$(CUI_ROOT)\src\...` 源目录，对象仍落在工程
-  `build\obj`，增量规则与主工程相同。
+  `build\obj`；CUI 源规则只依赖 `$(HEADERS)`，工程源（`app.obj`、`gen_*.obj`）
+  额外依赖 `$(APP_HEADERS)`，保证改 `.ui.h` 只重编工程源。
 - 生成时校验 `CUI_ROOT\src\ui\ui_app.h` 存在；缺失直接失败（避免半成品）。
 - 副作用：工程可整体搬移，只要 `CUI_ROOT` 指向有效源码树。
 
@@ -138,12 +142,11 @@ typedef struct App {
 } App;
 static App g_app;
 
-static void on_event(void *user, UiDesignInstance *inst,
-	const char *nodeId, const char *action, int kind)
+static void on_confirm(void *user, const char *nodeId)
 {
-	(void)user; (void)inst; (void)kind;
-	/* TODO: 按 nodeId / action 分发; 详见 README */
-	(void)nodeId; (void)action;
+	App *a = (App *)user;
+	(void)a; (void)nodeId;
+	/* TODO: 实现业务; nodeId 为触发节点 ID. */
 }
 
 static void on_init(UiApp *app, void *user)
@@ -151,7 +154,9 @@ static void on_init(UiApp *app, void *user)
 	App *a = (App *)user;
 	UiPopupManager_Init(&a->pm);
 	Main_main_Init(&a->inst, &app->ui, &a->pm, &app->ime);
-	UiDesignInstance_SetEventFn(&a->inst, on_event, a);
+	/* 设计器补桩: 新事件绑定插在本行之后 */
+	UiDesign_BindClick(&a->inst, "btnSave", on_confirm, a);
+	UiDesign_BindChange(&a->inst, "nameInput", on_confirm, a);
 }
 
 static void on_frame(UiApp *app, void *user)
@@ -203,7 +208,9 @@ int WINAPI WinMain(...)
 
 1. 找 vcvarsall（18/2022/2019 × Community/Professional/Enterprise，x64）；
 2. `CUI_ROOT` 解析（env > cui_root.txt）；校验存在；
-3. 生成 `build\headers.mk`：`CUI_ROOT\src` + 工程目录的 `.h`；
+3. 生成 `build\headers.mk`：`HEADERS` = `CUI_ROOT\src` 的 `.h`，
+   `APP_HEADERS` = 工程目录的 `.h`（两者分开，重生成 `.ui.h` 不会让 CUI 源
+   全部重编）；
 4. 一次 `nmake /f build.mk`（工程源少，不做并行编译两阶段）；
 5. 产物 0CRT 校验：`dumpbin /imports` 不含 msvcrt/ucrtbase/api-ms-win-crt；
 6. 成功打印 `=== BUILD OK ===`（测试脚本据此判断）。
@@ -301,11 +308,22 @@ int WINAPI WinMain(...)
 ### M4 事件骨架与多宿主
 
 1. 生成 app.c 时把文档内 `onClick/onChange` 去重，生成
-   `static void on_<action>(App *a, const char *nodeId)` 空桩 +
-   `on_event` 内的 if 分发表；未命名事件只留 TODO 注释。
+   `static void on_<action>(void *user, const char *nodeId)` 空桩；
+   在 `on_init` 的绑定标记行后按节点生成 `UiDesign_BindClick/BindChange`
+   （RadioGroup 用 `UiDesign_BindRadioChange`），运行期直接调函数指针。
 2. 虚拟 Dialog 宿主：生成打开/绘制调用示例（注释 + 可编译桩），
    多 Window 宿主：第一个作为主窗口，其余写 TODO 段落，不自动多开。
-3. 测试：有事件的文档生成后包含桩与分发表；无事件文档不含空 switch。
+3. 旧版 app.c（含 `on_event` + `SetEventFn` 文本分发）在生成时自动迁移：
+   保留处理函数体，改写为 `(void *user, const char *nodeId)` 签名，删除
+   `on_event`/`SetEventFn` 调用，按节点补 `UiDesign_Bind*`，并备份为
+   `app.c.legacy.bak`；迁移幂等，迁移后仍受“不覆盖”保护。
+4. 旧版 `build.mk/build.cmd` 在生成时自动迁移按需依赖：仅改写 `app.obj`、
+   `gen_*.obj` 规则（追加 `$(APP_HEADERS)`）与头文件清单块，CUI 源规则和
+   用户自加规则保持原样；备份为 `build.mk.legacy.bak`/`build.cmd.legacy.bak`，
+   迁移幂等。
+5. 测试：有事件的文档生成后包含桩与绑定行；遗留 app.c 迁移后不含
+   `strcmp(action` 且能编译；无事件文档不含桩，也不含分发表；遗留
+   build.mk/build.cmd 迁移后 `$(APP_HEADERS)` 只出现在工程源规则上。
 
 验收：生成工程编译通过；事件桩命名与符号规则稳定（快照式字符串断言）。
 
@@ -322,7 +340,8 @@ int WINAPI WinMain(...)
 1. **文件集**：构造含 1 组 + 1 Window 宿主的 doc，生成到 `build\gen\scaf1`；
    断言 `app.c/app.h/<group>.ui.c/.h/res/app.rc/res/app.ico/build.mk/
    build.cmd/cui_root.txt/README.md/.gitignore` 存在。
-2. **内容断言**：app.c 含宿主函数名与 `UiDesignInstance_SetEventFn`；
+2. **内容断言**：app.c 含宿主函数名与 `UiDesign_BindClick/BindChange` 绑定行，
+   不含 `strcmp(action` 分发表；
    build.mk 含 `CUI_ROOT` 与工程 exe 目标；build.cmd 含 `=== BUILD OK ===`、
    `vcvarsall`、`dumpbin`；app.rc 含 `ICON`。
 3. **源清单存在性**：提取 build.mk 中 `$(CUI_ROOT)\src\...` 路径，逐项

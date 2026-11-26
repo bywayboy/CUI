@@ -479,7 +479,7 @@ int  d_output_focused(void);
 UiCodeEdit *d_code_edit(void);
 int  d_code_project_dir(WCHAR *out, int cap);
 void d_code_open_path(const WCHAR *path);
-void d_code_jump_action(const char *action);
+void d_code_jump_action(const char *action, int propKey);
 void d_code_build(int runAfter);
 void d_code_build_poll(void);
 void d_draw_code(void);

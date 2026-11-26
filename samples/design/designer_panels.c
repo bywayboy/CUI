@@ -921,7 +921,7 @@ void d_draw_props(void)
 					if (js.hovered) Gfx_FillRoundRect(g, jr, 3.0f, t->rowOn);
 					Gfx_Text(g, t->fSmall, "→", jr, t->text3,
 						GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
-					if (ui->clicked == jid) d_code_jump_action(p->value);
+					if (ui->clicked == jid) d_code_jump_action(p->value, p->key);
 				}
 			}
 			if (ui->clicked == rid && !(g_d.editActive && g_d.editKey == p->key))

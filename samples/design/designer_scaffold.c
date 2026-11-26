@@ -414,10 +414,10 @@ static void scaf_add_cstr(ScStr *c, const char *s)
 
 typedef struct ScafEv {
 	char *id;
-	char *action;
 } ScafEv;
 
-/* 收集 onClick/onChange/RadioGroup onChange, 按归一化后的标识符去重. */
+/* 收集 onClick/onChange/RadioGroup onChange, 按归一化后的标识符去重
+ * (同名 action 共用一个处理函数, 绑定行按节点分别生成). */
 static ScafEv *scaf_collect_events(const UiDesignDoc *doc, int *outCount)
 {
 	ScafEv *list;
@@ -444,11 +444,6 @@ static ScafEv *scaf_collect_events(const UiDesignDoc *doc, int *outCount)
 				continue;
 			}
 			list[n].id = id;
-			list[n].action = sc_strdup(acts[k]);
-			if (!list[n].action) {
-				sc_free(id);
-				continue;
-			}
 			n++;
 		}
 	}
@@ -466,11 +461,6 @@ static ScafEv *scaf_collect_events(const UiDesignDoc *doc, int *outCount)
 			continue;
 		}
 		list[n].id = id;
-		list[n].action = sc_strdup(act);
-		if (!list[n].action) {
-			sc_free(id);
-			continue;
-		}
 		n++;
 	}
 	*outCount = n;
@@ -481,11 +471,370 @@ static void scaf_free_events(ScafEv *list, int n)
 {
 	int i;
 	if (!list) return;
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n; i++)
 		sc_free(list[i].id);
-		sc_free(list[i].action);
-	}
 	sc_free(list);
+}
+
+/* src 非空时只绑定该文件中已存在的处理函数, 避免迁移旧 app.c 时引用未定义符号. */
+static int scaf_has_handler(const char *src, const char *fn)
+{
+	char pat[240];
+	if (!src) return 1;
+	snprintf(pat, sizeof(pat), "static void %s(", fn);
+	return strstr(src, pat) != NULL ? 1 : 0;
+}
+
+/* 事件绑定行: 每个节点/RadioGroup 一行, 运行期各自持有函数指针. */
+static void scaf_add_event_binds(ScStr *c, const UiDesignDoc *doc,
+	const char *src)
+{
+	int i;
+	char fn[200];
+	ss_add(c, "\t/* 设计器补桩: 新事件绑定插在本行之后 */\n");
+	for (i = 0; i < doc->nodeCount; i++) {
+		const UiDesignNode *n = &doc->nodes[i];
+		if (n->onClick[0] && d_scaffold_event_fn(n->onClick, fn, sizeof(fn)) &&
+		    scaf_has_handler(src, fn)) {
+			ss_add(c, "\tUiDesign_BindClick(&a->inst, ");
+			scaf_add_cstr(c, n->id);
+			ss_add(c, ", "); ss_add(c, fn); ss_add(c, ", a);\n");
+		}
+		if (n->onChange[0] && d_scaffold_event_fn(n->onChange, fn, sizeof(fn)) &&
+		    scaf_has_handler(src, fn)) {
+			ss_add(c, "\tUiDesign_BindChange(&a->inst, ");
+			scaf_add_cstr(c, n->id);
+			ss_add(c, ", "); ss_add(c, fn); ss_add(c, ", a);\n");
+		}
+	}
+	for (i = 0; i < doc->radioGroupCount; i++) {
+		const UiDesignRadioGroup *rg = &doc->radioGroups[i];
+		if (!rg->onChange[0] || !d_scaffold_event_fn(rg->onChange, fn, sizeof(fn)) ||
+		    !scaf_has_handler(src, fn)) continue;
+		ss_add(c, "\tUiDesign_BindRadioChange(&a->inst, ");
+		scaf_add_cstr(c, rg->id);
+		ss_add(c, ", "); ss_add(c, fn); ss_add(c, ", a);\n");
+	}
+}
+
+/* ── 旧 app.c 迁移: 去掉 on_event/SetEventFn 文本分发 ───────────────── */
+
+static char *scaf_read_all(const wchar_t *path)
+{
+	HANDLE h;
+	LARGE_INTEGER sz;
+	DWORD got = 0;
+	char *buf;
+	h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return NULL;
+	if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 0x4000000) {
+		CloseHandle(h);
+		return NULL;
+	}
+	buf = (char *)sc_alloc((size_t)sz.QuadPart + 1);
+	if (!buf) { CloseHandle(h); return NULL; }
+	if (sz.QuadPart && !ReadFile(h, buf, (DWORD)sz.QuadPart, &got, NULL)) {
+		CloseHandle(h);
+		sc_free(buf);
+		return NULL;
+	}
+	CloseHandle(h);
+	buf[got] = 0;
+	return buf;
+}
+
+static int scaf_line_len(const char *s)
+{
+	const char *p = s;
+	while (*p && *p != '\n') p++;
+	return (int)(p - s) + (*p == '\n');
+}
+
+static void scaf_append_n(ScStr *s, const char *p, int n)
+{
+	if (s->failed || n <= 0) return;
+	if (!ss_reserve(s, s->n + n + 1)) return;
+	memcpy(s->p + s->n, p, (size_t)n);
+	s->n += n;
+	s->p[s->n] = 0;
+}
+
+static int scaf_contains(const char *p, int n, const char *sub)
+{
+	int m = (int)strlen(sub), i;
+	if (m <= 0) return 1;
+	for (i = 0; i + m <= n; i++)
+		if (memcmp(p + i, sub, (size_t)m) == 0) return 1;
+	return 0;
+}
+
+static int scaf_starts_kw(const char *p, int n, const char *kw)
+{
+	int m = (int)strlen(kw), i = 0;
+	while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+	return n - i >= m && memcmp(p + i, kw, (size_t)m) == 0;
+}
+
+static int scaf_line_is(const char *p, int n, char ch)
+{
+	int i = 0;
+	while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+	if (i >= n || p[i] != ch) return 0;
+	i++;
+	while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' ||
+		p[i] == '\n')) i++;
+	return i == n;
+}
+
+static int scaf_line_blank(const char *p, int n)
+{
+	int i = 0;
+	while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' ||
+		p[i] == '\n')) i++;
+	return i == n;
+}
+
+static void scaf_add_rewritten_sig(ScStr *out, const char *p, int n)
+{
+	static const char kOld[] = "(App *a, const char *nodeId)";
+	static const char kNew[] = "(void *user, const char *nodeId)";
+	int m = (int)strlen(kOld), i = 0, done = 0;
+	while (i < n) {
+		if (!done && i + m <= n && memcmp(p + i, kOld, (size_t)m) == 0) {
+			ss_add(out, kNew);
+			i += m;
+			done = 1;
+		} else {
+			char one[2];
+			one[0] = p[i]; one[1] = 0;
+			ss_add(out, one);
+			i++;
+		}
+	}
+	if (!done) scaf_append_n(out, p, n);
+}
+
+static wchar_t *scaf_path_suffix(const wchar_t *path, const wchar_t *suffix)
+{
+	int n = lstrlenW(path), m = lstrlenW(suffix);
+	wchar_t *p = (wchar_t *)sc_alloc((size_t)(n + m + 1) * sizeof(wchar_t));
+	if (!p) return NULL;
+	memcpy(p, path, (size_t)n * sizeof(wchar_t));
+	memcpy(p + n, suffix, (size_t)(m + 1) * sizeof(wchar_t));
+	return p;
+}
+
+static void scaf_backup_file(const wchar_t *path, const char *data)
+{
+	wchar_t *bak = scaf_path_suffix(path, L".legacy.bak");
+	if (bak && data && !scaf_exists(bak))
+		scaf_write_file(bak, data, (int)strlen(data));
+	sc_free(bak);
+}
+
+/* 返回: 1=已迁移 0=无需迁移 -1=读写失败.
+ * 迁移保留处理函数体, 只改签名/删除 on_event 与 SetEventFn, 补绑定点. */
+static int scaf_migrate_app_c(const wchar_t *path, const UiDesignDoc *doc)
+{
+	char *src, *cur;
+	ScStr out;
+	int changed = 0, skipEvent = 0, skipBlank = 0, awaitBrace = 0;
+	if (!path) return -1;
+	src = scaf_read_all(path);
+	if (!src) return -1;
+	if (!strstr(src, "UiDesignInstance_SetEventFn") &&
+	    !strstr(src, "static void on_event(") &&
+	    !strstr(src, "strcmp(action, ")) {
+		sc_free(src);
+		return 0;
+	}
+	ss_init(&out);
+	cur = src;
+	while (*cur) {
+		int n = scaf_line_len(cur);
+		const char *line = cur;
+		cur += n;
+		if (skipBlank) {
+			skipBlank = 0;
+			if (scaf_line_blank(line, n)) continue;
+		}
+		if (skipEvent) {
+			if (scaf_line_is(line, n, '}')) {
+				skipEvent = 0;
+				skipBlank = 1;
+			}
+			continue;
+		}
+		if (scaf_starts_kw(line, n, "static void on_event(")) {
+			skipEvent = 1;
+			changed = 1;
+			continue;
+		}
+		if (scaf_contains(line, n, "UiDesignInstance_SetEventFn(")) {
+			changed = 1;
+			continue;
+		}
+		if (awaitBrace) {
+			scaf_append_n(&out, line, n);
+			if (scaf_contains(line, n, "{")) {
+				ss_add(&out, "\tApp *a = (App *)user;\n");
+				awaitBrace = 0;
+			}
+			continue;
+		}
+		if (scaf_starts_kw(line, n, "static void ") &&
+		    scaf_contains(line, n, "(App *a, const char *nodeId)")) {
+			scaf_add_rewritten_sig(&out, line, n);
+			awaitBrace = 1;
+			changed = 1;
+			continue;
+		}
+		scaf_append_n(&out, line, n);
+		if (scaf_contains(line, n, "(&a->inst, &app->ui, &a->pm, &app->ime);")) {
+			scaf_add_event_binds(&out, doc, src);
+			changed = 1;
+		}
+	}
+	if (!changed || out.failed) {
+		ss_free(&out);
+		sc_free(src);
+		return changed ? -1 : 0;
+	}
+	{
+		scaf_backup_file(path, src);
+	}
+	if (!scaf_write_file(path, out.p ? out.p : "", out.n)) {
+		ss_free(&out);
+		sc_free(src);
+		return -1;
+	}
+	ss_free(&out);
+	sc_free(src);
+	return 1;
+}
+
+/* ── 旧 build.mk/build.cmd 迁移: 头文件依赖拆分, 避免改 UI 就全量重编 ── */
+
+static const char kLegacyAppRule[] =
+	"$(OBJ)\\app.obj: app.c app.h $(HEADERS) build.mk";
+static const char kNewAppRule[] =
+	"$(OBJ)\\app.obj: app.c app.h $(APP_HEADERS) $(HEADERS) build.mk";
+static const char kLegacyGenDep[] = " $(HEADERS) build.mk";
+static const char kNewGenDep[] = " $(APP_HEADERS) $(HEADERS) build.mk";
+
+static void scaf_add_line_replaced(ScStr *out, const char *p, int n,
+	const char *old, const char *neu)
+{
+	int m = (int)strlen(old), i = 0;
+	while (i < n) {
+		if (i + m <= n && memcmp(p + i, old, (size_t)m) == 0) {
+			ss_add(out, neu);
+			i += m;
+		} else {
+			char one[2];
+			one[0] = p[i]; one[1] = 0;
+			ss_add(out, one);
+			i++;
+		}
+	}
+}
+
+/* 旧 mk: CUI 源也依赖工程头文件, 设计器刷新 .ui.h 会导致全量重编.
+ * 只改 app.obj 与 gen_*.obj 规则, 用户自加的规则保持原样. */
+static int scaf_migrate_build_mk(const wchar_t *path)
+{
+	char *src;
+	ScStr out;
+	const char *cur;
+	int changed = 0, sawApp = 0;
+	if (!path) return -1;
+	src = scaf_read_all(path);
+	if (!src) return -1;
+	if (!strstr(src, kLegacyAppRule) || strstr(src, kNewAppRule)) {
+		sc_free(src);
+		return 0;
+	}
+	ss_init(&out);
+	cur = src;
+	while (*cur) {
+		int n = scaf_line_len(cur);
+		const char *line = cur;
+		cur += n;
+		if (scaf_contains(line, n, kLegacyAppRule)) {
+			scaf_add_line_replaced(&out, line, n, kLegacyAppRule, kNewAppRule);
+			sawApp = 1;
+			changed = 1;
+		} else if (scaf_starts_kw(line, n, "$(OBJ)\\gen_") &&
+			scaf_contains(line, n, kLegacyGenDep)) {
+			scaf_add_line_replaced(&out, line, n, kLegacyGenDep, kNewGenDep);
+			changed = 1;
+		} else {
+			scaf_append_n(&out, line, n);
+		}
+	}
+	if (!sawApp || !changed || out.failed) {
+		ss_free(&out);
+		sc_free(src);
+		return 0;
+	}
+	scaf_backup_file(path, src);
+	if (!scaf_write_file(path, out.p ? out.p : "", out.n)) {
+		ss_free(&out);
+		sc_free(src);
+		return -1;
+	}
+	ss_free(&out);
+	sc_free(src);
+	return 1;
+}
+
+static const char kLegacyHdrBlock[] =
+	"SET \"HDRS=\"\n"
+	"FOR /R \"%CUI_ROOT%\\src\" %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
+	"FOR /R . %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
+	"> \"build\\headers.mk\" ECHO HEADERS =!HDRS!\n";
+
+static const char kNewHdrBlock[] =
+	"SET \"HDRS=\"\n"
+	"FOR /R \"%CUI_ROOT%\\src\" %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
+	"SET \"AHDRS=\"\n"
+	"FOR /R . %%H IN (*.h *.hpp) DO SET \"AHDRS=!AHDRS! %%H\"\n"
+	"> \"build\\headers.mk\" ECHO HEADERS =!HDRS!\n"
+	">> \"build\\headers.mk\" ECHO APP_HEADERS =!AHDRS!\n";
+
+/* 必须在 mk 已改为 APP_HEADERS 方案后调用, 否则 gen_*.obj 会丢 .ui.h 依赖. */
+static int scaf_migrate_build_cmd(const wchar_t *path)
+{
+	char *src;
+	const char *hit;
+	ScStr out;
+	if (!path) return -1;
+	src = scaf_read_all(path);
+	if (!src) return -1;
+	hit = strstr(src, kLegacyHdrBlock);
+	if (!hit) {
+		sc_free(src);
+		return 0;
+	}
+	ss_init(&out);
+	scaf_append_n(&out, src, (int)(hit - src));
+	ss_add(&out, kNewHdrBlock);
+	ss_add(&out, hit + strlen(kLegacyHdrBlock));
+	if (out.failed) {
+		ss_free(&out);
+		sc_free(src);
+		return -1;
+	}
+	scaf_backup_file(path, src);
+	if (!scaf_write_file(path, out.p ? out.p : "", out.n)) {
+		ss_free(&out);
+		sc_free(src);
+		return -1;
+	}
+	ss_free(&out);
+	sc_free(src);
+	return 1;
 }
 
 static char *scaf_host_prefix(const UiDesignDoc *doc, const UiDesignHost *hs)
@@ -583,7 +932,6 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 	char *t8 = scaf_utf8(title);
 	ss_add(c, "/* CUI app skeleton - edit freely. Generated once by CUI Designer scaffold. */\n");
 	ss_add(c, "#include <windows.h>\n");
-	ss_add(c, "#include <string.h>\n");
 	ss_add(c, "#include \"ui/ui_app.h\"\n");
 	ss_add(c, "#include \"ui/ui_popup.h\"\n");
 	ss_add(c, "#include \"ui/ui_design.h\"\n");
@@ -607,28 +955,10 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 	for (i = 0; i < evCount; i++) {
 		ss_add(c, "static void on_");
 		ss_add(c, ev[i].id);
-		ss_add(c, "(App *a, const char *nodeId)\n{\n"
-			"\t(void)a; (void)nodeId;\n"
-			"\t/* TODO: 实现业务; nodeId 为触发节点 ID, 可为 NULL. */\n}\n\n");
+		ss_add(c, "(void *user, const char *nodeId)\n{\n"
+			"\tApp *a = (App *)user;\n\t(void)a; (void)nodeId;\n"
+			"\t/* TODO: 实现业务; nodeId 为触发节点或 RadioGroup 的 ID. */\n}\n\n");
 	}
-	ss_add(c, "static void on_event(void *user, UiDesignInstance *inst,\n"
-		"\tconst char *nodeId, const char *action, int kind)\n{\n\t");
-	if (evCount > 0) {
-		ss_add(c, "App *a = (App *)user;\n\t(void)inst; (void)kind;\n"
-			"\tif (!action) return;\n");
-		for (i = 0; i < evCount; i++) {
-			ss_add(c, "\tif (strcmp(action, ");
-			scaf_add_cstr(c, ev[i].action);
-			ss_add(c, ") == 0) { on_");
-			ss_add(c, ev[i].id);
-			ss_add(c, "(a, nodeId); return; }\n");
-		}
-		ss_add(c, "\t/* TODO: kind 1=click, 2=change; 未命名事件在这里分发. */\n");
-	} else {
-		ss_add(c, "(void)user; (void)inst; (void)nodeId; (void)action; (void)kind;\n"
-			"\t/* TODO: kind 1=click, 2=change; 按 nodeId/action 分发业务. */\n");
-	}
-	ss_add(c, "}\n\n");
 	scaf_host_notes(c, doc, mainIdx);
 	ss_add(c, "static void on_init(UiApp *app, void *user)\n{\n"
 		"\tApp *a = (App *)user;\n"
@@ -637,8 +967,9 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 		ss_add(c, "\ta->net = UiNet_Create(NULL); /* NULL = 默认 UiNetConfig */\n");
 	ss_add(c, "\t");
 	ss_add(c, init);
-	ss_add(c, "(&a->inst, &app->ui, &a->pm, &app->ime);\n"
-		"\tUiDesignInstance_SetEventFn(&a->inst, on_event, a);\n}\n\n");
+	ss_add(c, "(&a->inst, &app->ui, &a->pm, &app->ime);\n");
+	scaf_add_event_binds(c, doc, NULL);
+	ss_add(c, "}\n\n");
 	ss_add(c, "static void on_frame(UiApp *app, void *user)\n{\n"
 		"\tApp *a = (App *)user;\n"
 		"\tUiTheme *t = &app->theme;\n"
@@ -752,10 +1083,10 @@ static void scaf_build_mk(ScStr *mk, const char *exeName,
 	for (i = 0; i < (int)(sizeof(kNetSources) / sizeof(kNetSources[0])); i++)
 		scaf_emit_rule(mk, &kNetSources[i]);
 
-	ss_add(mk, "$(OBJ)\\app.obj: app.c app.h $(HEADERS) build.mk\n"
+	ss_add(mk, "$(OBJ)\\app.obj: app.c app.h $(APP_HEADERS) $(HEADERS) build.mk\n"
 		"\t@echo [app] app.c\n\t@cl $(CFLAGS) app.c /Fo$@\n\n");
 	for (i = 0; i < genCount; i++) {
-		ss_addf(mk, "$(OBJ)\\%s.obj: \"%s\" $(HEADERS) build.mk\n",
+		ss_addf(mk, "$(OBJ)\\%s.obj: \"%s\" $(APP_HEADERS) $(HEADERS) build.mk\n",
 			genObjs[i], genSrcs[i]);
 		ss_addf(mk, "\t@echo [app] %s\n\t@cl $(CFLAGS) \"%s\" /Fo$@\n\n",
 			genSrcs[i], genSrcs[i]);
@@ -803,8 +1134,10 @@ static void scaf_build_cmd(ScStr *b, const char *exeName)
 		"    EXIT /B 1\n)\n\n"
 		"SET \"HDRS=\"\n"
 		"FOR /R \"%CUI_ROOT%\\src\" %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
-		"FOR /R . %%H IN (*.h *.hpp) DO SET \"HDRS=!HDRS! %%H\"\n"
-		"> \"build\\headers.mk\" ECHO HEADERS =!HDRS!\n\n"
+		"SET \"AHDRS=\"\n"
+		"FOR /R . %%H IN (*.h *.hpp) DO SET \"AHDRS=!AHDRS! %%H\"\n"
+		"> \"build\\headers.mk\" ECHO HEADERS =!HDRS!\n"
+		">> \"build\\headers.mk\" ECHO APP_HEADERS =!AHDRS!\n\n"
 		"nmake /NOLOGO /f build.mk \"CUI_ROOT=%CUI_ROOT%\" \"FXC=%FXC%\" || GOTO :err\n\n"
 		"dumpbin /imports \"bin\\");
 	ss_add(b, exeName);
@@ -825,15 +1158,19 @@ static void scaf_readme(ScStr *r, const char *exeName, const char *header,
 	ss_addf(r, "# %s\n\nCUI Designer 生成的应用工程.\n\n", exeName);
 	ss_add(r, "## 构建\n\n```\nbuild.cmd\n```\n\n"
 		"需要 Visual Studio 2019/2022/2026 (x64) 与 Windows SDK.\n"
-		"CUI 源码位置: 环境变量 `CUI_ROOT`, 或本目录 `cui_root.txt`.\n\n");
+		"CUI 源码位置: 环境变量 `CUI_ROOT`, 或本目录 `cui_root.txt`.\n"
+		"增量: CUI 源只依赖 `HEADERS`(CUI 头), 本工程源依赖 `APP_HEADERS`;\n"
+		"设计器刷新 `.ui.h` 只重编 `app.obj` 与 `gen_*.obj`.\n\n");
 	ss_add(r, "## 文件\n\n"
-		"- `app.c` / `app.h`: 手写 (WinMain、UiApp 回调、事件分发); 重新生成不覆盖.\n");
+		"- `app.c` / `app.h`: 手写 (WinMain、UiApp 回调、事件函数); 重新生成不覆盖.\n");
 	ss_addf(r, "- `%s`: 设计器生成; 重新生成会覆盖, 不要手改.\n", header);
 	ss_add(r, "- `build.mk` / `build.cmd`: 构建图; 已存在时脚手架不覆盖.\n"
 		"- `res/`: 图标与资源.\n\n");
 	ss_add(r, "## 扩展\n\n"
-		"- 事件: 设计器里的 onClick/onChange 会生成 `on_<action>` 空桩, "
-		"并在 `on_event` 中按 action 分发.\n"
+		"- 事件: 设计器里的 onClick/onChange 会生成 `on_<action>` 空桩; "
+		"`on_init` 为每个组件绑定自己的函数指针 "
+		"(`UiDesign_BindClick/BindChange`, RadioGroup 用 `UiDesign_BindRadioChange`). "
+		"触发时直接调该指针, 不查事件名; 不同组件可用同名 action 共享一份实现.\n"
 		"- 改 UI: 回到设计器修改 .cui 后重新生成, `.ui.*` 会更新.\n"
 		"- 新源文件: 加入 `build.mk` 的 `APP_OBJS` 并补一条编译规则.\n\n");
 	if (kind == D_SCAFFOLD_UI_NET)
@@ -891,7 +1228,8 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 	char *report, int cap)
 {
 	ScStr appC, appH, mk, cmd, readme, ign, rc, rootTxt;
-	int i, wrote = 0, skipped = 0, hostIdx = -1, ok = 1;
+	int i, wrote = 0, skipped = 0, hostIdx = -1, ok = 1, migrated = 0;
+	int migratedBuild = 0;
 	int genCount = 0, genCap = 0, genWritten = 0;
 	ScafEv *evs = NULL;
 	int evCount = 0;
@@ -1055,7 +1393,13 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 			"/* app.c 持有唯一实例; 业务模块通过它访问设计器实例/弹层管理器. */\n"
 			"App *App_Get(void);\n\n#endif\n");
 		path = scaf_join(dir, L"app.c");
-		if (!path || !scaf_put(&appC, path, 0, &wrote, &skipped)) ok = 0;
+		if (!path) ok = 0;
+		else if (scaf_exists(path)) {
+			int mig = scaf_migrate_app_c(path, doc);
+			if (mig < 0) ok = 0;
+			else if (mig > 0) { wrote++; migrated = 1; }
+			else skipped++;
+		} else if (!scaf_put(&appC, path, 0, &wrote, &skipped)) ok = 0;
 		sc_free(path); path = NULL;
 		path = scaf_join(dir, L"app.h");
 		if (!path || !scaf_put(&appH, path, 0, &wrote, &skipped)) ok = 0;
@@ -1065,15 +1409,41 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 	/* build.mk / build.cmd */
 	ss_init(&mk);
 	scaf_build_mk(&mk, exeName, genSrcs, genObjs, genCount);
-	path = scaf_join(dir, L"build.mk");
-	if (!path || !scaf_put(&mk, path, 0, &wrote, &skipped)) ok = 0;
-	sc_free(path); path = NULL;
-
 	ss_init(&cmd);
 	scaf_build_cmd(&cmd, exeName);
-	path = scaf_join(dir, L"build.cmd");
-	if (!path || !scaf_put(&cmd, path, 0, &wrote, &skipped)) ok = 0;
-	sc_free(path); path = NULL;
+	{
+		wchar_t *mkPath = scaf_join(dir, L"build.mk");
+		wchar_t *cmdPath = scaf_join(dir, L"build.cmd");
+		int mkNew = 0, mm;
+		if (!mkPath || !cmdPath) ok = 0;
+		else {
+			mm = scaf_exists(mkPath) ? scaf_migrate_build_mk(mkPath) : 1;
+			if (mm < 0) ok = 0;
+			else {
+				if (mm > 0) mkNew = 1;
+				if (!scaf_exists(mkPath)) {
+					if (!scaf_put(&mk, mkPath, 0, &wrote, &skipped)) ok = 0;
+				} else if (scaf_exists(mkPath) && mm == 0) {
+					skipped++;
+				} else if (mm > 0) {
+					wrote++;
+					migratedBuild = 1;
+				}
+				if (scaf_exists(cmdPath)) {
+					if (mkNew) {
+						int cm = scaf_migrate_build_cmd(cmdPath);
+						if (cm < 0) ok = 0;
+						else if (cm > 0) { wrote++; migratedBuild = 1; }
+						else skipped++;
+					} else skipped++;
+				} else if (!scaf_put(&cmd, cmdPath, 0, &wrote, &skipped)) {
+					ok = 0;
+				}
+			}
+		}
+		sc_free(mkPath);
+		sc_free(cmdPath);
+	}
 
 	/* cui_root.txt: 生成时的绝对路径, build.cmd 在无环境变量时使用. */
 	root8 = scaf_utf8(cuiRoot);
@@ -1110,8 +1480,10 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 		if (report) snprintf(report, cap, "脚手架写入失败");
 		goto fail;
 	}
-	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)",
-		exeName, wrote + skipped, wrote, skipped);
+	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)%s%s",
+		exeName, wrote + skipped, wrote, skipped,
+		migrated ? "; app.c 已迁移旧事件分发" : "",
+		migratedBuild ? "; build 已迁移按需依赖" : "");
 	ok = wrote + skipped;
 	goto done;
 
