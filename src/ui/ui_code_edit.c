@@ -99,6 +99,12 @@ static int code_allcaps(const wchar_t *s, int n)
 	return letters > 0;
 }
 
+/* PascalCase (首字母大写): C 里约定俗成的自定义类型名, 如 App/UiNet/Node. */
+static int code_pascal_case(const wchar_t *s, int n)
+{
+	return n > 0 && s[0] >= L'A' && s[0] <= L'Z' && !code_allcaps(s, n);
+}
+
 /* i 指向引号; 标记字符串/字符字面量, 转义序列单独着色. 返回扫描结束位置. */
 static int code_scan_string(UiTextArea *ta, unsigned char *t, int i, int len)
 {
@@ -325,7 +331,12 @@ static int code_build_tokens(UiCodeEdit *ce)
 				if (j < len && ta->text[j] == L'(')
 					kind = UI_CT_FUNCTION;
 			}
-			if (kind != UI_CT_TEXT) {
+			if (kind == UI_CT_TEXT && code_pascal_case(ta->text + s,
+			    i - s))
+				kind = UI_CT_TYPE;          /* 自定义类型 */
+			if (kind == UI_CT_TEXT)
+				kind = UI_CT_VARIABLE;
+			{
 				int k;
 				for (k = s; k < i; k++) t[k] = (unsigned char)kind;
 			}
@@ -360,6 +371,7 @@ static void code_sync_colors(UiCodeEdit *ce, UiTheme *t)
 	ce->colors.function = dark ? 0xFFDCDCAAu : 0xFF795E26u;
 	ce->colors.constant = dark ? 0xFF4FC1FFu : 0xFF0070C1u;
 	ce->colors.escape = dark ? 0xFFD7BA7Du : 0xFFEE0000u;
+	ce->colors.variable = dark ? 0xFF9CDCFEu : 0xFF001080u;
 }
 
 static UiColor code_color_for(const UiCodeEdit *ce, UiColor textColor, int kind)
@@ -374,6 +386,7 @@ static UiColor code_color_for(const UiCodeEdit *ce, UiColor textColor, int kind)
 	case UI_CT_FUNCTION: return ce->colors.function;
 	case UI_CT_CONSTANT: return ce->colors.constant;
 	case UI_CT_ESCAPE: return ce->colors.escape;
+	case UI_CT_VARIABLE: return ce->colors.variable;
 	default: return textColor;
 	}
 }

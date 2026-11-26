@@ -90,7 +90,7 @@ static void test_syntax(void)
 	CHECK(UiCodeEdit_TokenAt(&ce, 38) == UI_CT_COMMENT);
 	CHECK(UiCodeEdit_TokenAt(&ce, 44) == UI_CT_COMMENT);
 	CHECK(UiCodeEdit_TokenAt(&ce, 48) == UI_CT_TYPE);
-	CHECK(UiCodeEdit_TokenAt(&ce, 54) == UI_CT_TEXT);
+	CHECK(UiCodeEdit_TokenAt(&ce, 54) == UI_CT_VARIABLE);
 	CHECK(UiCodeEdit_TokenAt(&ce, 59) == UI_CT_STRING);
 	CHECK(UiCodeEdit_TokenAt(&ce, 62) == UI_CT_TEXT);
 	CHECK(UiCodeEdit_TokenAt(&ce, 66) == UI_CT_COMMENT);
@@ -200,6 +200,80 @@ static void test_select_word(void)
 	UiCodeEdit_Shutdown(&ce);
 }
 
+static int ident_ch(wchar_t c)
+{
+	return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+		(c >= L'0' && c <= L'9') || c == L'_';
+}
+
+/* 按完整标识符查找 (大小写敏感), 返回起始位置; -1 = 未找到. */
+static int find_ident(const UiCodeEdit *ce, const wchar_t *w, int from)
+{
+	int n = lstrlenW(w), k;
+	if (n <= 0) return -1;
+	for (k = from; k + n <= ce->ta.len; k++) {
+		int m = 0;
+		while (m < n && ce->ta.text[k + m] == w[m]) m++;
+		if (m != n) continue;
+		if (k > 0 && ident_ch(ce->ta.text[k - 1])) continue;
+		if (k + n < ce->ta.len && ident_ch(ce->ta.text[k + n])) continue;
+		return k;
+	}
+	return -1;
+}
+
+static void test_custom_types(void)
+{
+	UiCodeEdit ce;
+	int at;
+	UiCodeEdit_Init(&ce, Ui_Id("t.types", 0, 0));
+	UiCodeEdit_SetTextUtf8(&ce,
+		"typedef struct App {\n"
+		"  UiPopupManager pm;\n"
+		"  int count;\n"
+		"} App;\n"
+		"static void on_http_done(App *app);\n");
+
+	/* PascalCase 标识符按自定义类型着色 */
+	at = find_ident(&ce, L"App", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_TYPE);
+	at = find_ident(&ce, L"UiPopupManager", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_TYPE);
+
+	/* 其余标识符按变量着色 */
+	at = find_ident(&ce, L"pm", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_VARIABLE);
+	at = find_ident(&ce, L"count", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_VARIABLE);
+	at = find_ident(&ce, L"app", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_VARIABLE);
+
+	/* 关键字/内建类型/函数优先级不变 */
+	at = find_ident(&ce, L"struct", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_KEYWORD);
+	at = find_ident(&ce, L"int", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_TYPE);
+	at = find_ident(&ce, L"on_http_done", 0);
+	CHECK(at > 0);
+	CHECK(UiCodeEdit_TokenAt(&ce, at) == UI_CT_FUNCTION);
+
+	/* 类型名出现在任意位置都认 (第二个 App 是声明后的使用) */
+	{
+		int first = find_ident(&ce, L"App", 0);
+		int second = find_ident(&ce, L"App", first + 1);
+		CHECK(second > first);
+		CHECK(UiCodeEdit_TokenAt(&ce, second) == UI_CT_TYPE);
+	}
+	UiCodeEdit_Shutdown(&ce);
+}
+
 static void test_tabs(void)
 {
 	UiCodeEdit ce;
@@ -275,6 +349,7 @@ void __stdcall startup(void)
 	char line[128];
 	test_lines();
 	test_syntax();
+	test_custom_types();
 	test_select_word();
 	test_tabs();
 	test_edit_habits();

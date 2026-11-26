@@ -27,12 +27,13 @@ typedef enum UiCodeTokenKind {
 	UI_CT_PREPROC,
 	UI_CT_FUNCTION,   /* 标识符后跟 '(': 函数声明/调用 */
 	UI_CT_CONSTANT,   /* 全大写标识符: 宏/常量 */
-	UI_CT_ESCAPE      /* 字符串/字符内的转义序列 */
+	UI_CT_ESCAPE,     /* 字符串/字符内的转义序列 */
+	UI_CT_VARIABLE    /* 其余标识符 (变量/参数/成员) */
 } UiCodeTokenKind;
 
 typedef struct UiCodeSyntaxColors {
 	UiColor keyword;
-	UiColor type;
+	UiColor type;     /* 内建类型与 PascalCase 自定义类型 */
 	UiColor string;
 	UiColor comment;
 	UiColor number;
@@ -40,6 +41,7 @@ typedef struct UiCodeSyntaxColors {
 	UiColor function;
 	UiColor constant;
 	UiColor escape;
+	UiColor variable;
 } UiCodeSyntaxColors;
 
 typedef struct UiCodeEdit {
