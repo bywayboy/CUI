@@ -250,7 +250,7 @@ static void d_draw_canvas(void)
 					}
 				}
 			} else {
-				UiDesign_Draw(&g_d.inst, win);
+				UiDesign_DrawWindow(&g_d.inst, win);
 			}
 			Gfx_PopClip(g);
 		} else {

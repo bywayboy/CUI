@@ -274,25 +274,78 @@ static int scaf_copy(const wchar_t *src, const wchar_t *dst,
 	return 1;
 }
 
+/* 不走 ss_addf: 0CRT 的 vsnprintf 对 %X 不可靠, 手写十六进制. */
+static void scaf_add_u4(ScStr *s, unsigned int v)
+{
+	static const char kHex[] = "0123456789ABCDEF";
+	char b[7];
+	b[0] = '\\'; b[1] = 'u';
+	b[2] = kHex[(v >> 12) & 0xFu];
+	b[3] = kHex[(v >> 8) & 0xFu];
+	b[4] = kHex[(v >> 4) & 0xFu];
+	b[5] = kHex[v & 0xFu];
+	b[6] = 0;
+	ss_add(s, b);
+}
+
+/* 源文件是 UTF-8, 宽字符串必须按 UTF-16 编码写 \uXXXX; 直接塞 UTF-8 字节
+ * 会被 MSVC 当成 ANSI 源码吞掉, 标题变乱码. */
 static void scaf_add_wliteral(ScStr *s, const char *utf8)
 {
-	int i;
+	int i = 0;
 	ss_add(s, "L\"");
-	for (i = 0; utf8 && utf8[i]; i++) {
+	while (utf8 && utf8[i]) {
 		unsigned char c = (unsigned char)utf8[i];
-		if (c == '"' || c == '\\') {
-			char esc[3];
-			esc[0] = '\\';
-			esc[1] = (char)c;
-			esc[2] = 0;
-			ss_add(s, esc);
-		} else if (c < 32) {
-			ss_add(s, " ");
+		unsigned int cp;
+		int n, k;
+		if (c < 0x80) {
+			cp = c;
+			n = 1;
+		} else if ((c & 0xE0) == 0xC0) {
+			cp = c & 0x1Fu;
+			n = 2;
+		} else if ((c & 0xF0) == 0xE0) {
+			cp = c & 0x0Fu;
+			n = 3;
+		} else if ((c & 0xF8) == 0xF0) {
+			cp = c & 0x07u;
+			n = 4;
 		} else {
+			i++;
+			continue;
+		}
+		if (n > 1) {
+			for (k = 1; k < n && utf8[i + k]; k++) {
+				unsigned char cc = (unsigned char)utf8[i + k];
+				if ((cc & 0xC0) != 0x80) break;
+				cp = (cp << 6) | (cc & 0x3Fu);
+			}
+			if (k != n) {
+				i++;
+				continue;
+			}
+		}
+		i += n;
+		if (cp < 0x80) {
 			char one[2];
-			one[0] = (char)c;
-			one[1] = 0;
-			ss_add(s, one);
+			if (cp == '"' || cp == '\\') {
+				ss_add(s, "\\");
+				one[0] = (char)cp;
+				one[1] = 0;
+				ss_add(s, one);
+			} else if (cp < 32) {
+				ss_add(s, " ");
+			} else {
+				one[0] = (char)cp;
+				one[1] = 0;
+				ss_add(s, one);
+			}
+		} else if (cp < 0x10000u) {
+			scaf_add_u4(s, cp);
+		} else {
+			unsigned int v = cp - 0x10000u;
+			scaf_add_u4(s, 0xD800u + (v >> 10));
+			scaf_add_u4(s, 0xDC00u + (v & 0x3FFu));
 		}
 	}
 	ss_add(s, "\"");
@@ -635,17 +688,76 @@ static void scaf_backup_file(const wchar_t *path, const char *data)
 
 /* 返回: 1=已迁移 0=无需迁移 -1=读写失败.
  * 迁移保留处理函数体, 只改签名/删除 on_event 与 SetEventFn, 补绑定点. */
+/* app.c 的窗口标题由旧模板直接写入 UTF-8 字节, 宽字面量会变乱码.
+ * 仅当字面量内出现非 ASCII 原字节时修复, 不覆盖用户自定义的 ASCII 标题. */
+static int scaf_title_literal_raw(const char *line, int n)
+{
+	const char *p = strstr(line, "UiApp_Run(L\"");
+	if (!p || p >= line + n) return 0;
+	p += 12;
+	while (p < line + n && *p && *p != '"') {
+		if ((unsigned char)*p >= 0x80) return 1;
+		p++;
+	}
+	return 0;
+}
+
+static const char *scaf_main_host_title(const UiDesignDoc *doc)
+{
+	int i;
+	for (i = 0; doc && i < doc->hostCount; i++) {
+		const UiDesignHost *h = &doc->hosts[i];
+		if (h->kind != UI_DH_WINDOW || h->view < 0) continue;
+		if (h->title && h->title[0]) return h->title;
+		if (h->name && h->name[0]) return h->name;
+		return h->id;
+	}
+	return NULL;
+}
+
+static void scaf_add_title_line(ScStr *out, const char *line, int n,
+	const char *title)
+{
+	const char *p = strstr(line, "UiApp_Run(L\"");
+	const char *end;
+	int head;
+	if (!p || p >= line + n || !title || !title[0]) {
+		scaf_append_n(out, line, n);
+		return;
+	}
+	head = (int)(p - line) + 10;
+	end = p + 12;
+	while (end < line + n && *end && *end != '"') end++;
+	if (end >= line + n) {
+		scaf_append_n(out, line, n);
+		return;
+	}
+	scaf_append_n(out, line, head);
+	scaf_add_wliteral(out, title);
+	scaf_append_n(out, end + 1, (int)((line + n) - (end + 1)));
+}
+
 static int scaf_migrate_app_c(const wchar_t *path, const UiDesignDoc *doc)
 {
 	char *src, *cur;
 	ScStr out;
+	const char *title = scaf_main_host_title(doc);
 	int changed = 0, skipEvent = 0, skipBlank = 0, awaitBrace = 0;
+	int legacy, fixTitle = 0;
 	if (!path) return -1;
 	src = scaf_read_all(path);
 	if (!src) return -1;
-	if (!strstr(src, "UiDesignInstance_SetEventFn") &&
-	    !strstr(src, "static void on_event(") &&
-	    !strstr(src, "strcmp(action, ")) {
+	legacy = strstr(src, "UiDesignInstance_SetEventFn") != NULL ||
+		strstr(src, "static void on_event(") != NULL ||
+		strstr(src, "strcmp(action, ") != NULL;
+	if (title) {
+		for (cur = src; *cur; ) {
+			int n = scaf_line_len(cur);
+			if (scaf_title_literal_raw(cur, n)) { fixTitle = 1; break; }
+			cur += n;
+		}
+	}
+	if (!legacy && !fixTitle) {
 		sc_free(src);
 		return 0;
 	}
@@ -664,6 +776,15 @@ static int scaf_migrate_app_c(const wchar_t *path, const UiDesignDoc *doc)
 				skipEvent = 0;
 				skipBlank = 1;
 			}
+			continue;
+		}
+		if (title && scaf_title_literal_raw(line, n)) {
+			scaf_add_title_line(&out, line, n, title);
+			changed = 1;
+			continue;
+		}
+		if (!legacy) {
+			scaf_append_n(&out, line, n);
 			continue;
 		}
 		if (scaf_starts_kw(line, n, "static void on_event(")) {
@@ -924,12 +1045,11 @@ static void scaf_emit_rule(ScStr *mk, const ScafSrc *src)
 /* ── app.c ──────────────────────────────────────────────────────────── */
 
 static void scaf_app_c(ScStr *c, const char *header, const char *init,
-	const char *draw, const wchar_t *title, int w, int h, int theme, int kind,
+	const char *draw, const char *title, int w, int h, int theme, int kind,
 	const ScafEv *ev, int evCount, const UiDesignDoc *doc, int mainIdx)
 {
 	int net = (kind == D_SCAFFOLD_UI_NET);
 	int i;
-	char *t8 = scaf_utf8(title);
 	ss_add(c, "/* CUI app skeleton - edit freely. Generated once by CUI Designer scaffold. */\n");
 	ss_add(c, "#include <windows.h>\n");
 	ss_add(c, "#include \"ui/ui_app.h\"\n");
@@ -972,13 +1092,8 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 	ss_add(c, "}\n\n");
 	ss_add(c, "static void on_frame(UiApp *app, void *user)\n{\n"
 		"\tApp *a = (App *)user;\n"
-		"\tUiTheme *t = &app->theme;\n"
 		"\tUiPopupManager_BeginFrame(&a->pm, &app->ui);\n"
-		"\t/* 窗口背景: 无重定向位图时没人画就是全透明, 设计树只画有背景的节点 */\n"
-		"\tGfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),\n"
-		"\t\tt->windowRadius, t->page, t->page2);\n"
-		"\tGfx_StrokeRoundRect(app->gfx, Ui_Rect(0.5f, 0.5f, app->w - 1.0f,\n"
-		"\t\tapp->h - 1.0f), t->windowRadius - 0.5f, t->frame, 1.0f);\n\t");
+		"\t/* 窗口背景/边框由生成的 <host>_Draw 绘制, 空容器窗口也不透明. */\n\t");
 	ss_add(c, draw);
 	ss_add(c, "(&a->inst, Ui_Rect(0, 0, app->w, app->h));\n"
 		"\tUiDesign_DrawOverlay(&a->inst);\n}\n\n");
@@ -1023,7 +1138,7 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 		"\tcb.mouse = on_mouse;\n\tcb.key = on_key;\n\tcb.chr = on_char;\n"
 		"\tcb.ime = on_ime;\n\tcb.timer = on_timer;\n"
 		"\treturn UiApp_Run(");
-	scaf_add_wliteral(c, t8 ? t8 : "CUI App");
+	scaf_add_wliteral(c, title && title[0] ? title : "CUI App");
 	ss_addf(c, ", %d, %d, (UiThemeId)%d, &cb, &g_app);\n}\n\n", w, h,
 		theme ? 1 : 0);
 	ss_add(c, "#ifdef NO_CRT_NO_DEFAULTLIB\n"
@@ -1032,7 +1147,6 @@ static void scaf_app_c(ScStr *c, const char *header, const char *init,
 		"\t__security_init_cookie();\n"
 		"\tExitProcess(WinMain(GetModuleHandleA(NULL), NULL, GetCommandLineA(), SW_SHOWDEFAULT));\n"
 		"}\n#endif\n");
-	sc_free(t8);
 }
 
 /* ── build.mk ──────────────────────────────────────────────────────── */
@@ -1381,8 +1495,8 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 			? &doc->views[hs->view] : NULL;
 		int w = (int)(hs->w > 0 ? hs->w : (v && v->w > 0 ? v->w : 800));
 		int h = (int)(hs->h > 0 ? hs->h : (v && v->h > 0 ? v->h : 540));
-		const wchar_t *title = hs->title[0] ? hs->title
-			: hs->name[0] ? hs->name : L"CUI App";
+		const char *title = hs->title && hs->title[0] ? hs->title
+			: hs->name && hs->name[0] ? hs->name : "CUI App";
 		ss_init(&appC);
 		evs = scaf_collect_events(doc, &evCount);
 		scaf_app_c(&appC, header, initName, drawName, title, w, h, hs->theme,
@@ -1482,7 +1596,7 @@ int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
 	}
 	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)%s%s",
 		exeName, wrote + skipped, wrote, skipped,
-		migrated ? "; app.c 已迁移旧事件分发" : "",
+		migrated ? "; app.c 已迁移 (事件/标题)" : "",
 		migratedBuild ? "; build 已迁移按需依赖" : "");
 	ok = wrote + skipped;
 	goto done;

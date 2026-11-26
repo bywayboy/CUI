@@ -747,6 +747,20 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 	dn_radio_sync(inst);
 }
 
+void UiDesign_DrawWindow(UiDesignInstance *inst, UiRect rc)
+{
+	UiTheme *t;
+	Gfx *g;
+	if (!inst || !inst->ui || !inst->ui->theme || !inst->ui->gfx) return;
+	if (rc.w <= 0.0f || rc.h <= 0.0f) return;
+	t = inst->ui->theme;
+	g = inst->ui->gfx;
+	Gfx_FillRoundRectGradV(g, rc, t->windowRadius, t->page, t->page2);
+	Gfx_StrokeRoundRect(g, Ui_Rect(rc.x + 0.5f, rc.y + 0.5f,
+		rc.w - 1.0f, rc.h - 1.0f), t->windowRadius - 0.5f, t->frame, 1.0f);
+	UiDesign_Draw(inst, rc);
+}
+
 void UiDesign_DrawOverlay(UiDesignInstance *inst)
 {
 	int i;

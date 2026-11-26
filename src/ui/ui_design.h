@@ -379,6 +379,9 @@ const char *UiDesign_GetText(UiDesignInstance *inst, const char *nodeId);
 void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 	const char *text);
 void UiDesign_Draw(UiDesignInstance *inst, UiRect rc);
+/* 窗口宿主入口: 先按主题画窗口背景与边框, 再画视图.
+ * 生成代码的 <host>_Draw 与设计器预览共用, 保证空容器窗口不透明. */
+void UiDesign_DrawWindow(UiDesignInstance *inst, UiRect rc);
 void UiDesign_DrawOverlay(UiDesignInstance *inst);
 /* Gfx_End 之后调用: 同步 ColorSelect 的合成器交互层. 使用颜色控件的
  * 宿主必须每帧调用 (设计器/生成代码的宿主跳过后颜色条不刷新). */

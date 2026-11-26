@@ -29,7 +29,7 @@
 - 代码生成：`UiDesign_GenerateAll(doc, dir, report, cap)`
   （`src/ui/ui_design.h`），按生成组输出 `<group>.ui.c/.h`，含
   `Prefix_host_Init / _Draw / _DialogOpen / _DialogDraw` 与 `Prefix_Doc()`。
-- 运行时：`UiDesignInstance_Init/BindClick/BindChange/BindRadioChange/Draw/DrawOverlay/EndFrame`，
+- 运行时：`UiDesignInstance_Init/BindClick/BindChange/BindRadioChange/Draw/DrawWindow/DrawOverlay/EndFrame`，
   每个组件的 click/change 函数指针在初始化时按节点 ID 绑定，RadioGroup 按组 ID 绑定；
   触发路径只查节点状态并直接调指针，不读取也不比较事件名字符串。
   没有全局事件入口，未绑定的节点触发时不做任何事。
@@ -163,6 +163,8 @@ static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
 	UiPopupManager_BeginFrame(&a->pm, &app->ui);
+	/* 生成的 <host>_Draw 先画窗口背景/边框再画视图;
+	 * 空容器窗口也不会全透明. 设计器预览复用同一入口. */
 	Main_main_Draw(&a->inst, Ui_Rect(0, 0, app->w, app->h));
 	UiDesign_DrawOverlay(&a->inst);
 }
@@ -185,7 +187,9 @@ int WINAPI WinMain(...)
 ```
 
 生成时把 `<宿主标题>/<w>/<h>/<theme>` 换成首个 Window 宿主的真实值；
-窗口标题 UTF-16 转义写入。鼠标消息按设计器预览的顺序转发
+窗口标题按 UTF-8 解码后写成 UTF-16 `\uXXXX`（含代理对），不直塞 UTF-8
+字节；旧 app.c 里已乱码的原字节字面量在重新生成时按文档标题修复。
+鼠标消息按设计器预览的顺序转发
 （`UiDesign_MouseDown/Move/Up`），键盘/字符/IME/定时器同理。
 
 ### 6.2 build.mk（M1）
@@ -316,7 +320,8 @@ int WINAPI WinMain(...)
 3. 旧版 app.c（含 `on_event` + `SetEventFn` 文本分发）在生成时自动迁移：
    保留处理函数体，改写为 `(void *user, const char *nodeId)` 签名，删除
    `on_event`/`SetEventFn` 调用，按节点补 `UiDesign_Bind*`，并备份为
-   `app.c.legacy.bak`；迁移幂等，迁移后仍受“不覆盖”保护。
+   `app.c.legacy.bak`；迁移幂等，迁移后仍受“不覆盖”保护。旧模板写入的
+   原始 UTF-8 标题字节同时改写为 `\uXXXX` 宽字符串转义。
 4. 旧版 `build.mk/build.cmd` 在生成时自动迁移按需依赖：仅改写 `app.obj`、
    `gen_*.obj` 规则（追加 `$(APP_HEADERS)`）与头文件清单块，CUI 源规则和
    用户自加规则保持原样；备份为 `build.mk.legacy.bak`/`build.cmd.legacy.bak`，

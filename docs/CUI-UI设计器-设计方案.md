@@ -86,7 +86,7 @@
 ```c
 UiDesignInstance inst;
 UiDesignInstance_Init(&inst, doc, windowIndex, ui, pm, ime);
-UiDesign_Draw(&inst, rc);
+UiDesign_DrawWindow(&inst, rc);   /* 窗口宿主: 背景/边框 + 视图 */
 UiDesign_DrawOverlay(&inst);
 ```
 
@@ -137,8 +137,9 @@ static UiDesignInstance gInst;
 /* 窗口创建后 */
 Main_main_Init(&gInst, &app->ui, &app->pm, &app->ime);
 
-/* 每帧绘制 */
+/* 每帧绘制 (含窗口背景/边框) + 弹层 */
 Main_main_Draw(&gInst, contentRc);
+UiDesign_DrawOverlay(&gInst);
 
 /* Dialog 窗口 */
 if (Main_dialog1_DialogOpen(&gInst, ownerId))

@@ -578,7 +578,7 @@ static int cg_build_group(const UiDesignDoc *doc, int group, int onlyHost,
 			ds_addf(c, "int %s_%s_DialogOpen(UiDesignInstance *inst, UiId owner)\n{\n    return UiDesign_DialogOpen(inst, owner);\n}\n\n", prefix, ws);
 			ds_addf(c, "void %s_%s_DialogDraw(UiDesignInstance *inst)\n{\n    UiDesign_DialogDraw(inst);\n}\n\n", prefix, ws);
 		} else {
-			ds_addf(c, "void %s_%s_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_Draw(inst, rc);\n    UiDesign_DrawOverlay(inst);\n}\n\n", prefix, ws);
+			ds_addf(c, "void %s_%s_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_DrawWindow(inst, rc);\n}\n\n", prefix, ws);
 		}
 		count++;
 		dn_free(ws);

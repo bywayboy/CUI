@@ -165,6 +165,13 @@ static void test_generate_ui(void)
 	CHECK(has_sub(buf, "\"main.ui.h\""));
 	CHECK(!has_sub(buf, "UiNet_Create"));
 	CHECK(!has_sub(buf, "on_http_done"));
+	/* 窗口背景由生成的 <host>_Draw 负责, app.c 不再手画. */
+	CHECK(!has_sub(buf, "Gfx_FillRoundRectGradV"));
+	CHECK(has_sub(buf, "UiDesign_DrawOverlay(&a->inst);"));
+
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\main.ui.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "UiDesign_DrawWindow(inst, rc);"));
 
 	CHECK(read_all(pm, buf, sizeof(buf)) == 1);
 	CHECK(has_sub(buf, "CUI_ROOT"));
@@ -324,6 +331,49 @@ static void test_events_and_hosts(void)
 	CHECK(!has_sub(buf, "/* TODO: 实现业务"));
 	CHECK(!has_sub(buf, "strcmp(action"));
 	CHECK(!has_sub(buf, "UiDesign_Bind"));
+	UiDesign_Free(&d);
+}
+
+static void test_title_escapes(void)
+{
+	UiDesignDoc d;
+	char report[256];
+	static char buf[24576];
+	WCHAR pc[512];
+	const wchar_t *dir = L"build\\gen\\scaf_title";
+
+	CreateDirectoryW(L"build\\gen", NULL);
+	clean_dir(dir);
+	DeleteFileW(L"build\\gen\\scaf_title\\app.c.legacy.bak");
+	UiDesign_Init(&d);
+	{
+		int g = UiDesign_AddGroup(&d, "main", "group");
+		int v = UiDesign_AddView(&d, "main", "view");
+		int root = UiDesign_AddNode(&d, v, UI_DN_COLUMN, -1, "root", "Root");
+		int h;
+		UiDesign_View(&d, v)->group = g;
+		UiDesign_View(&d, v)->root = root;
+		h = UiDesign_AddHost(&d, "win", "主窗口", UI_DH_WINDOW, g);
+		UiDesign_Host(&d, h)->view = v;
+	}
+	CHECK(d_scaffold_generate(&d, dir, "Title", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "L\"\\u4E3B\\u7A97\\u53E3\""));
+
+	/* 旧模板把 UTF-8 原字节塞进宽字面量: 重新生成时按文档标题修复. */
+	CHECK(write_text(pc, "#include <windows.h>\n"
+		"int WINAPI WinMain(HINSTANCE a, HINSTANCE b, LPSTR c, int d)\n{\n"
+		"\t(void)a; (void)b; (void)c; (void)d;\n"
+		"\treturn UiApp_Run(L\"\xE4\xB8\xBB\xE7\xAA\x97\xE5\x8F\xA3\", 1, 2, 0, 0, 0);\n}\n"));
+	CHECK(d_scaffold_generate(&d, dir, "Title", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	CHECK(has_sub(report, "已迁移"));
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "L\"\\u4E3B\\u7A97\\u53E3\""));
+	CHECK(GetFileAttributesW(L"build\\gen\\scaf_title\\app.c.legacy.bak") !=
+		INVALID_FILE_ATTRIBUTES);
 	UiDesign_Free(&d);
 }
 
@@ -539,6 +589,7 @@ void __stdcall startup(void)
 	test_generate_net();
 	test_events_and_hosts();
 	test_migrate_legacy_app();
+	test_title_escapes();
 	test_dir_from_file();
 	test_invalid();
 	sprintf(line, "scaffold_test: %d passed, %d failed\n", g_pass, g_fail);
