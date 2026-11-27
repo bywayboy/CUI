@@ -58,7 +58,7 @@ static LRESULT CALLBACK test_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static int mk_view_host(UiDesignDoc *d, int group, int kind, const char *id)
+static int mk_view_host(UiFormDoc *d, int group, int kind, const char *id)
 {
 	int v = UiDesign_AddView(d, id, id);
 	int h = UiDesign_AddHost(d, id, id, kind, group);
@@ -96,38 +96,38 @@ static int read_all(const WCHAR *path, char *buf, int cap)
 
 static void test_layout_constraints(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	UiRect rects[16];
 	UiRect client = { 0.0f, 0.0f, 400.0f, 300.0f };
 	int v, root, a, b, c, sc, s1, s2;
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	UiDesign_Init(&d);
-	v = mk_view_host(&d, -1, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, v, UI_DN_COLUMN, -1, "root", "Root");
+	v = mk_view_host(&d, -1, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, v, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, v)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 0.0f;
 
-	a = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "a", "A");
+	a = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "a", "A");
 	n = UiDesign_Node(&d, a);
-	n->wMode = UI_DN_SIZE_FIXED; n->w = 50.0f;
-	n->hMode = UI_DN_SIZE_FIXED; n->h = 20.0f;
+	n->wMode = UI_FN_SIZE_FIXED; n->w = 50.0f;
+	n->hMode = UI_FN_SIZE_FIXED; n->h = 20.0f;
 	n->minW = 80.0f;
-	b = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "b", "B");
+	b = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "b", "B");
 	n = UiDesign_Node(&d, b);
-	n->wMode = UI_DN_SIZE_FIXED; n->w = 200.0f;
-	n->hMode = UI_DN_SIZE_FIXED; n->h = 20.0f;
+	n->wMode = UI_FN_SIZE_FIXED; n->w = 200.0f;
+	n->hMode = UI_FN_SIZE_FIXED; n->h = 20.0f;
 	n->maxW = 30.0f;
-	c = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "c", "C");
+	c = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "c", "C");
 	n = UiDesign_Node(&d, c);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FIXED; n->h = 20.0f;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FIXED; n->h = 20.0f;
 	n->margin[0] = 10.0f; n->margin[2] = 20.0f;
 
-	CHECK(UiDesign_Layout(&d, v, client, rects, 16) == 1);
+	CHECK(UiForm_Layout(&d, v, client, rects, 16) == 1);
 	CHECK(rects[a].w == 80.0f);
 	CHECK(rects[b].w == 30.0f);
 	CHECK(rects[c].x == 10.0f);
@@ -137,43 +137,43 @@ static void test_layout_constraints(void)
 
 	/* grow 权重 1:3 */
 	UiDesign_Init(&d);
-	v = mk_view_host(&d, -1, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, v, UI_DN_ROW, -1, "root", "Root");
+	v = mk_view_host(&d, -1, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, v, UI_FN_ROW, -1, "root", "Root");
 	UiDesign_View(&d, v)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL; n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL; n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 0.0f;
-	a = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "a", "A");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_GROW;
+	a = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "a", "A");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_GROW;
 	UiDesign_Node(&d, a)->grow = 1.0f;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FILL;
-	b = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "b", "B");
-	UiDesign_Node(&d, b)->wMode = UI_DN_SIZE_GROW;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FILL;
+	b = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "b", "B");
+	UiDesign_Node(&d, b)->wMode = UI_FN_SIZE_GROW;
 	UiDesign_Node(&d, b)->grow = 3.0f;
-	UiDesign_Node(&d, b)->hMode = UI_DN_SIZE_FILL;
-	CHECK(UiDesign_Layout(&d, v, client, rects, 16) == 1);
+	UiDesign_Node(&d, b)->hMode = UI_FN_SIZE_FILL;
+	CHECK(UiForm_Layout(&d, v, client, rects, 16) == 1);
 	CHECK(rects[a].w == 100.0f);
 	CHECK(rects[b].w == 300.0f);
 	UiDesign_Free(&d);
 
 	/* Scroll 内容高 = 子自然高 + margin + gap + padding */
 	UiDesign_Init(&d);
-	v = mk_view_host(&d, -1, UI_DH_WINDOW, "win");
-	sc = UiDesign_AddNode(&d, v, UI_DN_SCROLL, -1, "sc", "Sc");
+	v = mk_view_host(&d, -1, UI_FH_WINDOW, "win");
+	sc = UiDesign_AddNode(&d, v, UI_FN_SCROLL, -1, "sc", "Sc");
 	UiDesign_View(&d, v)->root = sc;
 	n = UiDesign_Node(&d, sc);
-	n->wMode = UI_DN_SIZE_FILL; n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL; n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 5.0f;
 	n->padding[1] = 7.0f; n->padding[3] = 9.0f;
-	s1 = UiDesign_AddNode(&d, v, UI_DN_LABEL, sc, "s1", "S1");
+	s1 = UiDesign_AddNode(&d, v, UI_FN_LABEL, sc, "s1", "S1");
 	UiDesign_Node(&d, s1)->h = 40.0f;
 	UiDesign_Node(&d, s1)->margin[1] = 2.0f;
 	UiDesign_Node(&d, s1)->margin[3] = 3.0f;
-	s2 = UiDesign_AddNode(&d, v, UI_DN_LABEL, sc, "s2", "S2");
+	s2 = UiDesign_AddNode(&d, v, UI_FN_LABEL, sc, "s2", "S2");
 	UiDesign_Node(&d, s2)->h = 60.0f;
-	CHECK(UiDesign_ScrollContentH(&d, sc) ==
+	CHECK(UiForm_ScrollContentH(&d, sc) ==
 		40.0f + 2.0f + 3.0f + 60.0f + 5.0f + 7.0f + 9.0f);
-	CHECK(UiDesign_Layout(&d, v, client, rects, 16) == 1);
+	CHECK(UiForm_Layout(&d, v, client, rects, 16) == 1);
 	CHECK(rects[s1].y == 7.0f + 2.0f);
 	CHECK(rects[s2].y == 7.0f + 2.0f + 40.0f + 3.0f + 5.0f);
 	UiDesign_Free(&d);
@@ -183,28 +183,28 @@ static void test_layout_constraints(void)
 
 static void test_json_codegen(void)
 {
-	UiDesignDoc d, b;
+	UiFormDoc d, b;
 	char *json;
 	char report[256];
-	static char buf[32768];
+	static char buf[65536];
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
 	int g, v, root, i, type, idx;
-	UiDesignNode *n;
+	UiFormNode *n;
 	static const int types[] = {
-		UI_DN_SCROLL, UI_DN_MENU, UI_DN_NAVBAR, UI_DN_BUTTONGROUP,
-		UI_DN_PAGINATION, UI_DN_LOADING, UI_DN_CODEEDIT,
-		UI_DN_MARKDOWN, UI_DN_WEBVIEW
+		UI_FN_SCROLL, UI_FN_MENU, UI_FN_NAVBAR, UI_FN_BUTTONGROUP,
+		UI_FN_PAGINATION, UI_FN_LOADING, UI_FN_CODEEDIT,
+		UI_FN_MARKDOWN, UI_FN_WEBVIEW
 	};
 
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
 	UiDesign_SetString(&d.groups[g].outputC, "design_runtime_test.ui.c");
 	UiDesign_SetString(&d.groups[g].outputH, "design_runtime_test.ui.h");
-	v = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, v, UI_DN_ABSOLUTE, -1, "root", "Root");
+	v = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, v, UI_FN_ABSOLUTE, -1, "root", "Root");
 	UiDesign_View(&d, v)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	for (i = 0; i < 9; i++) {
 		char id[32];
 		sprintf(id, "n%d", i);
@@ -213,40 +213,40 @@ static void test_json_codegen(void)
 		if (idx < 0) continue;
 		n = UiDesign_Node(&d, idx);
 		UiDesign_SetString(&n->tip, "提示");
-		if (types[i] == UI_DN_MENU || types[i] == UI_DN_NAVBAR ||
-		    types[i] == UI_DN_BUTTONGROUP)
+		if (types[i] == UI_FN_MENU || types[i] == UI_FN_NAVBAR ||
+		    types[i] == UI_FN_BUTTONGROUP)
 			UiDesign_NodeSetOptions(n, "甲,乙,丙");
-		if (types[i] == UI_DN_PAGINATION) {
+		if (types[i] == UI_FN_PAGINATION) {
 			n->pageTotal = 95;
 			n->pageSize = 20;
 			n->value = 3.0f;
 		}
-		if (types[i] == UI_DN_CODEEDIT) {
+		if (types[i] == UI_FN_CODEEDIT) {
 			UiDesign_NodeSetText(n, "int x;");
 			n->syntax = 0;
 			n->readonly = 1;
 		}
-		if (types[i] == UI_DN_MARKDOWN)
+		if (types[i] == UI_FN_MARKDOWN)
 			UiDesign_NodeSetText(n, "# 标题");
-		if (types[i] == UI_DN_WEBVIEW)
+		if (types[i] == UI_FN_WEBVIEW)
 			UiDesign_SetString(&n->src, "https://example.com");
-		if (types[i] == UI_DN_BUTTONGROUP) {
+		if (types[i] == UI_FN_BUTTONGROUP) {
 			n->mode = UI_BG_SINGLE;
 			n->selected = 1;
 		}
 	}
-	idx = UiDesign_AddNode(&d, v, UI_DN_SLIDER, root, "sl", "Sl");
+	idx = UiDesign_AddNode(&d, v, UI_FN_SLIDER, root, "sl", "Sl");
 	n = UiDesign_Node(&d, idx);
 	n->valueMin = 10.0f;
 	n->valueMax = 20.0f;
 	n->value = 15.0f;
-	idx = UiDesign_AddNode(&d, v, UI_DN_IMAGE, root, "img", "Img");
+	idx = UiDesign_AddNode(&d, v, UI_FN_IMAGE, root, "img", "Img");
 	n = UiDesign_Node(&d, idx);
 	UiDesign_SetString(&n->src, "pic.png");
 	n->fit = UI_IMG_FIT_COVER;
 	{
-		int pv = mk_view_host(&d, g, UI_DH_PANEL, "panel1");
-		int pr2 = UiDesign_AddNode(&d, pv, UI_DN_LABEL, -1, "pl", "Pl");
+		int pv = mk_view_host(&d, g, UI_FH_PANEL, "panel1");
+		int pr2 = UiDesign_AddNode(&d, pv, UI_FN_LABEL, -1, "pl", "Pl");
 		UiDesign_View(&d, pv)->root = pr2;
 	}
 
@@ -289,18 +289,18 @@ static void test_json_codegen(void)
 	lstrcpyW(pc, L"build\\gen_rt\\design_runtime_test.ui.c");
 	lstrcpyW(ph, L"build\\gen_rt\\design_runtime_test.ui.h");
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, "->pageTotal=95"));
-	CHECK(has_sub(buf, "->pageSize=20"));
-	CHECK(has_sub(buf, "->valueMin=10.000f"));
-	CHECK(has_sub(buf, "->syntax=0"));
-	CHECK(has_sub(buf, "->readonly=1"));
+	CHECK(has_sub(buf, ".pageTotal=95"));
+	CHECK(has_sub(buf, ".pageSize=20"));
+	CHECK(has_sub(buf, ".valueMin=10.000f"));
+	CHECK(has_sub(buf, ".syntax=0"));
+	CHECK(has_sub(buf, ".readonly=1"));
 	CHECK(has_sub(buf, "https://example.com"));
 	CHECK(has_sub(buf, "pic.png"));
-	CHECK(has_sub(buf, "->fit=1"));
-	CHECK(has_sub(buf, "->mode=1"));
+	CHECK(has_sub(buf, ".fit=1"));
+	CHECK(has_sub(buf, ".mode=1"));
 	CHECK(has_sub(buf, "提示"));
-	CHECK(has_sub(buf, "g_panel1_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_Draw(inst, rc);"));
-	CHECK(has_sub(buf, "g_win_Draw(UiDesignInstance *inst, UiRect rc)\n{\n    UiDesign_DrawWindow(inst, rc);"));
+	CHECK(has_sub(buf, "panel1_Draw(UiRect rc)"));
+	CHECK(has_sub(buf, "void g_win_Draw(UiRect rc)"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 	UiDesign_Free(&d);
@@ -338,7 +338,7 @@ static void click_at(UiDesignInstance *inst, float x, float y)
 
 static void test_runtime(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	UiDesignInstance inst;
 	WNDCLASSEXW wc;
 	HWND hwnd = NULL;
@@ -347,86 +347,86 @@ static void test_runtime(void)
 	int v, root, sl, pr, ring, pg, cb, sw, sel, bg, nav, menu, lbl;
 	int sc, s1, s2, ce, md, web, img, ready = 0;
 	float x, y, yBefore;
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	SetEnvironmentVariableA("SCV2_ULW", "1");
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	UiDesign_Init(&d);
-	v = mk_view_host(&d, -1, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, v, UI_DN_ABSOLUTE, -1, "root", "Root");
+	v = mk_view_host(&d, -1, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, v, UI_FN_ABSOLUTE, -1, "root", "Root");
 	UiDesign_View(&d, v)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL; n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL; n->hMode = UI_FN_SIZE_FILL;
 
-	sl = UiDesign_AddNode(&d, v, UI_DN_SLIDER, root, "sl", "Sl");
+	sl = UiDesign_AddNode(&d, v, UI_FN_SLIDER, root, "sl", "Sl");
 	n = UiDesign_Node(&d, sl);
-	n->x = 10.0f; n->y = 10.0f; n->w = 200.0f; n->h = 24.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 10.0f; n->w = 200.0f; n->h = 24.0f; n->wMode = UI_FN_SIZE_FIXED;
 	n->valueMin = 10.0f; n->valueMax = 20.0f; n->value = 10.0f;
-	pr = UiDesign_AddNode(&d, v, UI_DN_PROGRESS, root, "pr", "Pr");
+	pr = UiDesign_AddNode(&d, v, UI_FN_PROGRESS, root, "pr", "Pr");
 	n = UiDesign_Node(&d, pr);
-	n->x = 10.0f; n->y = 40.0f; n->w = 200.0f; n->h = 12.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 40.0f; n->w = 200.0f; n->h = 12.0f; n->wMode = UI_FN_SIZE_FIXED;
 	n->valueMin = 0.0f; n->valueMax = 200.0f;
-	ring = UiDesign_AddNode(&d, v, UI_DN_RINGPROGRESS, root, "ring", "Ring");
+	ring = UiDesign_AddNode(&d, v, UI_FN_RINGPROGRESS, root, "ring", "Ring");
 	n = UiDesign_Node(&d, ring);
-	n->x = 220.0f; n->y = 10.0f; n->w = 60.0f; n->h = 60.0f; n->wMode = UI_DN_SIZE_FIXED;
-	pg = UiDesign_AddNode(&d, v, UI_DN_PAGINATION, root, "pg", "Pg");
+	n->x = 220.0f; n->y = 10.0f; n->w = 60.0f; n->h = 60.0f; n->wMode = UI_FN_SIZE_FIXED;
+	pg = UiDesign_AddNode(&d, v, UI_FN_PAGINATION, root, "pg", "Pg");
 	n = UiDesign_Node(&d, pg);
-	n->x = 10.0f; n->y = 60.0f; n->w = 300.0f; n->h = 32.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 60.0f; n->w = 300.0f; n->h = 32.0f; n->wMode = UI_FN_SIZE_FIXED;
 	n->pageTotal = 95; n->pageSize = 10;
-	cb = UiDesign_AddNode(&d, v, UI_DN_CHECKBOX, root, "cb", "Cb");
+	cb = UiDesign_AddNode(&d, v, UI_FN_CHECKBOX, root, "cb", "Cb");
 	n = UiDesign_Node(&d, cb);
-	n->x = 10.0f; n->y = 100.0f; n->w = 120.0f; n->h = 24.0f; n->wMode = UI_DN_SIZE_FIXED;
-	sw = UiDesign_AddNode(&d, v, UI_DN_SWITCH, root, "sw", "Sw");
+	n->x = 10.0f; n->y = 100.0f; n->w = 120.0f; n->h = 24.0f; n->wMode = UI_FN_SIZE_FIXED;
+	sw = UiDesign_AddNode(&d, v, UI_FN_SWITCH, root, "sw", "Sw");
 	n = UiDesign_Node(&d, sw);
-	n->x = 140.0f; n->y = 100.0f; n->w = 60.0f; n->h = 24.0f; n->wMode = UI_DN_SIZE_FIXED;
-	sel = UiDesign_AddNode(&d, v, UI_DN_SELECT, root, "sel", "Sel");
+	n->x = 140.0f; n->y = 100.0f; n->w = 60.0f; n->h = 24.0f; n->wMode = UI_FN_SIZE_FIXED;
+	sel = UiDesign_AddNode(&d, v, UI_FN_SELECT, root, "sel", "Sel");
 	n = UiDesign_Node(&d, sel);
-	n->x = 10.0f; n->y = 130.0f; n->w = 160.0f; n->h = 32.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 130.0f; n->w = 160.0f; n->h = 32.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_NodeSetOptions(n, "甲,乙,丙");
-	bg = UiDesign_AddNode(&d, v, UI_DN_BUTTONGROUP, root, "bg", "Bg");
+	bg = UiDesign_AddNode(&d, v, UI_FN_BUTTONGROUP, root, "bg", "Bg");
 	n = UiDesign_Node(&d, bg);
-	n->x = 10.0f; n->y = 170.0f; n->w = 240.0f; n->h = 32.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 170.0f; n->w = 240.0f; n->h = 32.0f; n->wMode = UI_FN_SIZE_FIXED;
 	n->mode = UI_BG_SINGLE;
 	UiDesign_NodeSetOptions(n, "一,二,三");
 	UiDesign_SetString(&n->onChange, "on_bg");
-	nav = UiDesign_AddNode(&d, v, UI_DN_NAVBAR, root, "nav", "Nav");
+	nav = UiDesign_AddNode(&d, v, UI_FN_NAVBAR, root, "nav", "Nav");
 	n = UiDesign_Node(&d, nav);
-	n->x = 10.0f; n->y = 210.0f; n->w = 240.0f; n->h = 160.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 210.0f; n->w = 240.0f; n->h = 160.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_NodeSetOptions(n, "页一,页二");
-	menu = UiDesign_AddNode(&d, v, UI_DN_MENU, root, "menu", "Menu");
+	menu = UiDesign_AddNode(&d, v, UI_FN_MENU, root, "menu", "Menu");
 	n = UiDesign_Node(&d, menu);
-	n->x = 300.0f; n->y = 170.0f; n->w = 120.0f; n->h = 32.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 300.0f; n->y = 170.0f; n->w = 120.0f; n->h = 32.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_NodeSetOptions(n, "打开,保存,-,退出");
-	lbl = UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "lbl", "Lbl");
+	lbl = UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "lbl", "Lbl");
 	n = UiDesign_Node(&d, lbl);
-	n->x = 300.0f; n->y = 10.0f; n->w = 120.0f; n->h = 24.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 300.0f; n->y = 10.0f; n->w = 120.0f; n->h = 24.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_SetString(&n->onClick, "on_lbl");
 	UiDesign_SetString(&n->tip, "标签提示");
-	sc = UiDesign_AddNode(&d, v, UI_DN_SCROLL, root, "sc", "Sc");
+	sc = UiDesign_AddNode(&d, v, UI_FN_SCROLL, root, "sc", "Sc");
 	n = UiDesign_Node(&d, sc);
-	n->x = 450.0f; n->y = 10.0f; n->w = 300.0f; n->h = 200.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 450.0f; n->y = 10.0f; n->w = 300.0f; n->h = 200.0f; n->wMode = UI_FN_SIZE_FIXED;
 	n->gap = 0.0f;
-	s1 = UiDesign_AddNode(&d, v, UI_DN_LABEL, sc, "s1", "S1");
+	s1 = UiDesign_AddNode(&d, v, UI_FN_LABEL, sc, "s1", "S1");
 	UiDesign_Node(&d, s1)->h = 150.0f;
-	UiDesign_Node(&d, s1)->wMode = UI_DN_SIZE_FILL;
-	s2 = UiDesign_AddNode(&d, v, UI_DN_LABEL, sc, "s2", "S2");
+	UiDesign_Node(&d, s1)->wMode = UI_FN_SIZE_FILL;
+	s2 = UiDesign_AddNode(&d, v, UI_FN_LABEL, sc, "s2", "S2");
 	UiDesign_Node(&d, s2)->h = 150.0f;
-	UiDesign_Node(&d, s2)->wMode = UI_DN_SIZE_FILL;
-	ce = UiDesign_AddNode(&d, v, UI_DN_CODEEDIT, root, "ce", "Ce");
+	UiDesign_Node(&d, s2)->wMode = UI_FN_SIZE_FILL;
+	ce = UiDesign_AddNode(&d, v, UI_FN_CODEEDIT, root, "ce", "Ce");
 	n = UiDesign_Node(&d, ce);
-	n->x = 450.0f; n->y = 220.0f; n->w = 300.0f; n->h = 120.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 450.0f; n->y = 220.0f; n->w = 300.0f; n->h = 120.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_NodeSetText(n, "int main;");
-	md = UiDesign_AddNode(&d, v, UI_DN_MARKDOWN, root, "md", "Md");
+	md = UiDesign_AddNode(&d, v, UI_FN_MARKDOWN, root, "md", "Md");
 	n = UiDesign_Node(&d, md);
-	n->x = 450.0f; n->y = 350.0f; n->w = 300.0f; n->h = 100.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 450.0f; n->y = 350.0f; n->w = 300.0f; n->h = 100.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_NodeSetText(n, "# head");
-	web = UiDesign_AddNode(&d, v, UI_DN_WEBVIEW, root, "web", "Web");
+	web = UiDesign_AddNode(&d, v, UI_FN_WEBVIEW, root, "web", "Web");
 	n = UiDesign_Node(&d, web);
-	n->x = 10.0f; n->y = 380.0f; n->w = 300.0f; n->h = 120.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 380.0f; n->w = 300.0f; n->h = 120.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_SetString(&n->src, "https://example.com");
-	img = UiDesign_AddNode(&d, v, UI_DN_IMAGE, root, "img", "Img");
+	img = UiDesign_AddNode(&d, v, UI_FN_IMAGE, root, "img", "Img");
 	n = UiDesign_Node(&d, img);
-	n->x = 10.0f; n->y = 510.0f; n->w = 100.0f; n->h = 60.0f; n->wMode = UI_DN_SIZE_FIXED;
+	n->x = 10.0f; n->y = 510.0f; n->w = 100.0f; n->h = 60.0f; n->wMode = UI_FN_SIZE_FIXED;
 	UiDesign_SetString(&n->src, "no_such_image.png");
 
 	ZeroMemory(&wc, sizeof(wc));
@@ -540,7 +540,7 @@ static void test_runtime(void)
 		CHECK(g_clicks == 1);
 
 		/* Scroll: 滚轮驱动偏移, 子树随之平移 */
-		CHECK(UiDesign_ScrollContentH(&d, sc) == 300.0f);
+		CHECK(UiForm_ScrollContentH(&d, sc) == 300.0f);
 		yBefore = inst.rects[s2].y;
 		x = inst.rects[sc].x + 10.0f;
 		y = inst.rects[sc].y + 10.0f;

@@ -34,17 +34,17 @@ static int d_container_at(float x, float y)
 {
 	int hit;
 	if (!g_d.layoutReady) d_layout_current();
-	hit = UiDesign_FindNodeAt(&g_d.doc, g_d.selView, g_d.rects, x, y);
+	hit = UiForm_FindNodeAt(&g_d.doc, g_d.selView, g_d.rects, x, y);
 	if (hit < 0 && g_d.selView >= 0)
 		hit = d_view_root();
 	while (hit >= 0) {
-		UiDesignNode *n = &g_d.doc.nodes[hit];
-		if (UiDesign_IsContainer(n->type)) {
-			if (n->type == UI_DN_TABS && n->childCount > 0) {
+		UiFormNode *n = &g_d.doc.nodes[hit];
+		if (UiForm_IsContainer(n->type)) {
+			if (n->type == UI_FN_TABS && n->childCount > 0) {
 				int sel = n->selected;
 				if (sel < 0) sel = 0;
 				if (sel >= n->childCount) sel = n->childCount - 1;
-				if (UiDesign_IsContainer(g_d.doc.nodes[n->children[sel]].type))
+				if (UiForm_IsContainer(g_d.doc.nodes[n->children[sel]].type))
 					return n->children[sel];
 				return -1;   /* 叶子页内部不可插入 */
 			}
@@ -58,7 +58,7 @@ static int d_container_at(float x, float y)
 static void d_insert_at(float x, float y)
 {
 	int parent, idx = -1, type = g_d.insertType, gi = -1;
-	UiDesignNode *p;
+	UiFormNode *p;
 	char name[64];
 	char *id;
 	if (type < 0 || g_d.selView < 0) return;
@@ -69,7 +69,7 @@ static void d_insert_at(float x, float y)
 			return;
 		}
 		p = UiDesign_Node(&g_d.doc, parent);
-		if (!p || !UiDesign_CanParent(p->type, UI_DN_RADIO)) {
+		if (!p || !UiForm_CanParent(p->type, UI_FN_RADIO)) {
 			d_status("当前容器不能放入单选组");
 			return;
 		}
@@ -78,7 +78,7 @@ static void d_insert_at(float x, float y)
 			d_status("添加单选组失败");
 		return;
 	}
-	if (type == UI_DN_RADIO) {
+	if (type == UI_FN_RADIO) {
 		if (g_d.selKind == DSEL_RADIOGROUP) gi = d_sel_radio_group_index();
 		else if (g_d.selKind == DSEL_NODE) gi = d_node_group_index(g_d.selNode);
 		if (gi < 0) {
@@ -97,28 +97,28 @@ static void d_insert_at(float x, float y)
 			return;
 		}
 		p = UiDesign_Node(&g_d.doc, parent);
-		if (!p || !UiDesign_CanParent(p->type, type)) {
+		if (!p || !UiForm_CanParent(p->type, type)) {
 			d_status("当前容器不能放入该组件");
 			return;
 		}
 	}
 	d_after_edit();
-	if (type == UI_DN_RADIO) {
+	if (type == UI_FN_RADIO) {
 		idx = d_append_radio(gi, x, y);
 	} else {
 		UiDesign_SetText(name, sizeof(name),
-			type == UI_DN_RINGPROGRESS ? "圆环" : UiDesign_TypeName(type));
-		id = d_unique_node_id(g_d.selView, UiDesign_TypeName(type));
+			type == UI_FN_RINGPROGRESS ? "圆环" : UiForm_TypeName(type));
+		id = d_unique_node_id(g_d.selView, UiForm_TypeName(type));
 		if (!id) { d_status("内存不足"); return; }
 		idx = UiDesign_AddNode(&g_d.doc, g_d.selView, type, parent, id, name);
 		HeapFree(GetProcessHeap(), 0, id);
 		if (idx >= 0) d_init_added_node(idx, parent, type, x, y);
 	}
 	if (idx < 0) { d_status("插入组件失败"); return; }
-	if (type != UI_DN_RADIO) {
+	if (type != UI_FN_RADIO) {
 		int lp = d_layout_parent(idx);
 		p = UiDesign_Node(&g_d.doc, lp);
-		if (p && (p->type == UI_DN_ABSOLUTE || p->type == UI_DN_PANEL)) {
+		if (p && (p->type == UI_FN_ABSOLUTE || p->type == UI_FN_PANEL)) {
 			UiRect pr = g_d.rects[lp];
 			g_d.doc.nodes[idx].x = d_round4(x - pr.x - p->padding[0]);
 			g_d.doc.nodes[idx].y = d_round4(y - pr.y - p->padding[1]);
@@ -159,12 +159,12 @@ static void d_tree_drag_finish(void)
 	g_d.treeDragIdx = -1;
 	g_d.treeDropIdx = -1;
 	if (src >= 0 && target >= 0 && src != target) {
-		UiDesignNode *dn = &g_d.doc.nodes[target];
+		UiFormNode *dn = &g_d.doc.nodes[target];
 		int srcParent = g_d.doc.nodes[src].parent;
 		int srcIsPage = srcParent >= 0 &&
-			g_d.doc.nodes[srcParent].type == UI_DN_TABS;
-		int srcIsRadio = g_d.doc.nodes[src].type == UI_DN_RADIO;
-		if (mode == 1 && UiDesign_IsContainer(dn->type)) {
+			g_d.doc.nodes[srcParent].type == UI_FN_TABS;
+		int srcIsRadio = g_d.doc.nodes[src].type == UI_FN_RADIO;
+		if (mode == 1 && UiForm_IsContainer(dn->type)) {
 			parent = target;
 			pos = dn->childCount;
 		} else {
@@ -182,12 +182,12 @@ static void d_tree_drag_finish(void)
 			return;
 		}
 		if (!srcIsPage && parent >= 0 &&
-		    g_d.doc.nodes[parent].type == UI_DN_TABS) {
+		    g_d.doc.nodes[parent].type == UI_FN_TABS) {
 			d_status("普通节点不能直接拖入标签页; 请用属性页“新增页”");
 			UiApp_Invalidate(g_d.app);
 			return;
 		}
-		if (parent >= 0 && !UiDesign_CanParent(g_d.doc.nodes[parent].type,
+		if (parent >= 0 && !UiForm_CanParent(g_d.doc.nodes[parent].type,
 		    g_d.doc.nodes[src].type)) {
 			d_status("目标容器不能接收该组件");
 			UiApp_Invalidate(g_d.app);
@@ -205,7 +205,7 @@ static void d_tree_drag_finish(void)
 
 void d_mouse_down(float x, float y)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	int hitNode, handle;
 	float dx, dy;
 	if (g_d.genPreview) return;
@@ -259,7 +259,7 @@ void d_mouse_down(float x, float y)
 			}
 			if (idx >= 0 && idx < g_d.doc.nodeCount &&
 			    g_d.doc.nodes[idx].childCount > 0 &&
-			    UiDesign_IsContainer(g_d.doc.nodes[idx].type) &&
+			    UiForm_IsContainer(g_d.doc.nodes[idx].type) &&
 			    x < g_d.treeRows[tr].rc.x + 14.0f) {
 				if (idx < g_d.treeCollapsedN)
 					g_d.treeCollapsed[idx] = !g_d.treeCollapsed[idx];
@@ -329,16 +329,16 @@ void d_mouse_down(float x, float y)
 		}
 		return;
 	}
-	hitNode = UiDesign_FindNodeAt(&g_d.doc, g_d.selView, g_d.rects, x, y);
+	hitNode = UiForm_FindNodeAt(&g_d.doc, g_d.selView, g_d.rects, x, y);
 	if (hitNode >= 0) {
-		UiDesignNode *p;
-		UiDesignNode *hn = &g_d.doc.nodes[hitNode];
+		UiFormNode *p;
+		UiFormNode *hn = &g_d.doc.nodes[hitNode];
 		int additive = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 		{
 			DWORD now = GetTickCount();
-			int editable = hn->type == UI_DN_LABEL || hn->type == UI_DN_BUTTON ||
-				hn->type == UI_DN_INPUT || hn->type == UI_DN_CHECKBOX ||
-				hn->type == UI_DN_SWITCH || hn->type == UI_DN_RADIO;
+			int editable = hn->type == UI_FN_LABEL || hn->type == UI_FN_BUTTON ||
+				hn->type == UI_FN_INPUT || hn->type == UI_FN_CHECKBOX ||
+				hn->type == UI_FN_SWITCH || hn->type == UI_FN_RADIO;
 			if (editable && !additive && hitNode == g_d.lastClickNode &&
 			    now - g_d.lastClickTime < 400u) {
 				g_d.lastClickNode = -1;
@@ -349,7 +349,7 @@ void d_mouse_down(float x, float y)
 			g_d.lastClickNode = hitNode;
 			g_d.lastClickTime = now;
 		}
-		if (hn->type == UI_DN_TABS && hn->childCount > 0) {
+		if (hn->type == UI_FN_TABS && hn->childCount > 0) {
 			int ti = d_tabs_item_at(hitNode, x, y);
 			if (ti >= 0) {
 				if (hn->selected != ti) {
@@ -366,7 +366,7 @@ void d_mouse_down(float x, float y)
 		{
 			int dragNode = hitNode, gi = -1, lp;
 			g_d.dragClickNode = -1;
-			if (hn->type == UI_DN_RADIO && hn->radioGroupUid)
+			if (hn->type == UI_FN_RADIO && hn->radioGroupUid)
 				gi = d_node_group_index(hitNode);
 			if (gi >= 0 && !additive) {
 				d_sel_radio_group(gi);
@@ -382,7 +382,7 @@ void d_mouse_down(float x, float y)
 			/* 单选组仅在自由布局容器中整体拖动; 结构化容器里拖动会拆散成员. */
 			if (p && dragNode != d_view_root() &&
 			    (gi >= 0 ? d_parent_free(lp) : d_parent_free(lp) ||
-			     p->type == UI_DN_ROW || p->type == UI_DN_COLUMN || p->type == UI_DN_GRID) &&
+			     p->type == UI_FN_ROW || p->type == UI_FN_COLUMN || p->type == UI_FN_GRID) &&
 			    (gi >= 0 || d_sel_has(dragNode))) {
 				g_d.dragging = 1;
 				g_d.dragStartX = x;
@@ -404,7 +404,7 @@ void d_mouse_down(float x, float y)
 	UiApp_Invalidate(g_d.app);
 }
 
-static void d_snap_move(UiDesignNode *n, float *x, float *y)
+static void d_snap_move(UiFormNode *n, float *x, float *y)
 {
 	int idx = (int)(n - g_d.doc.nodes);
 	int parent = d_layout_parent(idx);
@@ -479,7 +479,7 @@ static void d_snap_move(UiDesignNode *n, float *x, float *y)
 	*y = d_round4(*y);
 }
 
-static int d_node_overflow(const UiDesignNode *n)
+static int d_node_overflow(const UiFormNode *n)
 {
 	int idx = (int)(n - g_d.doc.nodes);
 	int parent = d_layout_parent(idx);
@@ -493,15 +493,15 @@ static int d_node_overflow(const UiDesignNode *n)
 		nr.y + nr.h > inner.y + inner.h + 1;
 }
 
-static void d_reorder_drag(UiDesignNode *n, float dx, float dy)
+static void d_reorder_drag(UiFormNode *n, float dx, float dy)
 {
 	int idx = (int)(n - g_d.doc.nodes);
 	int lp = d_layout_parent(idx), parent = n->parent;
 	int type, steps, target, current = 0, i;
 	if (lp < 0 || parent < 0 || parent != g_d.dragReorderParent) return;
 	type = g_d.doc.nodes[lp].type;
-	if (type != UI_DN_ROW && type != UI_DN_COLUMN && type != UI_DN_GRID) return;
-	if (type == UI_DN_ROW || (type == UI_DN_GRID && fabsf_local(dx) >= fabsf_local(dy)))
+	if (type != UI_FN_ROW && type != UI_FN_COLUMN && type != UI_FN_GRID) return;
+	if (type == UI_FN_ROW || (type == UI_FN_GRID && fabsf_local(dx) >= fabsf_local(dy)))
 		steps = (int)(dx / 32.0f);
 	else steps = (int)(dy / 32.0f);
 	target = g_d.dragReorderPos + steps;
@@ -579,7 +579,7 @@ void d_mouse_move(float x, float y)
 	if (g_d.dragging) {
 			float dx = (x - g_d.viewTx) / g_d.zoom - g_d.dragStartX;
 			float dy = (y - g_d.viewTy) / g_d.zoom - g_d.dragStartY;
-			UiDesignNode *n = d_selnode();
+			UiFormNode *n = d_selnode();
 			int primary = g_d.selNode;
 			if (!n && g_d.selKind == DSEL_RADIOGROUP) {
 				primary = g_d.dragListN > 0 ? g_d.dragList[0].idx : -1;
@@ -598,7 +598,7 @@ void d_mouse_move(float x, float y)
 				sdy = ny - g_d.dragNodeY;
 				for (i = 0; i < g_d.dragListN; i++) {
 					DDragItem *item = &g_d.dragList[i];
-					UiDesignNode *dn = UiDesign_Node(&g_d.doc, item->idx);
+					UiFormNode *dn = UiDesign_Node(&g_d.doc, item->idx);
 					if (!dn) continue;
 					dn->x = item->x + sdx;
 					dn->y = item->y + sdy;
@@ -630,8 +630,8 @@ void d_mouse_move(float x, float y)
 			n->y = d_round4(ny);
 			n->w = d_round4(nw);
 			n->h = d_round4(nh);
-			if (left || right) n->wMode = UI_DN_SIZE_FIXED;
-			if (top || bottom) n->hMode = UI_DN_SIZE_FIXED;
+			if (left || right) n->wMode = UI_FN_SIZE_FIXED;
+			if (top || bottom) n->hMode = UI_FN_SIZE_FIXED;
 			g_d.snapX = g_d.snapY = 0;
 		}
 		if (d_node_overflow(n))
@@ -691,7 +691,7 @@ void d_mouse_up(void)
 		g_d.marquee = 0;
 		if (r.w > 2.0f || r.h > 2.0f) {
 			for (i = 0; i < g_d.doc.nodeCount; i++) {
-				UiDesignNode *nd = &g_d.doc.nodes[i];
+				UiFormNode *nd = &g_d.doc.nodes[i];
 				UiRect nr;
 				if (nd->owner != g_d.selView || !nd->visible) continue;
 				if (i == d_view_root()) continue;
@@ -870,7 +870,7 @@ int d_key(UINT vk)
 		}
 	}
 	if (g_d.selKind == DSEL_NODE && g_d.selNode >= 0) {
-		UiDesignNode *n = d_selnode();
+		UiFormNode *n = d_selnode();
 		int step = (GetKeyState(VK_SHIFT) & 0x8000) ? 8 : 1;
 		{
 			int lp = n ? d_layout_parent(g_d.selNode) : -1;

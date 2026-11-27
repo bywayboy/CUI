@@ -8,12 +8,12 @@
 static int d_tabs_geom(int idx, UiTabBarGeometry *geo, UiTabStyle *stl,
 	const char **labels)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiRect inner;
 	int i, cnt;
 	if (idx < 0 || idx >= g_d.doc.nodeCount) return 0;
 	n = &g_d.doc.nodes[idx];
-	if (n->type != UI_DN_TABS) return 0;
+	if (n->type != UI_FN_TABS) return 0;
 	cnt = n->childCount;
 	if (cnt <= 0 || !labels) return 0;
 	for (i = 0; i < cnt; i++)
@@ -50,7 +50,7 @@ int d_tabs_item_at(int idx, float x, float y)
  * 之后用 activePass=1 覆盖, 与运行时 DrawActive 的两阶段顺序一致. */
 static void d_tabs_draw_header(int idx, int activePass)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiTheme *t = &g_d.app->theme;
 	Gfx *g = g_d.app->gfx;
 	UiTabBarGeometry geo;
@@ -175,7 +175,7 @@ static void d_ring_trim_zeros(char *b)
 	if (n == 2 && b[0] == '-' && b[1] == '0') b[1] = 0;
 }
 
-static void d_draw_ring_node(UiDesignNode *n, UiRect rc)
+static void d_draw_ring_node(UiFormNode *n, UiRect rc)
 {
 	UiTheme *t = &g_d.app->theme;
 	Gfx *g = g_d.app->gfx;
@@ -244,12 +244,12 @@ static void d_draw_ring_node(UiDesignNode *n, UiRect rc)
 			GFX_TEXT_CENTER | GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 }
 
-static void d_draw_radio(Gfx *g, UiRect r, const UiDesignNode *n,
+static void d_draw_radio(Gfx *g, UiRect r, const UiFormNode *n,
 	const UiTheme *t)
 {
 	int idx = (int)(n - g_d.doc.nodes);
 	int gi = d_node_group_index(idx);
-	UiDesignRadioGroup *rg = d_rg(gi);
+	UiFormRadioGroup *rg = d_rg(gi);
 	int selected = rg && rg->selectedRadioId[0] &&
 		strcmp(rg->selectedRadioId, n->id) == 0;
 	int enabled = n->enabled && (!rg || rg->enabled);
@@ -266,7 +266,7 @@ static void d_draw_radio(Gfx *g, UiRect r, const UiDesignNode *n,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 }
 
-static int d_option_labels(const UiDesignNode *n, char **buf,
+static int d_option_labels(const UiFormNode *n, char **buf,
 	const char **labels, int cap)
 {
 	char *p, *s, *e;
@@ -289,7 +289,7 @@ static int d_option_labels(const UiDesignNode *n, char **buf,
 	return count;
 }
 
-static float d_value_norm(const UiDesignNode *n)
+static float d_value_norm(const UiFormNode *n)
 {
 	float lo = n->valueMin, hi = n->valueMax;
 	if (hi <= lo) hi = lo + 1.0f;
@@ -300,11 +300,11 @@ void d_draw_static_node(int idx)
 {
 	UiTheme *t = &g_d.app->theme;
 	Gfx *g = g_d.app->gfx;
-	UiDesignNode *n = &g_d.doc.nodes[idx];
+	UiFormNode *n = &g_d.doc.nodes[idx];
 	UiRect r = g_d.rects[idx];
 	int i;
 	if (!n->visible || r.w <= 0 || r.h <= 0) return;
-	if (n->type == UI_DN_TABS) {
+	if (n->type == UI_FN_TABS) {
 		UiTabBarGeometry geo;
 		UiTabStyle stl;
 		const char **labels;
@@ -343,11 +343,11 @@ void d_draw_static_node(int idx)
 		HeapFree(GetProcessHeap(), 0, labels);
 		return;
 	}
-	if (UiDesign_IsContainer(n->type)) {
-		if (n->type == UI_DN_PANEL)
+	if (UiForm_IsContainer(n->type)) {
+		if (n->type == UI_FN_PANEL)
 			Gfx_FillRoundRect(g, r, n->radius > 0.0f ? n->radius : 0.0f,
 				t->card);
-		else if (n->type == UI_DN_SCROLL) {
+		else if (n->type == UI_FN_SCROLL) {
 			float bw = 6.0f, bx = r.x + r.w - bw - 3.0f;
 			Gfx_StrokeRoundRectCornersDashed(g, r, Gfx_Corners(0, 0, 0, 0),
 				Ui_ColorAlpha(t->text3, 75), 1.0f);
@@ -355,7 +355,7 @@ void d_draw_static_node(int idx)
 				Ui_ColorAlpha(t->text3, 40));
 			Gfx_FillRoundRect(g, Ui_Rect(bx, r.y + 3, bw, (r.h - 6) * 0.4f),
 				3.0f, Ui_ColorAlpha(t->text3, 110));
-		} else if (n->type != UI_DN_COLUMN && n->type != UI_DN_ROW) {
+		} else if (n->type != UI_FN_COLUMN && n->type != UI_FN_ROW) {
 			Gfx_StrokeRoundRectCornersDashed(g, r, Gfx_Corners(0, 0, 0, 0),
 				Ui_ColorAlpha(t->text3, 75), 1.0f);
 		}
@@ -363,13 +363,13 @@ void d_draw_static_node(int idx)
 		return;
 	}
 	switch (n->type) {
-	case UI_DN_LABEL: {
+	case UI_FN_LABEL: {
 		uint32_t fl = GFX_TEXT_ELLIPSIS;
 		UiRect tr = r;
-		if (n->textAlign == UI_DN_ALIGN_CENTER) fl |= GFX_TEXT_CENTER;
-		else if (n->textAlign == UI_DN_ALIGN_END) fl |= GFX_TEXT_RIGHT;
-		if (n->textVAlign == UI_DN_VALIGN_CENTER) fl |= GFX_TEXT_VCENTER;
-		else if (n->textVAlign == UI_DN_VALIGN_BOTTOM) {
+		if (n->textAlign == UI_FN_ALIGN_CENTER) fl |= GFX_TEXT_CENTER;
+		else if (n->textAlign == UI_FN_ALIGN_END) fl |= GFX_TEXT_RIGHT;
+		if (n->textVAlign == UI_FN_VALIGN_CENTER) fl |= GFX_TEXT_VCENTER;
+		else if (n->textVAlign == UI_FN_VALIGN_BOTTOM) {
 			float th = Gfx_TextHeight(g, t->fBody);
 			if (th < tr.h) {
 				tr.y += tr.h - th;
@@ -379,7 +379,7 @@ void d_draw_static_node(int idx)
 		Gfx_Text(g, t->fBody, n->text, tr, n->enabled ? t->text : t->text4, fl);
 		break;
 	}
-	case UI_DN_BUTTON: {
+	case UI_FN_BUTTON: {
 		UiColor bg = n->variant == 1 ? t->primary.base
 			: (n->variant == 2 ? t->error.base : t->btnBg);
 		UiColor fg = n->variant == 1 || n->variant == 2 ? t->primary.text : t->text;
@@ -390,21 +390,21 @@ void d_draw_static_node(int idx)
 			GFX_TEXT_CENTER | GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 		break;
 	}
-	case UI_DN_INPUT:
-	case UI_DN_SELECT: {
+	case UI_FN_INPUT:
+	case UI_FN_SELECT: {
 		const char *txt = n->text[0] ? n->text : n->hint;
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
 		Gfx_StrokeRoundRect(g, r, 6.0f, t->inputBorder, 1.0f);
 		Gfx_Text(g, t->fInput, txt, Ui_Rect(r.x + 8, r.y, r.w - 28, r.h),
 			txt[0] ? t->text : t->text4, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-		if (n->type == UI_DN_SELECT) {
+		if (n->type == UI_FN_SELECT) {
 			float cx = r.x + r.w - 14.0f, cy = r.y + r.h * 0.5f;
 			Gfx_Line(g, cx - 4, cy - 2, cx, cy + 2, t->text3, 1.4f);
 			Gfx_Line(g, cx, cy + 2, cx + 4, cy - 2, t->text3, 1.4f);
 		}
 		break;
 	}
-	case UI_DN_CHECKBOX: {
+	case UI_FN_CHECKBOX: {
 		UiRect box = Ui_Rect(r.x + 2.0f, r.y + (r.h - 16.0f) * 0.5f, 16, 16);
 		Gfx_FillRoundRect(g, box, 3.0f, n->checked ? t->primary.base : t->inputBg);
 		Gfx_StrokeRoundRect(g, box, 3.0f, n->checked ? t->primary.base : t->inputBorder, 1.0f);
@@ -416,10 +416,10 @@ void d_draw_static_node(int idx)
 			n->enabled ? t->text : t->text4, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 		break;
 	}
-	case UI_DN_RADIO:
+	case UI_FN_RADIO:
 		d_draw_radio(g, r, n, t);
 		break;
-	case UI_DN_SWITCH: {
+	case UI_FN_SWITCH: {
 		UiRect tr = Ui_Rect(r.x, r.y + (r.h - 20) * 0.5f, 38, 20);
 		Gfx_FillRoundRect(g, tr, 10.0f, n->checked ? t->switchOn : t->switchOff);
 		Gfx_FillEllipse(g, tr.x + (n->checked ? 28.0f : 10.0f), tr.y + 10,
@@ -428,7 +428,7 @@ void d_draw_static_node(int idx)
 			t->text, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 		break;
 	}
-	case UI_DN_SLIDER: {
+	case UI_FN_SLIDER: {
 		float y = r.y + r.h * 0.5f;
 		float x = r.x + 8 + (r.w - 16) * d_value_norm(n);
 		Gfx_Line(g, r.x + 8, y, r.x + r.w - 8, y, t->border, 3.0f);
@@ -436,14 +436,14 @@ void d_draw_static_node(int idx)
 		Gfx_FillEllipse(g, x, y, 7, 7, t->primary.base);
 		break;
 	}
-	case UI_DN_PROGRESS: {
+	case UI_FN_PROGRESS: {
 		UiRect tr = Ui_Rect(r.x, r.y + (r.h - 8) * 0.5f, r.w, 8);
 		Gfx_FillRoundRect(g, tr, 4.0f, t->progressTrack);
 		Gfx_FillRoundRect(g, Ui_Rect(tr.x, tr.y, tr.w * d_value_norm(n), tr.h),
 			4.0f, t->primary.base);
 		break;
 	}
-	case UI_DN_IMAGE: {
+	case UI_FN_IMAGE: {
 		float rad = n->radius > 0.0f ? n->radius : 0.0f;
 		const char *cap = n->src && n->src[0] ? n->src
 			: (n->text[0] ? n->text : "Image");
@@ -453,8 +453,8 @@ void d_draw_static_node(int idx)
 			GFX_TEXT_CENTER | GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 		break;
 	}
-	case UI_DN_TEXTAREA: {
-		uint32_t fl = GFX_TEXT_WRAP | (n->align == UI_DN_ALIGN_CENTER ? GFX_TEXT_CENTER : 0);
+	case UI_FN_TEXTAREA: {
+		uint32_t fl = GFX_TEXT_WRAP | (n->align == UI_FN_ALIGN_CENTER ? GFX_TEXT_CENTER : 0);
 		const char *txt = n->text[0] ? n->text : (n->hint[0] ? n->hint : "多行文本");
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
 		Gfx_StrokeRoundRect(g, r, 6.0f, t->inputBorder, 1.0f);
@@ -464,7 +464,7 @@ void d_draw_static_node(int idx)
 		Gfx_PopClip(g);
 		break;
 	}
-	case UI_DN_DATEPICKER: {
+	case UI_FN_DATEPICKER: {
 		const char *txt = n->text[0] ? n->text : (n->hint[0] ? n->hint : "选择日期");
 		float cx = r.x + r.w - 16.0f, cy = r.y + r.h * 0.5f;
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
@@ -476,7 +476,7 @@ void d_draw_static_node(int idx)
 		Gfx_Line(g, cx - 9, cy - 3, cx + 5, cy - 3, t->text3, 1.2f);
 		break;
 	}
-	case UI_DN_COLORSEL: {
+	case UI_FN_COLORSEL: {
 		UiColor c = n->color;
 		UiRect sw = Ui_Rect(r.x + 5, r.y + 5, 24, r.h - 10);
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
@@ -492,14 +492,14 @@ void d_draw_static_node(int idx)
 		}
 		break;
 	}
-	case UI_DN_SEPARATOR:
+	case UI_FN_SEPARATOR:
 		Gfx_Line(g, r.x, r.y + r.h * 0.5f, r.x + r.w, r.y + r.h * 0.5f,
 			t->border, 1.0f);
 		break;
-	case UI_DN_RINGPROGRESS:
+	case UI_FN_RINGPROGRESS:
 		d_draw_ring_node(n, r);
 		break;
-	case UI_DN_QRCODE: {
+	case UI_FN_QRCODE: {
 		UiQrCode *q = d_qr_slot(idx);
 		UiContext *uic = &g_d.app->ui;
 		float zs = uic->scale;
@@ -515,7 +515,7 @@ void d_draw_static_node(int idx)
 		uic->scale = zs;
 		break;
 	}
-	case UI_DN_MENU: {
+	case UI_FN_MENU: {
 		float cx = r.x + r.w - 14.0f, cy = r.y + r.h * 0.5f;
 		Gfx_FillRoundRect(g, r, 6.0f, t->btnBg);
 		Gfx_StrokeRoundRect(g, Ui_RectInset(r, 0.5f), 5.5f, t->border, 1.0f);
@@ -526,19 +526,19 @@ void d_draw_static_node(int idx)
 		Gfx_Line(g, cx, cy + 2, cx + 4, cy - 2, t->text3, 1.4f);
 		break;
 	}
-	case UI_DN_NAVBAR:
-	case UI_DN_BUTTONGROUP: {
+	case UI_FN_NAVBAR:
+	case UI_FN_BUTTONGROUP: {
 		const char *labels[16];
 		char *buf;
 		int cnt = d_option_labels(n, &buf, labels, 16);
 		int j;
 		float iw;
 		Gfx_FillRoundRect(g, r, 6.0f,
-			n->type == UI_DN_NAVBAR ? t->card : t->btnBg);
+			n->type == UI_FN_NAVBAR ? t->card : t->btnBg);
 		Gfx_StrokeRoundRect(g, r, 6.0f, t->border, 1.0f);
 		if (cnt <= 0) {
 			Gfx_Text(g, t->fSmall,
-				n->type == UI_DN_NAVBAR ? "导航: 属性页配置选项" : "按钮组: 属性页配置选项",
+				n->type == UI_FN_NAVBAR ? "导航: 属性页配置选项" : "按钮组: 属性页配置选项",
 				r, t->text4, GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
 			HeapFree(GetProcessHeap(), 0, buf);
 			break;
@@ -560,7 +560,7 @@ void d_draw_static_node(int idx)
 		HeapFree(GetProcessHeap(), 0, buf);
 		break;
 	}
-	case UI_DN_PAGINATION: {
+	case UI_FN_PAGINATION: {
 		float bw = 28.0f, gap = 4.0f, x = r.x;
 		int ps = n->pageSize > 0 ? n->pageSize : 10;
 		int pages = n->pageTotal > 0 ? (n->pageTotal + ps - 1) / ps : 1;
@@ -587,7 +587,7 @@ void d_draw_static_node(int idx)
 		}
 		break;
 	}
-	case UI_DN_LOADING: {
+	case UI_FN_LOADING: {
 		float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f - 8.0f;
 		Gfx_FillRoundRect(g, r, 6.0f, Ui_ColorAlpha(t->card, 200));
 		Gfx_StrokeEllipse(g, cx, cy, 12.0f, t->border, 2.5f);
@@ -596,7 +596,7 @@ void d_draw_static_node(int idx)
 			GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
 		break;
 	}
-	case UI_DN_CODEEDIT: {
+	case UI_FN_CODEEDIT: {
 		float gw = 30.0f;
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
 		Gfx_StrokeRoundRect(g, r, 6.0f, t->inputBorder, 1.0f);
@@ -611,9 +611,9 @@ void d_draw_static_node(int idx)
 		Gfx_PopClip(g);
 		break;
 	}
-	case UI_DN_MARKDOWN:
-	case UI_DN_WEBVIEW: {
-		const char *cap = n->type == UI_DN_MARKDOWN
+	case UI_FN_MARKDOWN:
+	case UI_FN_WEBVIEW: {
+		const char *cap = n->type == UI_FN_MARKDOWN
 			? (n->text[0] ? n->text : "Markdown")
 			: (n->src && n->src[0] ? n->src : "WebView");
 		Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
@@ -665,7 +665,7 @@ void d_layout_current(void)
 		g_d.rects = np;
 		g_d.rectCount = g_d.doc.nodeCount;
 	}
-	UiDesign_Layout(&g_d.doc, g_d.selView, g_d.winRc, g_d.rects, g_d.rectCount);
+	UiForm_Layout(&g_d.doc, g_d.selView, g_d.winRc, g_d.rects, g_d.rectCount);
 	g_d.layoutReady = 1;
 }
 

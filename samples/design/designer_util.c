@@ -234,7 +234,7 @@ static void d_doc_path_wide(WCHAR *out, int cap)
 	d_wide(g_d.doc.path, out, cap);
 }
 
-void d_autosize_window(UiDesignHost *w)
+void d_autosize_window(UiFormHost *w)
 {
 	if (!w) return;
 	if (w->w < 120) w->w = 800;

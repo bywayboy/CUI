@@ -56,7 +56,7 @@ static LRESULT CALLBACK test_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* 建一个宿主 + 同名视图, 返回视图下标. */
-static int mk_view_host(UiDesignDoc *d, int group, int kind, const char *id)
+static int mk_view_host(UiFormDoc *d, int group, int kind, const char *id)
 {
 	int v = UiDesign_AddView(d, id, id);
 	int h = UiDesign_AddHost(d, id, id, kind, group);
@@ -66,7 +66,7 @@ static int mk_view_host(UiDesignDoc *d, int group, int kind, const char *id)
 }
 
 /* RadioGroup 只是元数据; Radio 均为 parent 的直接子节点 (方案A). */
-static int add_radiogroup(UiDesignDoc *d, int view, int parent,
+static int add_radiogroup(UiFormDoc *d, int view, int parent,
 	const char *id, const char *itemPrefix, int count)
 {
 	char itemId[64], text[64];
@@ -76,7 +76,7 @@ static int add_radiogroup(UiDesignDoc *d, int view, int parent,
 	for (i = 0; i < count; i++) {
 		sprintf(itemId, "%s%d", itemPrefix, i + 1);
 		sprintf(text, "Radio %d", i + 1);
-		child = UiDesign_AddNode(d, view, UI_DN_RADIO, parent,
+		child = UiDesign_AddNode(d, view, UI_FN_RADIO, parent,
 			itemId, text);
 		if (child < 0 || !UiDesign_NodeSetText(UiDesign_Node(d, child), text))
 			return -1;
@@ -89,7 +89,7 @@ static int add_radiogroup(UiDesignDoc *d, int view, int parent,
 	return group;
 }
 
-static int find_rg(const UiDesignDoc *d, const char *id)
+static int find_rg(const UiFormDoc *d, const char *id)
 {
 	int i;
 	for (i = 0; i < d->radioGroupCount; i++)
@@ -97,14 +97,14 @@ static int find_rg(const UiDesignDoc *d, const char *id)
 	return -1;
 }
 
-static int rg_member(const UiDesignDoc *d, int group, int ordinal)
+static int rg_member(const UiFormDoc *d, int group, int ordinal)
 {
 	return UiDesign_RadioGroupMemberAt(d, group, ordinal);
 }
 
 static void test_json_roundtrip(void)
 {
-	UiDesignDoc a, b;
+	UiFormDoc a, b;
 	char *json;
 	int label;
 	UiDesign_Init(&a);
@@ -113,8 +113,8 @@ static void test_json_roundtrip(void)
 	CHECK(UiDesign_Node(&a, a.views[0].root) != NULL);
 	label = UiDesign_FindNode(&a, 0, "title");
 	CHECK(label >= 0);
-	UiDesign_Node(&a, label)->textAlign = UI_DN_ALIGN_END;
-	UiDesign_Node(&a, label)->textVAlign = UI_DN_VALIGN_TOP;
+	UiDesign_Node(&a, label)->textAlign = UI_FN_ALIGN_END;
+	UiDesign_Node(&a, label)->textVAlign = UI_FN_VALIGN_TOP;
 	json = UiDesign_ToJson(&a);
 	CHECK(json != NULL && strlen(json) > 100);
 	UiDesign_Init(&b);
@@ -133,9 +133,9 @@ static void test_json_roundtrip(void)
 	CHECK(strcmp(UiDesign_Node(&b, UiDesign_FindNode(&b, 0, "title"))->text,
 		"新建窗口") == 0);
 	CHECK(UiDesign_Node(&b, UiDesign_FindNode(&b, 0, "title"))->textAlign ==
-		UI_DN_ALIGN_END);
+		UI_FN_ALIGN_END);
 	CHECK(UiDesign_Node(&b, UiDesign_FindNode(&b, 0, "title"))->textVAlign ==
-		UI_DN_VALIGN_TOP);
+		UI_FN_VALIGN_TOP);
 	HeapFree(GetProcessHeap(), 0, json);
 	UiDesign_Free(&a);
 	UiDesign_Free(&b);
@@ -143,53 +143,53 @@ static void test_json_roundtrip(void)
 
 static void test_layout(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	UiRect *rects;
 	int g, w, root, a, b, h;
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	UiDesign_Node(&d, root)->padding[0] = 10;
 	UiDesign_Node(&d, root)->padding[1] = 10;
 	UiDesign_Node(&d, root)->padding[2] = 10;
 	UiDesign_Node(&d, root)->padding[3] = 10;
 	UiDesign_Node(&d, root)->gap = 8;
-	a = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FIXED;
+	a = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, a)->h = 20;
-	b = UiDesign_AddNode(&d, w, UI_DN_BUTTON, root, "b", "B");
-	UiDesign_Node(&d, b)->hMode = UI_DN_SIZE_FIXED;
+	b = UiDesign_AddNode(&d, w, UI_FN_BUTTON, root, "b", "B");
+	UiDesign_Node(&d, b)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, b)->h = 32;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 200, 100), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 200, 100), rects, d.nodeCount) == 1);
 	CHECK(rects[root].x == 0 && rects[root].w == 200);
 	CHECK(rects[a].x == 10 && rects[a].y == 10 && rects[a].w == 180);
 	CHECK(rects[b].y == 38);
-	CHECK(UiDesign_FindNodeAt(&d, w, rects, 12, 12) == a);
+	CHECK(UiForm_FindNodeAt(&d, w, rects, 12, 12) == a);
 	HeapFree(GetProcessHeap(), 0, rects);
 	UiDesign_Free(&d);
 
 	/* Absolute + 右侧锚点 */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ABSOLUTE, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ABSOLUTE, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	h = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	UiDesign_Node(&d, h)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, h)->hMode = UI_DN_SIZE_FIXED;
+	h = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	UiDesign_Node(&d, h)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, h)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, h)->w = 50;
 	UiDesign_Node(&d, h)->h = 20;
-	UiDesign_Node(&d, h)->anchors = UI_DN_ANCHOR_RIGHT;
+	UiDesign_Node(&d, h)->anchors = UI_FN_ANCHOR_RIGHT;
 	UiDesign_Node(&d, h)->margin[2] = 10;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 200), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 200), rects, d.nodeCount) == 1);
 	CHECK(rects[h].x == 240 && rects[h].w == 50);
 	HeapFree(GetProcessHeap(), 0, rects);
 	UiDesign_Free(&d);
@@ -197,47 +197,47 @@ static void test_layout(void)
 	/* Row + grid */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ROW, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ROW, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	UiDesign_Node(&d, root)->gap = 10;
-	a = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FIXED;
+	a = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, a)->w = 50; UiDesign_Node(&d, a)->h = 20;
-	b = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "b", "B");
-	UiDesign_Node(&d, b)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, b)->hMode = UI_DN_SIZE_FIXED;
+	b = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "b", "B");
+	UiDesign_Node(&d, b)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, b)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, b)->w = 60; UiDesign_Node(&d, b)->h = 20;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 60), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 60), rects, d.nodeCount) == 1);
 	/* Grid: 2 列, 0 行=按子节点自动, 间距 10 */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_GRID, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_GRID, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	UiDesign_Node(&d, root)->gridCols = 2;
 	UiDesign_Node(&d, root)->gridRows = 0;
 	UiDesign_Node(&d, root)->gridColGap = 10;
 	UiDesign_Node(&d, root)->gridRowGap = 10;
-	a = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	b = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "b", "B");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FIXED;
+	a = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	b = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "b", "B");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, a)->w = 40; UiDesign_Node(&d, a)->h = 20;
-	UiDesign_Node(&d, b)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, b)->hMode = UI_DN_SIZE_FIXED;
+	UiDesign_Node(&d, b)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, b)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, b)->w = 40; UiDesign_Node(&d, b)->h = 20;
 	{
-		int c3 = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "c", "C");
-		UiDesign_Node(&d, c3)->wMode = UI_DN_SIZE_FIXED;
-		UiDesign_Node(&d, c3)->hMode = UI_DN_SIZE_FIXED;
+		int c3 = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "c", "C");
+		UiDesign_Node(&d, c3)->wMode = UI_FN_SIZE_FIXED;
+		UiDesign_Node(&d, c3)->hMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&d, c3)->w = 40; UiDesign_Node(&d, c3)->h = 20;
 		rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 			(SIZE_T)d.nodeCount * sizeof(UiRect));
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 220, 100), rects, d.nodeCount) == 1);
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 220, 100), rects, d.nodeCount) == 1);
 		CHECK(rects[a].x == 0 && rects[a].y == 12.5f);
 		CHECK(rects[b].x == 115 && rects[b].y == 12.5f);
 		CHECK(rects[c3].x == 0 && rects[c3].y == 67.5f);
@@ -248,27 +248,27 @@ static void test_layout(void)
 	/* Column/Row 交叉轴 FILL: 子控件应铺满容器 */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	UiDesign_Node(&d, root)->padding[0] = 10;
 	UiDesign_Node(&d, root)->padding[1] = 10;
 	UiDesign_Node(&d, root)->padding[2] = 10;
 	UiDesign_Node(&d, root)->padding[3] = 10;
 	UiDesign_Node(&d, root)->gap = 8;
-	a = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FIXED;
+	a = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, a)->h = 20;
-	b = UiDesign_AddNode(&d, w, UI_DN_INPUT, root, "b", "B");
-	UiDesign_Node(&d, b)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, b)->hMode = UI_DN_SIZE_FIXED;
+	b = UiDesign_AddNode(&d, w, UI_FN_INPUT, root, "b", "B");
+	UiDesign_Node(&d, b)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, b)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, b)->h = 34;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 120), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 120), rects, d.nodeCount) == 1);
 	CHECK(rects[a].x == 10 && rects[a].w == 280);
 	CHECK(rects[b].x == 10 && rects[b].w == 280);
 	CHECK(rects[b].y == 38);
@@ -277,22 +277,22 @@ static void test_layout(void)
 
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ROW, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ROW, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	UiDesign_Node(&d, root)->padding[0] = 10;
 	UiDesign_Node(&d, root)->padding[1] = 10;
 	UiDesign_Node(&d, root)->padding[2] = 10;
 	UiDesign_Node(&d, root)->padding[3] = 10;
-	a = UiDesign_AddNode(&d, w, UI_DN_INPUT, root, "a", "A");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FILL;
+	a = UiDesign_AddNode(&d, w, UI_FN_INPUT, root, "a", "A");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FILL;
 	UiDesign_Node(&d, a)->w = 80;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
 	CHECK(rects[a].x == 10 && rects[a].y == 10 && rects[a].h == 80);
 	HeapFree(GetProcessHeap(), 0, rects);
 	UiDesign_Free(&d);
@@ -310,7 +310,23 @@ static int find_sub(const char *s, const char *needle)
 
 static int has_sub(const char *s, const char *needle)
 {
-	return s && find_sub(s, needle) >= 0;
+	return s ? find_sub(s, needle) >= 0 : 0;
+}
+
+static int generated_surface_clean(const char *s)
+{
+	return s &&
+		!has_sub(s, "UiDesign") && !has_sub(s, "ui_design") &&
+		!has_sub(s, "ui_form_drive") && !has_sub(s, "FormInst") &&
+		!has_sub(s, "switch (n->type)") && !has_sub(s, "switch(type)");
+}
+
+static int compiled_output_clean(const char *s)
+{
+	return generated_surface_clean(s) &&
+		has_sub(s, "static UiFormNode kNodes[]") &&
+		has_sub(s, "static UiFormDoc kDoc") &&
+		has_sub(s, "UiForm_Layout(&kDoc");
 }
 
 static int range_has_sub(const char *s, int begin, int end, const char *needle)
@@ -338,7 +354,7 @@ static int rect_near(UiRect a, UiRect b)
 		float_near(a.w, b.w) && float_near(a.h, b.h);
 }
 
-static void check_radiogroup_geometry(const UiDesignDoc *d, int view,
+static void check_radiogroup_geometry(const UiFormDoc *d, int view,
 	const UiRect *rects, int group, UiRect bounds)
 {
 	int i, count = UiDesign_RadioGroupMemberCount(d, group);
@@ -347,7 +363,7 @@ static void check_radiogroup_geometry(const UiDesignDoc *d, int view,
 		int ci = UiDesign_RadioGroupMemberAt(d, group, i);
 		UiRect r;
 		float x, y;
-		CHECK(ci >= 0 && d->nodes[ci].type == UI_DN_RADIO);
+		CHECK(ci >= 0 && d->nodes[ci].type == UI_FN_RADIO);
 		if (ci < 0) continue;
 		r = rects[ci];
 		if (!d->nodes[ci].visible || r.w <= 0.0f || r.h <= 0.0f) continue;
@@ -356,7 +372,7 @@ static void check_radiogroup_geometry(const UiDesignDoc *d, int view,
 			r.y + r.h <= bounds.y + bounds.h + 0.01f);
 		x = r.x + r.w * 0.5f;
 		y = r.y + r.h * 0.5f;
-		CHECK(UiDesign_FindNodeAt(d, view, rects, x, y) == ci);
+		CHECK(UiForm_FindNodeAt(d, view, rects, x, y) == ci);
 	}
 }
 
@@ -377,22 +393,22 @@ static int read_all(const wchar_t *path, char *buf, int cap)
 
 static void test_codegen(void)
 {
-	UiDesignDoc d;
-	UiDesignGroup *g;
+	UiFormDoc d;
+	UiFormGroup *g;
 	char report[256];
-	char buf[16384];
+	static char buf[32768];
 	int r, w2, root2, wroot;
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
 	UiDesign_Init(&d);
 	UiDesign_DefaultDoc(&d);
 	g = &d.groups[0];
-	w2 = mk_view_host(&d, 0, UI_DH_DIALOG, "dialog1");
-	root2 = UiDesign_AddNode(&d, w2, UI_DN_COLUMN, -1, "droot", "Dialog Root");
-	UiDesign_Node(&d, root2)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root2)->hMode = UI_DN_SIZE_FILL;
-	wroot = UiDesign_AddNode(&d, w2, UI_DN_BUTTON, root2, "dbtn", "Dialog Button");
-	UiDesign_Node(&d, wroot)->wMode = UI_DN_SIZE_FIXED;
-	UiDesign_Node(&d, wroot)->hMode = UI_DN_SIZE_FIXED;
+	w2 = mk_view_host(&d, 0, UI_FH_DIALOG, "dialog1");
+	root2 = UiDesign_AddNode(&d, w2, UI_FN_COLUMN, -1, "droot", "Dialog Root");
+	UiDesign_Node(&d, root2)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root2)->hMode = UI_FN_SIZE_FILL;
+	wroot = UiDesign_AddNode(&d, w2, UI_FN_BUTTON, root2, "dbtn", "Dialog Button");
+	UiDesign_Node(&d, wroot)->wMode = UI_FN_SIZE_FIXED;
+	UiDesign_Node(&d, wroot)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, wroot)->w = 100;
 	UiDesign_Node(&d, wroot)->h = 32;
 	UiDesign_View(&d, w2)->root = root2;
@@ -406,11 +422,15 @@ static void test_codegen(void)
 	CHECK(GetFileAttributesW(pc) != INVALID_FILE_ATTRIBUTES);
 	CHECK(GetFileAttributesW(ph) != INVALID_FILE_ATTRIBUTES);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, "Main_Doc"));
+	CHECK(compiled_output_clean(buf));
 	CHECK(has_sub(buf, "Main_main_Draw"));
+	CHECK(has_sub(buf, "Main_dialog1_Draw"));
+	CHECK(has_sub(buf, "Main_dialog1_DialogIsOpen"));
 	CHECK(has_sub(buf, "Main_dialog1_DialogOpen"));
-	CHECK(has_sub(buf, "\"dialog1\""));
+	CHECK(has_sub(buf, ".id=\"dbtn\""));
+	CHECK(has_sub(buf, "Main_main_SetVisible_dbtn"));
 	CHECK(read_all(ph, buf, sizeof(buf)) == 1);
+	CHECK(generated_surface_clean(buf));
 	CHECK(has_sub(buf, "Main_HOST_MAIN"));
 	CHECK(has_sub(buf, "Main_HOST_DIALOG1"));
 	DeleteFileW(pc);
@@ -420,7 +440,7 @@ static void test_codegen(void)
 
 static void test_preview(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	UiDesignGenFile f[4];
 	char report[128];
 	int n;
@@ -446,7 +466,7 @@ static void test_preview(void)
 	UiDesign_SetString(&d.hosts[0].title, "Changed Title");
 	n = UiDesign_PreviewAll(&d, L"build\\gen", f, 4, report, sizeof(report));
 	CHECK(n == 2 && f[0].status == 1);
-	CHECK(f[0].added == 1 && f[0].removed == 0);
+	CHECK(f[0].added >= 1 && f[0].removed >= 1);
 	UiDesign_GenFilesFree(f, n);
 	DeleteFileW(pc);
 	DeleteFileW(ph);
@@ -455,7 +475,7 @@ static void test_preview(void)
 
 static void test_window_generate(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	char report[128];
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
 	int r;
@@ -486,7 +506,7 @@ static void test_window_generate(void)
 
 static void test_save_load(void)
 {
-	UiDesignDoc a, b;
+	UiFormDoc a, b;
 	CHECK(UiDesign_DefaultDoc(&a) == 1);
 	UiDesign_SetString(&a.hosts[0].id, "saved_win");
 	CHECK(UiDesign_SaveFile(&a, L"build\\gen\\designer_test.cui") == 1);
@@ -516,71 +536,71 @@ static void test_symbol(void)
 
 static void test_components(void)
 {
-	UiDesignDoc a, b;
+	UiFormDoc a, b;
 	UiRect *rects;
 	char *json;
 	char report[128];
 	static char buf[32768];
 	int g, w, root, tabs, p1, p2, ta, dp, cs, img, radio, r1, hit;
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	UiDesign_Init(&a);
 	g = UiDesign_AddGroup(&a, "g", "G");
-	w = mk_view_host(&a, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&a, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&a, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&a, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&a, w)->root = root;
-	UiDesign_Node(&a, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, root)->hMode = UI_DN_SIZE_FILL;
-	tabs = UiDesign_AddNode(&a, w, UI_DN_TABS, root, "tabs", "标签页");
+	UiDesign_Node(&a, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, root)->hMode = UI_FN_SIZE_FILL;
+	tabs = UiDesign_AddNode(&a, w, UI_FN_TABS, root, "tabs", "标签页");
 	n = UiDesign_Node(&a, tabs);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->h = 220.0f;
 	n->padding[0] = n->padding[1] = n->padding[2] = n->padding[3] = 10.0f;
 	n->selected = 1;
-	p1 = UiDesign_AddNode(&a, w, UI_DN_PANEL, tabs, "page1", "页 1");
-	p2 = UiDesign_AddNode(&a, w, UI_DN_PANEL, tabs, "page2", "页 2");
-	UiDesign_Node(&a, p1)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, p1)->hMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, p2)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, p2)->hMode = UI_DN_SIZE_FILL;
+	p1 = UiDesign_AddNode(&a, w, UI_FN_PANEL, tabs, "page1", "页 1");
+	p2 = UiDesign_AddNode(&a, w, UI_FN_PANEL, tabs, "page2", "页 2");
+	UiDesign_Node(&a, p1)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, p1)->hMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, p2)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, p2)->hMode = UI_FN_SIZE_FILL;
 	UiDesign_Node(&a, p1)->radius = 4.0f;
-	ta = UiDesign_AddNode(&a, w, UI_DN_TEXTAREA, p1, "ta", "多行");
+	ta = UiDesign_AddNode(&a, w, UI_FN_TEXTAREA, p1, "ta", "多行");
 	UiDesign_NodeSetText(UiDesign_Node(&a, ta), "第一行");
 	UiDesign_NodeSetHint(UiDesign_Node(&a, ta), "输入内容");
 	UiDesign_Node(&a, ta)->readonly = 1;
-	dp = UiDesign_AddNode(&a, w, UI_DN_DATEPICKER, p1, "dp", "日期");
+	dp = UiDesign_AddNode(&a, w, UI_FN_DATEPICKER, p1, "dp", "日期");
 	UiDesign_Node(&a, dp)->mode = 3;
 	UiDesign_NodeSetText(UiDesign_Node(&a, dp), "2026-01-02 03:04");
 	UiDesign_NodeSetOptions(UiDesign_Node(&a, dp), "2026-02-03 04:05");
-	cs = UiDesign_AddNode(&a, w, UI_DN_COLORSEL, p2, "cs", "颜色");
+	cs = UiDesign_AddNode(&a, w, UI_FN_COLORSEL, p2, "cs", "颜色");
 	UiDesign_Node(&a, cs)->color = 0x80336699u;
-	img = UiDesign_AddNode(&a, w, UI_DN_IMAGE, p2, "img", "图片");
+	img = UiDesign_AddNode(&a, w, UI_FN_IMAGE, p2, "img", "图片");
 	UiDesign_Node(&a, img)->radius = 10.0f;
 	UiDesign_Node(&a, img)->x = 200.0f;
 	radio = UiDesign_RadioGroupAdd(&a, w, "radio", "单选组");
 	{
 		int r2, r3;
-		UiDesignRadioGroup *rg;
-		r1 = UiDesign_AddNode(&a, w, UI_DN_RADIO, p2, "radio1", "选项1");
-		r2 = UiDesign_AddNode(&a, w, UI_DN_RADIO, p2, "radio2", "选项2");
-		r3 = UiDesign_AddNode(&a, w, UI_DN_RADIO, p2, "radio3", "选项3");
+		UiFormRadioGroup *rg;
+		r1 = UiDesign_AddNode(&a, w, UI_FN_RADIO, p2, "radio1", "选项1");
+		r2 = UiDesign_AddNode(&a, w, UI_FN_RADIO, p2, "radio2", "选项2");
+		r3 = UiDesign_AddNode(&a, w, UI_FN_RADIO, p2, "radio3", "选项3");
 		CHECK(radio >= 0 && r1 >= 0 && r2 >= 0 && r3 >= 0);
 		CHECK(UiDesign_RadioGroupAssign(&a, r1, radio) == 1);
 		CHECK(UiDesign_RadioGroupAssign(&a, r2, radio) == 1);
 		CHECK(UiDesign_RadioGroupAssign(&a, r3, radio) == 1);
 		UiDesign_NodeSetText(UiDesign_Node(&a, r1), "选项1");
-		UiDesign_Node(&a, r1)->wMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&a, r1)->wMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&a, r1)->w = 140.0f;
 		UiDesign_Node(&a, r1)->h = 28.0f;
 		UiDesign_Node(&a, r1)->margin[1] = 3.0f;
-		UiDesign_Node(&a, r2)->wMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&a, r2)->wMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&a, r2)->w = 140.0f;
 		UiDesign_Node(&a, r2)->h = 24.0f;
 		UiDesign_Node(&a, r2)->x = 0.0f;
 		UiDesign_Node(&a, r2)->y = 40.0f;
-		UiDesign_Node(&a, r3)->wMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&a, r3)->wMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&a, r3)->w = 140.0f;
 		UiDesign_Node(&a, r3)->h = 24.0f;
 		UiDesign_Node(&a, r3)->x = 0.0f;
@@ -592,29 +612,29 @@ static void test_components(void)
 		rg->enabled = 0;
 	}
 
-	CHECK(UiDesign_TypeFromName("tabs") == UI_DN_TABS);
-	CHECK(UiDesign_TypeFromName("textarea") == UI_DN_TEXTAREA);
-	CHECK(UiDesign_TypeFromName("datepicker") == UI_DN_DATEPICKER);
-	CHECK(UiDesign_TypeFromName("colorsel") == UI_DN_COLORSEL);
-	CHECK(UiDesign_TypeFromName("radiogroup") == -1);
-	CHECK(UiDesign_TypeFromName("radio") == UI_DN_RADIO);
-	CHECK(UiDesign_TypeFromName(UiDesign_TypeName(UI_DN_COLORSEL)) == UI_DN_COLORSEL);
-	CHECK(UiDesign_TypeFromName(UiDesign_TypeName(UI_DN_RADIO)) == UI_DN_RADIO);
-	CHECK(!UiDesign_IsContainer(UI_DN_RADIO));
-	CHECK(UiDesign_DefaultW(UI_DN_RADIO) == 120.0f);
-	CHECK(UiDesign_DefaultH(UI_DN_RADIO) == 24.0f);
+	CHECK(UiForm_TypeFromName("tabs") == UI_FN_TABS);
+	CHECK(UiForm_TypeFromName("textarea") == UI_FN_TEXTAREA);
+	CHECK(UiForm_TypeFromName("datepicker") == UI_FN_DATEPICKER);
+	CHECK(UiForm_TypeFromName("colorsel") == UI_FN_COLORSEL);
+	CHECK(UiForm_TypeFromName("radiogroup") == -1);
+	CHECK(UiForm_TypeFromName("radio") == UI_FN_RADIO);
+	CHECK(UiForm_TypeFromName(UiForm_TypeName(UI_FN_COLORSEL)) == UI_FN_COLORSEL);
+	CHECK(UiForm_TypeFromName(UiForm_TypeName(UI_FN_RADIO)) == UI_FN_RADIO);
+	CHECK(!UiForm_IsContainer(UI_FN_RADIO));
+	CHECK(UiForm_DefaultW(UI_FN_RADIO) == 120.0f);
+	CHECK(UiForm_DefaultH(UI_FN_RADIO) == 24.0f);
 
 	/* 布局: 所有页共用 header 下方的页区 */
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)a.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&a, w, Ui_Rect(0, 0, 300, 300), rects, a.nodeCount) == 1);
+	CHECK(UiForm_Layout(&a, w, Ui_Rect(0, 0, 300, 300), rects, a.nodeCount) == 1);
 	CHECK(rects[p1].x == 10 && rects[p1].w == 280);
 	CHECK(rects[p1].y == 48 && rects[p1].h == 162);
 	CHECK(rects[p2].x == rects[p1].x && rects[p2].y == rects[p1].y);
 	CHECK(rects[p2].w == rects[p1].w && rects[p2].h == rects[p1].h);
-	hit = UiDesign_FindNodeAt(&a, w, rects, 20, 20);
+	hit = UiForm_FindNodeAt(&a, w, rects, 20, 20);
 	CHECK(hit == tabs);
-	hit = UiDesign_FindNodeAt(&a, w, rects, 20, 60);
+	hit = UiForm_FindNodeAt(&a, w, rects, 20, 60);
 	CHECK(hit == r1);
 	HeapFree(GetProcessHeap(), 0, rects);
 	json = UiDesign_ToJson(&a);
@@ -638,7 +658,7 @@ static void test_components(void)
 		int bcs = UiDesign_FindNode(&b, 0, "cs");
 		int br1 = UiDesign_FindNode(&b, 0, "radio1");
 		int bg = find_rg(&b, "radio");
-		CHECK(bt >= 0 && UiDesign_Node(&b, bt)->type == UI_DN_TABS);
+		CHECK(bt >= 0 && UiDesign_Node(&b, bt)->type == UI_FN_TABS);
 		CHECK(bt >= 0 && UiDesign_Node(&b, bt)->selected == 1);
 		CHECK(bta >= 0 && UiDesign_Node(&b, bta)->readonly == 1);
 		CHECK(bdp >= 0 && UiDesign_Node(&b, bdp)->mode == 3);
@@ -649,7 +669,7 @@ static void test_components(void)
 		CHECK(bg >= 0 && !b.radioGroups[bg].enabled);
 		CHECK(bg >= 0 && strcmp(b.radioGroups[bg].onChange, "on_radio") == 0);
 		CHECK(bg >= 0 && UiDesign_RadioGroupMemberCount(&b, bg) == 3);
-		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->type == UI_DN_RADIO);
+		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->type == UI_FN_RADIO);
 		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->parent ==
 			UiDesign_FindNode(&b, 0, "page2"));
 		CHECK(br1 >= 0 && strcmp(UiDesign_Node(&b, br1)->text, "选项1") == 0);
@@ -671,37 +691,34 @@ static void test_components(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&a, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, ", 15, "));
-	CHECK(has_sub(buf, ", 21, "));
-	CHECK(has_sub(buf, "->mode=3"));
-	CHECK(has_sub(buf, "->readonly=1"));
-	CHECK(has_sub(buf, "->color=0x80336699u"));
-	CHECK(has_sub(buf, "->selected=1;"));
-	CHECK(has_sub(buf, "p2->radius=4.000f;"));
-	CHECK(has_sub(buf, "p7->radius=10.000f;"));
-	CHECK(has_sub(buf, ", 21, n3, \"radio1\""));
-	CHECK(has_sub(buf, "UiDesign_NodeSetText(p8, \"选项1\");"));
-	CHECK(has_sub(buf, "p8->wMode=0;"));
-	CHECK(has_sub(buf, "p8->w=140.000f;"));
-	CHECK(has_sub(buf, "p8->h=28.000f;"));
-	CHECK(has_sub(buf, "p8->margin[1]=3.000f;"));
-	CHECK(has_sub(buf, "UiDesign_RadioGroupAdd(&gDoc, v0, \"radio\", \"单选组\")"));
-	CHECK(has_sub(buf, "UiDesignRadioGroup *prg0 = UiDesign_RadioGroup(&gDoc, rg0);"));
-	CHECK(has_sub(buf, "UiDesign_SetString(&prg0->selectedRadioId, \"radio2\");"));
-	CHECK(has_sub(buf, "UiDesign_SetString(&prg0->onChange, \"on_radio\");"));
-	CHECK(has_sub(buf, "prg0->enabled=0;"));
-	CHECK(has_sub(buf, "p8->radioGroupUid="));
-	CHECK(has_sub(buf, "p9->radioGroupUid="));
-	CHECK(has_sub(buf, "p10->radioGroupUid="));
+	CHECK(compiled_output_clean(buf));
+	CHECK(has_sub(buf, ".type=UI_FN_TABS"));
+	CHECK(has_sub(buf, ".type=UI_FN_RADIO"));
+	CHECK(has_sub(buf, ".readonly=1"));
+	CHECK(has_sub(buf, ".color=0x80336699u"));
+	CHECK(has_sub(buf, ".selected=1"));
+	CHECK(has_sub(buf, ".id=\"page1\", .name=\"页 1\", .w=240.000f, .h=160.000f, .radius=4.000f"));
+	CHECK(has_sub(buf, ".id=\"img\", .name=\"图片\", .w=160.000f, .h=100.000f, .radius=10.000f"));
+	CHECK(has_sub(buf, ".id=\"radio1\", .name=\"选项1\", .w=140.000f, .h=28.000f"));
+	CHECK(has_sub(buf, ".text=\"选项1\""));
+	CHECK(has_sub(buf, ".wMode=0"));
+	CHECK(has_sub(buf, ".margin[1]=3.000f"));
+	CHECK(has_sub(buf, ".radioGroupUid=1"));
+	CHECK(has_sub(buf, "{ 1, 0, \"radio\", \"单选组\", \"radio2\", \"on_radio\", 0 }"));
+	CHECK(has_sub(buf, "Ui_Radio(&rgit_win[gi][slot], &rg_win[gi], ui, r, kNodes[8].text)"));
+	CHECK(has_sub(buf, "Ui_Radio(&rgit_win[gi][slot], &rg_win[gi], ui, r, kNodes[9].text)"));
+	CHECK(has_sub(buf, "Ui_Radio(&rgit_win[gi][slot], &rg_win[gi], ui, r, kNodes[10].text)"));
+	CHECK(has_sub(buf, "g_win_SetSelected_tabs"));
+	CHECK(has_sub(buf, "g_win_SetText_ta"));
+	CHECK(has_sub(buf, "g_win_SetText_dp"));
 	CHECK(!has_sub(buf, "selectedOptionId"));
-	CHECK(!has_sub(buf, "UI_DN_RADIOGROUP"));
-	CHECK(!has_sub(buf, "UiDesign_NodeSetOptions(p8,"));
-	CHECK(!has_sub(buf, "UiDesign_NodeSetText(p8, \"ignored\");"));
-	/* 默认值/该类型用不到的字段不应生成 */
-	CHECK(!has_sub(buf, "p0->type="));
-	CHECK(!has_sub(buf, "p0->value="));
-	CHECK(!has_sub(buf, "p0->checked="));
-	CHECK(!has_sub(buf, "p0->color="));
+	CHECK(!has_sub(buf, "UI_FN_RADIOGROUP"));
+	CHECK(!has_sub(buf, "UiDesign_NodeSetOptions"));
+	CHECK(!has_sub(buf, "UiDesign_NodeSetText"));
+	/* 类型化访问器只出现在对应能力的节点上. */
+	CHECK(!has_sub(buf, "g_win_SetValue_root"));
+	CHECK(!has_sub(buf, "g_win_SetChecked_root"));
+	CHECK(!has_sub(buf, "g_win_SetSelected_root"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 
@@ -711,8 +728,8 @@ static void test_components(void)
 
 static void test_radiogroup_metadata(void)
 {
-	UiDesignDoc d, b;
-	UiDesignRadioGroup *rg;
+	UiFormDoc d, b;
+	UiFormRadioGroup *rg;
 	char *json, *v2json;
 	char report[128];
 	static char buf[32768];
@@ -721,38 +738,38 @@ static void test_radiogroup_metadata(void)
 	int inserted, deleted, i, versionAt, bg, solo, other, v2;
 	char selected[64], soloId[64];
 
-	CHECK(UI_DN_TABS == 15);
-	CHECK(UI_DN_RINGPROGRESS == 20);
-	CHECK(UI_DN_RADIO == 21);
-	CHECK(UI_DN_SCROLL == 22);
-	CHECK(UI_DN_WEBVIEW == 30);
-	CHECK(UI_DN_COUNT == 31);
-	CHECK(UiDesign_IsContainer(UI_DN_SCROLL));
-	CHECK(UiDesign_IsLayoutContainer(UI_DN_SCROLL));
-	CHECK(!UiDesign_IsContainer(UI_DN_MENU));
-	CHECK(!UiDesign_IsContainer(UI_DN_MARKDOWN));
-	CHECK(UiDesign_DefaultW(UI_DN_SCROLL) == 320.0f);
-	CHECK(UiDesign_DefaultH(UI_DN_WEBVIEW) == 320.0f);
-	CHECK(UiDesign_TypeFromName("buttongroup") == UI_DN_BUTTONGROUP);
-	CHECK(UiDesign_TypeFromName("codeedit") == UI_DN_CODEEDIT);
-	CHECK(!UiDesign_IsContainer(UI_DN_RADIO));
-	CHECK(!UiDesign_IsLayoutContainer(UI_DN_RADIO));
-	CHECK(UiDesign_DefaultW(UI_DN_RADIO) == 120.0f);
-	CHECK(UiDesign_DefaultH(UI_DN_RADIO) == 24.0f);
-	CHECK(UiDesign_CanParent(UI_DN_COLUMN, UI_DN_RADIO));
-	CHECK(UiDesign_CanParent(UI_DN_ABSOLUTE, UI_DN_RADIO));
-	CHECK(UiDesign_CanParent(UI_DN_ROW, UI_DN_RADIO));
-	CHECK(UiDesign_CanParent(UI_DN_GRID, UI_DN_RADIO));
-	CHECK(UiDesign_CanParent(UI_DN_PANEL, UI_DN_RADIO));
-	CHECK(!UiDesign_CanParent(UI_DN_LABEL, UI_DN_RADIO));
-	CHECK(!UiDesign_CanParent(UI_DN_RADIO, UI_DN_RADIO));
+	CHECK(UI_FN_TABS == 15);
+	CHECK(UI_FN_RINGPROGRESS == 20);
+	CHECK(UI_FN_RADIO == 21);
+	CHECK(UI_FN_SCROLL == 22);
+	CHECK(UI_FN_WEBVIEW == 30);
+	CHECK(UI_FN_COUNT == 31);
+	CHECK(UiForm_IsContainer(UI_FN_SCROLL));
+	CHECK(UiForm_IsLayoutContainer(UI_FN_SCROLL));
+	CHECK(!UiForm_IsContainer(UI_FN_MENU));
+	CHECK(!UiForm_IsContainer(UI_FN_MARKDOWN));
+	CHECK(UiForm_DefaultW(UI_FN_SCROLL) == 320.0f);
+	CHECK(UiForm_DefaultH(UI_FN_WEBVIEW) == 320.0f);
+	CHECK(UiForm_TypeFromName("buttongroup") == UI_FN_BUTTONGROUP);
+	CHECK(UiForm_TypeFromName("codeedit") == UI_FN_CODEEDIT);
+	CHECK(!UiForm_IsContainer(UI_FN_RADIO));
+	CHECK(!UiForm_IsLayoutContainer(UI_FN_RADIO));
+	CHECK(UiForm_DefaultW(UI_FN_RADIO) == 120.0f);
+	CHECK(UiForm_DefaultH(UI_FN_RADIO) == 24.0f);
+	CHECK(UiForm_CanParent(UI_FN_COLUMN, UI_FN_RADIO));
+	CHECK(UiForm_CanParent(UI_FN_ABSOLUTE, UI_FN_RADIO));
+	CHECK(UiForm_CanParent(UI_FN_ROW, UI_FN_RADIO));
+	CHECK(UiForm_CanParent(UI_FN_GRID, UI_FN_RADIO));
+	CHECK(UiForm_CanParent(UI_FN_PANEL, UI_FN_RADIO));
+	CHECK(!UiForm_CanParent(UI_FN_LABEL, UI_FN_RADIO));
+	CHECK(!UiForm_CanParent(UI_FN_RADIO, UI_FN_RADIO));
 
 	UiDesign_Init(&d);
-	CHECK(UiDesign_AddNode(&d, 0, UI_DN_RADIO, -1, "bad", "R") == -1);
+	CHECK(UiDesign_AddNode(&d, 0, UI_FN_RADIO, -1, "bad", "R") == -1);
 	CHECK(UiDesign_RadioGroupAdd(&d, 0, "rg", "RG") == -1);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 
 	gi = UiDesign_RadioGroupAdd(&d, w, "radio", "Radio");
@@ -764,11 +781,11 @@ static void test_radiogroup_metadata(void)
 	CHECK(rg != NULL && rg->selectedRadioId[0] == 0 && rg->onChange[0] == 0);
 	CHECK(UiDesign_RadioGroupFind(&d, rg->uid) == gi);
 
-	r1 = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "item1", "Radio 1");
-	r2 = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "item2", "Radio 2");
-	r3 = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "item3", "Radio 3");
-	r4 = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "item4", "Radio 4");
-	r5 = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "item5", "Radio 5");
+	r1 = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "item1", "Radio 1");
+	r2 = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "item2", "Radio 2");
+	r3 = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "item3", "Radio 3");
+	r4 = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "item4", "Radio 4");
+	r5 = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "item5", "Radio 5");
 	ri[0] = r1; ri[1] = r2; ri[2] = r3; ri[3] = r4; ri[4] = r5;
 	for (i = 0; i < 5; i++) {
 		CHECK(ri[i] >= 0);
@@ -787,17 +804,17 @@ static void test_radiogroup_metadata(void)
 
 	/* 跨视图选项不能加入本组. */
 	v2 = UiDesign_AddView(&d, "view2", "V2");
-	other = UiDesign_AddNode(&d, v2, UI_DN_COLUMN, -1, "other-root", "O");
+	other = UiDesign_AddNode(&d, v2, UI_FN_COLUMN, -1, "other-root", "O");
 	UiDesign_View(&d, v2)->root = other;
 	{
-		int orr = UiDesign_AddNode(&d, v2, UI_DN_RADIO, other, "other", "Other");
+		int orr = UiDesign_AddNode(&d, v2, UI_FN_RADIO, other, "other", "Other");
 		CHECK(orr >= 0);
 		CHECK(UiDesign_RadioGroupAssign(&d, orr, gi) == 0);
 		CHECK(UiDesign_RadioGroupSetSelectedNode(&d, gi, orr) == 0);
 	}
 
 	/* 插入/删除/重排都不改变稳定选中 ID. */
-	inserted = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "inserted", "Inserted");
+	inserted = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "inserted", "Inserted");
 	CHECK(inserted >= 0);
 	CHECK(UiDesign_RadioGroupAssign(&d, inserted, gi) == 1);
 	CHECK(UiDesign_NodeMove(&d, inserted, root, 0) == 1);
@@ -825,7 +842,7 @@ static void test_radiogroup_metadata(void)
 	CHECK(UiDesign_RadioGroupMemberCount(&d, gi) == 3);
 	gi2 = UiDesign_RadioGroupAdd(&d, w, "solo", "Solo");
 	CHECK(gi2 > gi);
-	solo = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, "solo1", "Solo 1");
+	solo = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, "solo1", "Solo 1");
 	CHECK(solo >= 0 && UiDesign_RadioGroupAssign(&d, solo, gi2) == 1);
 	memcpy(soloId, UiDesign_Node(&d, solo)->id, strlen(UiDesign_Node(&d, solo)->id) + 1);
 	CHECK(UiDesign_RadioGroupMemberCount(&d, gi2) == 1);
@@ -895,14 +912,14 @@ static void test_radiogroup_metadata(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&d, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, "UiDesign_RadioGroupAdd(&gDoc, v0, \"radio\", \"Radio\")"));
-	CHECK(has_sub(buf, "UiDesignRadioGroup *prg0 = UiDesign_RadioGroup(&gDoc, rg0);"));
-	CHECK(has_sub(buf, "UiDesign_SetString(&prg0->onChange, \"on_radio\");"));
-	CHECK(has_sub(buf, "prg0->enabled=0;"));
-	CHECK(has_sub(buf, ", 21, n0, \"item1\""));
-	CHECK(has_sub(buf, "->radioGroupUid="));
+	CHECK(compiled_output_clean(buf));
+	CHECK(has_sub(buf, "{ 1, 0, \"radio\", \"Radio\", \"inserted\", \"on_radio\", 0 }"));
+	CHECK(has_sub(buf, "case 0: on_on_radio(s_win_user, kNodes[ml].id); break;"));
+	CHECK(has_sub(buf, ".type=UI_FN_RADIO, .owner=0, .parent=0, .id=\"inserted\""));
+	CHECK(has_sub(buf, ".radioGroupUid=1"));
+	CHECK(has_sub(buf, "Ui_Radio(&rgit_win[gi][slot], &rg_win[gi], ui, r, kNodes[1].text)"));
 	CHECK(!has_sub(buf, "selectedOptionId"));
-	CHECK(!has_sub(buf, "UI_DN_RADIOGROUP"));
+	CHECK(!has_sub(buf, "UI_FN_RADIOGROUP"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 
@@ -912,34 +929,34 @@ static void test_radiogroup_metadata(void)
 }
 static void test_radiogroup_layout(void)
 {
-	UiDesignDoc d;
-	UiDesignNode *n;
+	UiFormDoc d;
+	UiFormNode *n;
 	UiRect *rects;
 	int g, w, root, label, group, after, page, tabs, i, ci;
 
 	/* Column: Radio 是普通子项, 与 Label/Button 一起参与线性布局. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 8.0f;
-	label = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "label", "Label");
-	UiDesign_Node(&d, label)->hMode = UI_DN_SIZE_FIXED;
+	label = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "label", "Label");
+	UiDesign_Node(&d, label)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, label)->h = 20.0f;
 	group = add_radiogroup(&d, w, root, "radio", "item", 5);
 	CHECK(group >= 0);
-	after = UiDesign_AddNode(&d, w, UI_DN_BUTTON, root, "after", "After");
-	UiDesign_Node(&d, after)->hMode = UI_DN_SIZE_FIXED;
+	after = UiDesign_AddNode(&d, w, UI_FN_BUTTON, root, "after", "After");
+	UiDesign_Node(&d, after)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, after)->h = 32.0f;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	CHECK(rects != NULL);
 	if (rects) {
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
 			d.nodeCount) == 1);
 		CHECK(rects[label].y == 0.0f && rects[label].h == 20.0f);
 		for (i = 0; i < 5; i++) {
@@ -950,18 +967,18 @@ static void test_radiogroup_layout(void)
 		CHECK(rects[after].y == 188.0f && rects[after].h == 32.0f);
 		check_radiogroup_geometry(&d, w, rects, group,
 			Ui_Rect(0, 0, 400, 300));
-		CHECK(UiDesign_FindNodeAt(&d, w, rects, 20.0f, 40.0f) ==
+		CHECK(UiForm_FindNodeAt(&d, w, rects, 20.0f, 40.0f) ==
 			rg_member(&d, group, 0));
 		/* 隐藏 Radio 不占槽, 后续 Radio 前移. */
 		ci = rg_member(&d, group, 2);
 		UiDesign_Node(&d, ci)->visible = 0;
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
 			d.nodeCount) == 1);
 		CHECK(rects[ci].w == 0.0f && rects[ci].h == 0.0f);
 		CHECK(rects[rg_member(&d, group, 3)].y == 92.0f);
 		CHECK(rects[rg_member(&d, group, 4)].y == 124.0f);
 		CHECK(rects[after].y == 156.0f);
-		CHECK(UiDesign_FindNodeAt(&d, w, rects, 20.0f, 104.0f) ==
+		CHECK(UiForm_FindNodeAt(&d, w, rects, 20.0f, 104.0f) ==
 			rg_member(&d, group, 3));
 		check_radiogroup_geometry(&d, w, rects, group,
 			Ui_Rect(0, 0, 400, 300));
@@ -972,38 +989,38 @@ static void test_radiogroup_layout(void)
 	/* Row: 5 个 Radio 与 Label/Button 一起线性排列. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ROW, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ROW, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 10.0f;
-	label = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "label", "Label");
+	label = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "label", "Label");
 	n = UiDesign_Node(&d, label);
-	n->wMode = UI_DN_SIZE_FIXED;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FIXED;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->w = 50.0f;
 	n->h = 20.0f;
 	group = add_radiogroup(&d, w, root, "radio", "item", 5);
 	CHECK(group >= 0);
 	for (i = 0; i < 5; i++) {
 		n = UiDesign_Node(&d, rg_member(&d, group, i));
-		n->wMode = UI_DN_SIZE_FIXED;
+		n->wMode = UI_FN_SIZE_FIXED;
 		n->w = 80.0f;
 		n->h = 24.0f;
 	}
-	after = UiDesign_AddNode(&d, w, UI_DN_BUTTON, root, "after", "After");
+	after = UiDesign_AddNode(&d, w, UI_FN_BUTTON, root, "after", "After");
 	n = UiDesign_Node(&d, after);
-	n->wMode = UI_DN_SIZE_FIXED;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FIXED;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->w = 70.0f;
 	n->h = 24.0f;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	CHECK(rects != NULL);
 	if (rects) {
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 700, 100), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 700, 100), rects,
 			d.nodeCount) == 1);
 		for (i = 0; i < 5; i++) {
 			ci = rg_member(&d, group, i);
@@ -1020,37 +1037,37 @@ static void test_radiogroup_layout(void)
 	/* Row: Radio 的 margin/END/GROW 针对真实父容器生效. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ROW, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ROW, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gap = 10.0f;
 	group = add_radiogroup(&d, w, root, "radio", "item", 2);
 	CHECK(group >= 0);
 	n = UiDesign_Node(&d, rg_member(&d, group, 0));
-	n->wMode = UI_DN_SIZE_FIXED;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FIXED;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->w = 80.0f;
 	n->h = 24.0f;
 	n->margin[0] = 5.0f;
 	n->margin[2] = 7.0f;
 	n->margin[1] = 6.0f;
 	n->margin[3] = 4.0f;
-	n->align = UI_DN_ALIGN_END;
+	n->align = UI_FN_ALIGN_END;
 	n = UiDesign_Node(&d, rg_member(&d, group, 1));
-	n->wMode = UI_DN_SIZE_GROW;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_GROW;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->h = 24.0f;
-	n->align = UI_DN_ALIGN_END;
+	n->align = UI_FN_ALIGN_END;
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	CHECK(rects != NULL);
 	if (rects) {
 		int r0 = rg_member(&d, group, 0);
 		int r1 = rg_member(&d, group, 1);
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 700, 100), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 700, 100), rects,
 			d.nodeCount) == 1);
 		CHECK(rects[r0].x == 5.0f && rects[r0].w == 80.0f);
 		CHECK(rects[r0].y == 72.0f && rects[r0].h == 24.0f);
@@ -1065,12 +1082,12 @@ static void test_radiogroup_layout(void)
 	/* Grid: 自动放置. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_GRID, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_GRID, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gridCols = 3;
 	n->gridRows = 0;
 	n->gridColGap = 10.0f;
@@ -1080,7 +1097,7 @@ static void test_radiogroup_layout(void)
 	CHECK(group >= 0);
 	for (i = 0; i < 5; i++) {
 		n = UiDesign_Node(&d, rg_member(&d, group, i));
-		n->wMode = UI_DN_SIZE_FIXED;
+		n->wMode = UI_FN_SIZE_FIXED;
 		n->w = 80.0f;
 		n->h = 24.0f;
 	}
@@ -1093,7 +1110,7 @@ static void test_radiogroup_layout(void)
 		int r2 = rg_member(&d, group, 2);
 		int r3 = rg_member(&d, group, 3);
 		int r4 = rg_member(&d, group, 4);
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 500, 300), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 500, 300), rects,
 			d.nodeCount) == 1);
 		CHECK(rects[r0].x < rects[r1].x && rects[r1].x < rects[r2].x);
 		CHECK(float_near(rects[r0].y, rects[r1].y) &&
@@ -1111,24 +1128,24 @@ static void test_radiogroup_layout(void)
 	/* Absolute: Radio 使用自己的坐标/锚点. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ABSOLUTE, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ABSOLUTE, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	group = add_radiogroup(&d, w, root, "radio", "item", 5);
 	CHECK(group >= 0);
 	for (i = 0; i < 5; i++) {
 		n = UiDesign_Node(&d, rg_member(&d, group, i));
-		n->wMode = UI_DN_SIZE_FIXED;
-		n->hMode = UI_DN_SIZE_FIXED;
+		n->wMode = UI_FN_SIZE_FIXED;
+		n->hMode = UI_FN_SIZE_FIXED;
 		n->w = 70.0f;
 		n->h = 24.0f;
 		n->x = 20.0f + (float)i * 90.0f;
 		n->y = 30.0f + (float)(i % 2) * 40.0f;
 	}
 	n = UiDesign_Node(&d, rg_member(&d, group, 0));
-	n->anchors = UI_DN_ANCHOR_RIGHT | UI_DN_ANCHOR_BOTTOM;
+	n->anchors = UI_FN_ANCHOR_RIGHT | UI_FN_ANCHOR_BOTTOM;
 	n->margin[2] = 10.0f;
 	n->margin[3] = 5.0f;
 	n->x = n->y = 999.0f;
@@ -1136,7 +1153,7 @@ static void test_radiogroup_layout(void)
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	CHECK(rects != NULL);
 	if (rects) {
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 500, 200), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 500, 200), rects,
 			d.nodeCount) == 1);
 		for (i = 0; i < 5; i++) {
 			ci = rg_member(&d, group, i);
@@ -1157,15 +1174,15 @@ static void test_radiogroup_layout(void)
 	/* Tabs 页内: 页是合法布局父容器. */
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
-	tabs = UiDesign_AddNode(&d, w, UI_DN_TABS, root, "tabs", "Tabs");
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
+	tabs = UiDesign_AddNode(&d, w, UI_FN_TABS, root, "tabs", "Tabs");
 	n = UiDesign_Node(&d, tabs);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->h = 260.0f;
 	n->padding[0] = n->padding[1] = n->padding[2] = n->padding[3] = 10.0f;
 	page = UiDesign_TabsInsertPage(&d, tabs, 0, "page", "Page");
@@ -1175,7 +1192,7 @@ static void test_radiogroup_layout(void)
 	CHECK(group >= 0);
 	for (i = 0; i < 5; i++) {
 		n = UiDesign_Node(&d, rg_member(&d, group, i));
-		n->wMode = UI_DN_SIZE_FIXED;
+		n->wMode = UI_FN_SIZE_FIXED;
 		n->w = 120.0f;
 		n->h = 24.0f;
 	}
@@ -1183,7 +1200,7 @@ static void test_radiogroup_layout(void)
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	CHECK(rects != NULL);
 	if (rects) {
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 400, 300), rects,
 			d.nodeCount) == 1);
 		check_radiogroup_geometry(&d, w, rects, group, rects[page]);
 		HeapFree(GetProcessHeap(), 0, rects);
@@ -1193,19 +1210,19 @@ static void test_radiogroup_layout(void)
 /* 元数据组不受固定槽位限制: 长 ID/长文本经 JSON 原样往返. */
 static void test_radiogroup_capacities(void)
 {
-	UiDesignDoc d, b;
-	UiDesignNode *n;
+	UiFormDoc d, b;
+	UiFormNode *n;
 	char *json;
 	char id[64], text[256];
 	int g, w, root, group, i, ci, len, gb, rb;
 
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	group = UiDesign_RadioGroupAdd(&d, w,
 		"capacity_group_with_a_long_identifier", "容量组");
 	CHECK(group >= 0);
@@ -1215,7 +1232,7 @@ static void test_radiogroup_capacities(void)
 		len = sprintf(text, "Radio option %02d ", i);
 		while (len < 180) text[len++] = 'x';
 		text[len] = 0;
-		ci = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, id, text);
+		ci = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, id, text);
 		CHECK(ci >= 0);
 		if (ci < 0) continue;
 		CHECK(UiDesign_NodeSetText(UiDesign_Node(&d, ci), text));
@@ -1245,7 +1262,7 @@ static void test_radiogroup_capacities(void)
 		CHECK(rb >= 0);
 		if (rb >= 0) {
 			n = UiDesign_Node(&b, rb);
-			CHECK(n->type == UI_DN_RADIO);
+			CHECK(n->type == UI_FN_RADIO);
 			CHECK(n->radioGroupUid == b.radioGroups[gb].uid);
 			CHECK((int)strlen(n->text) == 180);
 			CHECK(strncmp(n->text, "Radio option 23 ", 16) == 0);
@@ -1298,7 +1315,7 @@ static int rg_nav_targets(void)
 
 static void test_radiogroup_runtime(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	UiDesignInstance inst;
 	WNDCLASSEXW wc;
 	HWND hwnd = NULL;
@@ -1307,17 +1324,17 @@ static void test_radiogroup_runtime(void)
 	int grp, w, root, group, empty, r[3], btn, i, ready = 0;
 	float x, y;
 	UiId id;
-	UiDesignRadioGroup *rg;
+	UiFormRadioGroup *rg;
 
 	SetEnvironmentVariableA("SCV2_ULW", "1");
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	UiDesign_Init(&d);
 	grp = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, grp, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_ABSOLUTE, -1, "root", "Root");
+	w = mk_view_host(&d, grp, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_ABSOLUTE, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
 	group = UiDesign_RadioGroupAdd(&d, w, "radio", "单选组");
 	empty = UiDesign_RadioGroupAdd(&d, w, "empty", "空组");
 	CHECK(group >= 0 && empty >= 0);
@@ -1330,11 +1347,11 @@ static void test_radiogroup_runtime(void)
 	for (i = 0; i < 3; i++) {
 		char nid[16];
 		sprintf(nid, "radio%d", i + 1);
-		r[i] = UiDesign_AddNode(&d, w, UI_DN_RADIO, root, nid, nid);
+		r[i] = UiDesign_AddNode(&d, w, UI_FN_RADIO, root, nid, nid);
 		CHECK(r[i] >= 0);
 		if (r[i] < 0) continue;
-		UiDesign_Node(&d, r[i])->wMode = UI_DN_SIZE_FIXED;
-		UiDesign_Node(&d, r[i])->hMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&d, r[i])->wMode = UI_FN_SIZE_FIXED;
+		UiDesign_Node(&d, r[i])->hMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&d, r[i])->w = 160.0f;
 		UiDesign_Node(&d, r[i])->h = 24.0f;
 		UiDesign_Node(&d, r[i])->x = 20.0f;
@@ -1343,11 +1360,11 @@ static void test_radiogroup_runtime(void)
 	}
 	CHECK(UiDesign_RadioGroupSetSelectedNode(&d, group, r[0]));
 	UiDesign_RadioGroupNormalize(&d, group);
-	btn = UiDesign_AddNode(&d, w, UI_DN_BUTTON, root, "btn", "Btn");
+	btn = UiDesign_AddNode(&d, w, UI_FN_BUTTON, root, "btn", "Btn");
 	CHECK(btn >= 0);
 	if (btn >= 0) {
-		UiDesign_Node(&d, btn)->wMode = UI_DN_SIZE_FIXED;
-		UiDesign_Node(&d, btn)->hMode = UI_DN_SIZE_FIXED;
+		UiDesign_Node(&d, btn)->wMode = UI_FN_SIZE_FIXED;
+		UiDesign_Node(&d, btn)->hMode = UI_FN_SIZE_FIXED;
 		UiDesign_Node(&d, btn)->w = 120.0f;
 		UiDesign_Node(&d, btn)->h = 32.0f;
 		UiDesign_Node(&d, btn)->x = 300.0f;
@@ -1483,18 +1500,18 @@ static void test_radiogroup_runtime(void)
 }
 static void test_tabs_pages(void)
 {
-	UiDesignDoc d, m, r;
-	UiDesignNode *n;
+	UiFormDoc d, m, r;
+	UiFormNode *n;
 	char *json;
 	char id[32], name[32];
 	int g, w, root, tabs, p1, p2, p3, i, count, pageNode;
 
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
-	tabs = UiDesign_AddNode(&d, w, UI_DN_TABS, root, "tabs", "Tabs");
+	tabs = UiDesign_AddNode(&d, w, UI_FN_TABS, root, "tabs", "Tabs");
 	CHECK(UiDesign_TabsPageCount(&d, tabs) == 0);
 	CHECK(UiDesign_TabsSelectedPage(&d, tabs) == -1);
 	CHECK(UiDesign_Node(&d, tabs)->selected == -1);
@@ -1505,8 +1522,8 @@ static void test_tabs_pages(void)
 	CHECK(UiDesign_TabsPageCount(&d, tabs) == 1);
 	CHECK(UiDesign_TabsSelectedPage(&d, tabs) == 0);
 	n = UiDesign_Node(&d, p1);
-	CHECK(n->type == UI_DN_COLUMN && n->wMode == UI_DN_SIZE_FILL &&
-		n->hMode == UI_DN_SIZE_FILL);
+	CHECK(n->type == UI_FN_COLUMN && n->wMode == UI_FN_SIZE_FILL &&
+		n->hMode == UI_FN_SIZE_FILL);
 	CHECK(n->padding[0] == 12.0f && n->gap == 8.0f);
 
 	p2 = UiDesign_TabsInsertPage(&d, tabs, 1, "page2", "页 2");
@@ -1576,10 +1593,10 @@ static void test_tabs_pages(void)
 	/* 重排 / 通用删除后当前页跟随页面身份 */
 	UiDesign_Init(&m);
 	g = UiDesign_AddGroup(&m, "g", "G");
-	w = mk_view_host(&m, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&m, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&m, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&m, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&m, w)->root = root;
-	tabs = UiDesign_AddNode(&m, w, UI_DN_TABS, root, "tabs", "Tabs");
+	tabs = UiDesign_AddNode(&m, w, UI_FN_TABS, root, "tabs", "Tabs");
 	p1 = UiDesign_TabsInsertPage(&m, tabs, 0, "a", "A");
 	p2 = UiDesign_TabsInsertPage(&m, tabs, 1, "b", "B");
 	p3 = UiDesign_TabsInsertPage(&m, tabs, 2, "c", "C");
@@ -1614,27 +1631,27 @@ static void test_tabs_pages(void)
 
 static void test_ringprogress_node(void)
 {
-	UiDesignDoc a, b;
+	UiFormDoc a, b;
 	char *json;
 	char report[128];
 	static char buf[32768];
 	int g, w, root, r1, r2;
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	UiDesign_Init(&a);
 	g = UiDesign_AddGroup(&a, "g", "G");
-	w = mk_view_host(&a, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&a, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&a, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&a, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&a, w)->root = root;
-	UiDesign_Node(&a, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, root)->hMode = UI_DN_SIZE_FILL;
-	r1 = UiDesign_AddNode(&a, w, UI_DN_RINGPROGRESS, root, "ring", "圆环");
-	r2 = UiDesign_AddNode(&a, w, UI_DN_RINGPROGRESS, root, "ring2", "圆环2");
+	UiDesign_Node(&a, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, root)->hMode = UI_FN_SIZE_FILL;
+	r1 = UiDesign_AddNode(&a, w, UI_FN_RINGPROGRESS, root, "ring", "圆环");
+	r2 = UiDesign_AddNode(&a, w, UI_FN_RINGPROGRESS, root, "ring2", "圆环2");
 
-	CHECK(UiDesign_TypeFromName("ringprogress") == UI_DN_RINGPROGRESS);
-	CHECK(UiDesign_TypeFromName(UiDesign_TypeName(UI_DN_RINGPROGRESS)) ==
-		UI_DN_RINGPROGRESS);
+	CHECK(UiForm_TypeFromName("ringprogress") == UI_FN_RINGPROGRESS);
+	CHECK(UiForm_TypeFromName(UiForm_TypeName(UI_FN_RINGPROGRESS)) ==
+		UI_FN_RINGPROGRESS);
 	n = UiDesign_Node(&a, r1);
 	CHECK(n->w == 160.0f && n->h == 160.0f);
 	CHECK(n->ringMax == 100.0f && n->ringWidth == 14.0f);
@@ -1661,7 +1678,7 @@ static void test_ringprogress_node(void)
 	if (json && UiDesign_FromJson(&b, json)) {
 		int br1 = UiDesign_FindNode(&b, 0, "ring");
 		int br2 = UiDesign_FindNode(&b, 0, "ring2");
-		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->type == UI_DN_RINGPROGRESS);
+		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->type == UI_FN_RINGPROGRESS);
 		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->ringMax == 10.0f);
 		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->ringWidth == 18.0f);
 		CHECK(br1 >= 0 && UiDesign_Node(&b, br1)->checked == 0);
@@ -1687,20 +1704,22 @@ static void test_ringprogress_node(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&a, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, ", 20, "));
-	CHECK(has_sub(buf, "p1->value=0.720f;"));
-	CHECK(has_sub(buf, "p1->ringMax=10.000f;"));
-	CHECK(has_sub(buf, "p1->ringWidth=18.000f;"));
-	CHECK(has_sub(buf, "p1->checked=0;"));
-	CHECK(has_sub(buf, "p1->color=0x802563ebu;"));
-	CHECK(has_sub(buf, "p1, \"存储空间\""));
-	CHECK(has_sub(buf, "p1, \"GB\""));
-	/* 默认圆环不输出无效/默认字段 */
-	CHECK(!has_sub(buf, "p2->value="));
-	CHECK(!has_sub(buf, "p2->checked="));
-	CHECK(!has_sub(buf, "p2->color="));
-	CHECK(!has_sub(buf, "p2->ringMax="));
-	CHECK(!has_sub(buf, "p2->ringWidth="));
+	CHECK(compiled_output_clean(buf));
+	CHECK(has_sub(buf, ".type=UI_FN_RINGPROGRESS"));
+	CHECK(has_sub(buf, ".id=\"ring\", .name=\"圆环\", .w=160.000f, .h=160.000f"));
+	CHECK(has_sub(buf, ".color=0x802563ebu"));
+	CHECK(has_sub(buf, ".checked=0"));
+	CHECK(has_sub(buf, ".value=0.720f"));
+	CHECK(has_sub(buf, ".ringMax=10.000f"));
+	CHECK(has_sub(buf, ".ringWidth=18.000f"));
+	CHECK(has_sub(buf, ".text=\"存储空间\""));
+	CHECK(has_sub(buf, ".hint=\"GB\""));
+	CHECK(has_sub(buf, "UiRingProgress_SetStyle(&w_win_1, kNodes[1].ringWidth, kNodes[1].color, kNodes[1].checked)"));
+	CHECK(has_sub(buf, "UiRingProgress_SetTitle(&w_win_1, kNodes[1].text)"));
+	CHECK(has_sub(buf, "UiRingProgress_SetUnit(&w_win_1, kNodes[1].hint)"));
+	CHECK(has_sub(buf, "g_win_SetValue_ring"));
+	CHECK(!has_sub(buf, "g_win_SetChecked_ring"));
+	CHECK(!has_sub(buf, "g_win_SetSelected_ring"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 
@@ -1710,27 +1729,27 @@ static void test_ringprogress_node(void)
 
 static void test_qrcode_node(void)
 {
-	UiDesignDoc a, b;
+	UiFormDoc a, b;
 	char *json;
 	char report[128];
 	static char buf[32768];
 	int g, w, root, q1, q2;
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	UiDesign_Init(&a);
 	g = UiDesign_AddGroup(&a, "g", "G");
-	w = mk_view_host(&a, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&a, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&a, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&a, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&a, w)->root = root;
-	UiDesign_Node(&a, root)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&a, root)->hMode = UI_DN_SIZE_FILL;
-	q1 = UiDesign_AddNode(&a, w, UI_DN_QRCODE, root, "qr", "二维码");
+	UiDesign_Node(&a, root)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&a, root)->hMode = UI_FN_SIZE_FILL;
+	q1 = UiDesign_AddNode(&a, w, UI_FN_QRCODE, root, "qr", "二维码");
 	UiDesign_NodeSetText(UiDesign_Node(&a, q1), "https://example.com");
-	q2 = UiDesign_AddNode(&a, w, UI_DN_QRCODE, root, "qr2", "二维码2");
+	q2 = UiDesign_AddNode(&a, w, UI_FN_QRCODE, root, "qr2", "二维码2");
 
-	CHECK(UiDesign_TypeFromName("qrcode") == UI_DN_QRCODE);
-	CHECK(UiDesign_TypeFromName(UiDesign_TypeName(UI_DN_QRCODE)) == UI_DN_QRCODE);
+	CHECK(UiForm_TypeFromName("qrcode") == UI_FN_QRCODE);
+	CHECK(UiForm_TypeFromName(UiForm_TypeName(UI_FN_QRCODE)) == UI_FN_QRCODE);
 
 	/* 默认值: 黑前景/白背景/M; 尺寸 120x120 */
 	n = UiDesign_Node(&a, q1);
@@ -1757,7 +1776,7 @@ static void test_qrcode_node(void)
 	if (json && UiDesign_FromJson(&b, json)) {
 		int bq = UiDesign_FindNode(&b, 0, "qr");
 		int bq2 = UiDesign_FindNode(&b, 0, "qr2");
-		CHECK(bq >= 0 && UiDesign_Node(&b, bq)->type == UI_DN_QRCODE);
+		CHECK(bq >= 0 && UiDesign_Node(&b, bq)->type == UI_FN_QRCODE);
 		CHECK(bq >= 0 && UiDesign_Node(&b, bq)->ecc == UI_QR_ECC_H);
 		CHECK(bq >= 0 && UiDesign_Node(&b, bq)->bgColor == 0xFFF5F5F5u);
 		CHECK(bq >= 0 && strcmp(UiDesign_Node(&b, bq)->text,
@@ -1789,14 +1808,19 @@ static void test_qrcode_node(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&a, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, "UiDesign_AddNode(&gDoc, 0, 19,"));
-	CHECK(has_sub(buf, "\"https://example.com\""));
-	CHECK(has_sub(buf, "->ecc=3"));
-	CHECK(has_sub(buf, "->bgColor=0xfff5f5f5u"));
-	CHECK(has_sub(buf, "->logoRatio=0.24"));
-	CHECK(has_sub(buf, "->qrPad=2.5"));
-	CHECK(has_sub(buf, "UiDesign_SetString(&p1->logoSrc, \"assets/logo.png\");"));
-	CHECK(!has_sub(buf, "->color="));    /* 前景色为默认黑, 不生成 */
+	CHECK(compiled_output_clean(buf));
+	CHECK(has_sub(buf, ".type=UI_FN_QRCODE, .owner=0, .parent=0, .id=\"qr\""));
+	CHECK(has_sub(buf, ".text=\"https://example.com\""));
+	CHECK(has_sub(buf, ".ecc=3"));
+	CHECK(has_sub(buf, ".bgColor=0xfff5f5f5u"));
+	CHECK(has_sub(buf, ".logoRatio=0.240f"));
+	CHECK(has_sub(buf, ".qrPad=2.500f"));
+	CHECK(has_sub(buf, ".logoSrc=\"assets/logo.png\""));
+	CHECK(has_sub(buf, "UiQrCode_SetEcc(&w_win_1, kNodes[1].ecc)"));
+	CHECK(has_sub(buf, "UiQrCode_SetLogoSrc(&w_win_1, kNodes[1].logoSrc)"));
+	CHECK(has_sub(buf, "UiQrCode_SetLogoRatio(&w_win_1, kNodes[1].logoRatio)"));
+	CHECK(has_sub(buf, "UiQrCode_SetPadding(&w_win_1, kNodes[1].qrPad)"));
+	CHECK(!has_sub(buf, "->color="));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 
@@ -1806,67 +1830,67 @@ static void test_qrcode_node(void)
 
 static void test_grid_columns(void)
 {
-	UiDesignDoc d, b;
+	UiFormDoc d, b;
 	UiRect *rects;
 	char *json;
 	char report[128];
 	static char buf[32768];
 	int g, w, root, a, c1, c2, sp;
 	WCHAR pc[MAX_PATH], ph[MAX_PATH];
-	UiDesignNode *n;
+	UiFormNode *n;
 
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_GRID, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_GRID, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gridCols = 3;
 	n->gridRows = 1;
 	n->gridColGap = 10.0f;
 	n->gridRowGap = 0.0f;
 	UiDesign_SetString(&n->gridColTracks, "100,1fr,auto");
-	a = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "a", "A");
-	c1 = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "b", "B");
-	c2 = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "c", "C");
-	UiDesign_Node(&d, a)->wMode = UI_DN_SIZE_FILL;
-	UiDesign_Node(&d, a)->align = UI_DN_ALIGN_CENTER;
-	UiDesign_Node(&d, a)->textAlign = UI_DN_ALIGN_CENTER;
-	UiDesign_Node(&d, a)->textVAlign = UI_DN_VALIGN_TOP;
-	UiDesign_Node(&d, c1)->wMode = UI_DN_SIZE_FILL;
+	a = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "a", "A");
+	c1 = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "b", "B");
+	c2 = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "c", "C");
+	UiDesign_Node(&d, a)->wMode = UI_FN_SIZE_FILL;
+	UiDesign_Node(&d, a)->align = UI_FN_ALIGN_CENTER;
+	UiDesign_Node(&d, a)->textAlign = UI_FN_ALIGN_CENTER;
+	UiDesign_Node(&d, a)->textVAlign = UI_FN_VALIGN_TOP;
+	UiDesign_Node(&d, c1)->wMode = UI_FN_SIZE_FILL;
 	n = UiDesign_Node(&d, c2);
-	n->wMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FIXED;
 	n->w = 60.0f;
 	n->gridCol = 2;
-	UiDesign_Node(&d, a)->hMode = UI_DN_SIZE_FIXED;
+	UiDesign_Node(&d, a)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, a)->h = 20.0f;
-	UiDesign_Node(&d, c1)->hMode = UI_DN_SIZE_FIXED;
+	UiDesign_Node(&d, c1)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, c1)->h = 20.0f;
-	UiDesign_Node(&d, c2)->hMode = UI_DN_SIZE_FIXED;
+	UiDesign_Node(&d, c2)->hMode = UI_FN_SIZE_FIXED;
 	UiDesign_Node(&d, c2)->h = 20.0f;
 
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
 	/* 300 - 2*10 = 280; 固定 100 + auto 60, 剩余 120 给 1fr */
 	CHECK(rects[a].x == 0.0f && rects[a].w == 100.0f);
 	CHECK(rects[c1].x == 110.0f && rects[c1].w == 120.0f);
 	CHECK(rects[c2].x == 240.0f && rects[c2].w == 60.0f);
 
 	/* 跨列单元格宽度 = 两列宽 + 中间 gap */
-	sp = UiDesign_AddNode(&d, w, UI_DN_LABEL, root, "sp", "Span");
+	sp = UiDesign_AddNode(&d, w, UI_FN_LABEL, root, "sp", "Span");
 	n = UiDesign_Node(&d, sp);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FIXED;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FIXED;
 	n->h = 20.0f;
 	n->gridCol = 0;
 	n->colSpan = 2;
 	{
 		UiRect *r2 = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 			(SIZE_T)d.nodeCount * sizeof(UiRect));
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 100), r2,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 100), r2,
 			d.nodeCount) == 1);
 		CHECK(r2[sp].x == 0.0f && r2[sp].w == 230.0f);
 		HeapFree(GetProcessHeap(), 0, r2);
@@ -1877,7 +1901,7 @@ static void test_grid_columns(void)
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(UiRect));
 	UiDesign_SetString(&UiDesign_Node(&d, root)->gridColTracks, "");
-	CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
+	CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 300, 100), rects, d.nodeCount) == 1);
 	CHECK(rects[a].w > 93.2f && rects[a].w < 93.5f);
 	CHECK(rects[c1].x > 103.2f && rects[c1].x < 103.5f);
 	UiDesign_SetString(&UiDesign_Node(&d, root)->gridColTracks, "100,1fr,auto");
@@ -1907,10 +1931,14 @@ static void test_grid_columns(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&d, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
-	CHECK(has_sub(buf, "UiDesign_SetString(&p0->gridColTracks, \"100,1fr,auto\");"));
-	CHECK(has_sub(buf, "p1->align=1;"));
-	CHECK(has_sub(buf, "p1->textAlign=1;"));
-	CHECK(has_sub(buf, "p1->textVAlign=0;"));
+	CHECK(compiled_output_clean(buf));
+	CHECK(has_sub(buf, ".gridColTracks=\"100,1fr,auto\""));
+	CHECK(has_sub(buf, ".id=\"a\", .name=\"A\""));
+	CHECK(has_sub(buf, ".align=1, .textAlign=1, .textVAlign=0"));
+	CHECK(has_sub(buf, ".id=\"c\", .name=\"C\", .w=60.000f"));
+	CHECK(has_sub(buf, ".gridCol=2"));
+	CHECK(has_sub(buf, ".id=\"sp\", .name=\"Span\""));
+	CHECK(has_sub(buf, ".gridCol=0, .colSpan=2"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
 
@@ -1932,7 +1960,7 @@ static void test_view_host_model(void)
 		"\"hosts\":[{\"id\":\"main\",\"name\":\"W\",\"title\":\"T\","
 		"\"kind\":1,\"group\":\"main\",\"width\":400,\"height\":300,"
 		"\"minWidth\":0,\"minHeight\":0,\"theme\":0,\"view\":\"main\"}]}";
-	UiDesignDoc d;
+	UiFormDoc d;
 	char report[128];
 	static char buf[32768];
 	char old[2048];
@@ -1947,8 +1975,8 @@ static void test_view_host_model(void)
 	CHECK(strcmp(d.views[0].id, "main") == 0);
 	CHECK(d.views[0].root >= 0);
 	CHECK(d.hosts[0].view == 0);
-	CHECK(d.hosts[0].kind == UI_DH_DIALOG);
-	CHECK(d.nodes[d.views[0].root].type == UI_DN_COLUMN);
+	CHECK(d.hosts[0].kind == UI_FH_DIALOG);
+	CHECK(d.nodes[d.views[0].root].type == UI_FN_COLUMN);
 	{
 		char *j = UiDesign_ToJson(&d);
 		CHECK(j && has_sub(j, "\"version\":4"));
@@ -1973,15 +2001,15 @@ static void test_view_host_model(void)
 	UiDesign_SetString(&d.groups[g].symbolPrefix, "Main");
 	v1i = UiDesign_AddView(&d, "content", "Content");
 	UiDesign_View(&d, v1i)->group = g;
-	r = UiDesign_AddNode(&d, v1i, UI_DN_COLUMN, -1, "root", "Root");
+	r = UiDesign_AddNode(&d, v1i, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, v1i)->root = r;
-	h1 = UiDesign_AddHost(&d, "win1", "Win", UI_DH_WINDOW, g);
-	h2 = UiDesign_AddHost(&d, "panel1", "Panel", UI_DH_PANEL, g);
+	h1 = UiDesign_AddHost(&d, "win1", "Win", UI_FH_WINDOW, g);
+	h2 = UiDesign_AddHost(&d, "panel1", "Panel", UI_FH_PANEL, g);
 	UiDesign_Host(&d, h1)->view = v1i;
 	UiDesign_Host(&d, h2)->view = v1i;
 	v2i = UiDesign_AddView(&d, "other", "Other");
 	UiDesign_View(&d, v2i)->group = g;
-	r = UiDesign_AddNode(&d, v2i, UI_DN_COLUMN, -1, "root", "Root");
+	r = UiDesign_AddNode(&d, v2i, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, v2i)->root = r;
 	UiDesign_SetString(&d.groups[g].outputC, "designer_vh.ui.c");
 	UiDesign_SetString(&d.groups[g].outputH, "designer_vh.ui.h");
@@ -1992,13 +2020,16 @@ static void test_view_host_model(void)
 	DeleteFileW(ph);
 	CHECK(UiDesign_GenerateGroup(&d, g, L"build\\gen", report, sizeof(report)) == 2);
 	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(compiled_output_clean(buf));
 	CHECK(has_sub(buf, "Main_win1_Draw"));
 	CHECK(has_sub(buf, "Main_panel1_Draw"));
 	CHECK(has_sub(buf, "Main_panel1_Init"));
-	/* 视图只构建一次, 两个宿主引用同一视图变量 */
-	CHECK(has_sub(buf, "UiDesign_AddView(&gDoc, \"content\", \"Content\")"));
-	CHECK(has_sub(buf, "pw0->view=v0;"));
-	CHECK(has_sub(buf, "pw1->view=v0;"));
+	/* 视图与宿主均为静态表; 两个宿主复用同一视图索引. */
+	CHECK(has_sub(buf, "{ \"content\", \"Content\", 800.000f, 540.000f, 0, 0 }"));
+	CHECK(has_sub(buf, "{ \"win1\", \"Win\", \"Win\", 0, 0, 800.000f, 540.000f, 320.000f, 240.000f, 0, 0 }"));
+	CHECK(has_sub(buf, "{ \"panel1\", \"Panel\", \"Panel\", 2, 0, 800.000f, 540.000f, 320.000f, 240.000f, 0, 0 }"));
+	CHECK(has_sub(buf, "UiForm_Layout(&kDoc, 0, rc, s_win1_rects, 2)"));
+	CHECK(has_sub(buf, "UiForm_Layout(&kDoc, 0, rc, s_panel1_rects, 2)"));
 	CHECK(read_all(ph, buf, sizeof(buf)) == 1);
 	CHECK(has_sub(buf, "Main_HOST_WIN1"));
 	DeleteFileW(pc);
@@ -2016,33 +2047,33 @@ static void test_view_host_model(void)
 
 static void test_size_mode_normalize(void)
 {
-	UiDesignDoc d;
+	UiFormDoc d;
 	int g, v, root;
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	v = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, v, UI_DN_COLUMN, -1, "root", "Root");
+	v = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, v, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, v)->root = root;
-	n = UiDesign_Node(&d, UiDesign_AddNode(&d, v, UI_DN_LABEL, root, "a", "A"));
-	UiDesign_Node(&d, root)->wMode = UI_DN_SIZE_GROW;
-	UiDesign_Node(&d, root)->hMode = UI_DN_SIZE_FILL;
-	n->wMode = UI_DN_SIZE_AUTO;
-	n->hMode = UI_DN_SIZE_AUTO;
+	n = UiDesign_Node(&d, UiDesign_AddNode(&d, v, UI_FN_LABEL, root, "a", "A"));
+	UiDesign_Node(&d, root)->wMode = UI_FN_SIZE_GROW;
+	UiDesign_Node(&d, root)->hMode = UI_FN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_AUTO;
+	n->hMode = UI_FN_SIZE_AUTO;
 	n->w = 0.0f;
 	n->h = 0.0f;
-	UiDesign_NormalizeSizeModes(&d);
-	CHECK(UiDesign_Node(&d, root)->wMode == UI_DN_SIZE_FILL);
-	CHECK(UiDesign_Node(&d, root)->hMode == UI_DN_SIZE_FILL);
-	CHECK(n->wMode == UI_DN_SIZE_FIXED && n->w == UiDesign_DefaultW(UI_DN_LABEL));
-	CHECK(n->hMode == UI_DN_SIZE_FIXED && n->h == UiDesign_DefaultH(UI_DN_LABEL));
+	UiForm_NormalizeSizeModes(&d);
+	CHECK(UiDesign_Node(&d, root)->wMode == UI_FN_SIZE_FILL);
+	CHECK(UiDesign_Node(&d, root)->hMode == UI_FN_SIZE_FILL);
+	CHECK(n->wMode == UI_FN_SIZE_FIXED && n->w == UiForm_DefaultW(UI_FN_LABEL));
+	CHECK(n->hMode == UI_FN_SIZE_FIXED && n->h == UiForm_DefaultH(UI_FN_LABEL));
 	UiDesign_Free(&d);
 }
 
 static void test_dynamic_capacities(void)
 {
-	UiDesignDoc d, b;
-	UiDesignNode *n, *dup;
+	UiFormDoc d, b;
+	UiFormNode *n, *dup;
 	UiRect *rects;
 	char *json, *longText, *tracks, *symbol;
 	char report[128];
@@ -2052,8 +2083,8 @@ static void test_dynamic_capacities(void)
 	int g, w, root, node, copy, i, loaded;
 	UiDesign_Init(&d);
 	g = UiDesign_AddGroup(&d, "g", "G");
-	w = mk_view_host(&d, g, UI_DH_WINDOW, "win");
-	root = UiDesign_AddNode(&d, w, UI_DN_COLUMN, -1, "root", "Root");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
 	UiDesign_View(&d, w)->root = root;
 	longText = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)textLen + 1);
 	tracks = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cols * 4);
@@ -2073,7 +2104,7 @@ static void test_dynamic_capacities(void)
 	CHECK(UiDesign_SetString(&d.groups[g].symbolPrefix, longText) == 1);
 	CHECK(UiDesign_SetString(&d.hosts[0].title, longText) == 1);
 	CHECK(UiDesign_SetString(&d.hosts[0].id, longText) == 1);
-	node = UiDesign_AddNode(&d, w, UI_DN_TEXTAREA, root, longText, longText);
+	node = UiDesign_AddNode(&d, w, UI_FN_TEXTAREA, root, longText, longText);
 	CHECK(node >= 0);
 	n = UiDesign_Node(&d, node);
 	CHECK(UiDesign_NodeSetText(n, longText) == 1);
@@ -2125,24 +2156,24 @@ static void test_dynamic_capacities(void)
 	UiDesign_NodeRemove(&d, copy);
 	UiDesign_NodeRemove(&d, node);
 	UiDesign_NodeRemove(&d, root);
-	root = UiDesign_AddNode(&d, w, UI_DN_GRID, -1, "grid", "Grid");
+	root = UiDesign_AddNode(&d, w, UI_FN_GRID, -1, "grid", "Grid");
 	UiDesign_View(&d, w)->root = root;
 	n = UiDesign_Node(&d, root);
-	n->wMode = UI_DN_SIZE_FILL;
-	n->hMode = UI_DN_SIZE_FILL;
+	n->wMode = UI_FN_SIZE_FILL;
+	n->hMode = UI_FN_SIZE_FILL;
 	n->gridCols = cols;
 	n->gridColGap = n->gridRowGap = 0.0f;
 	CHECK(UiDesign_SetString(&n->gridColTracks, tracks) == 1);
 	for (i = 0; i < cols; i++) {
 		char id[32];
 		sprintf(id, "cell%d", i);
-		CHECK(UiDesign_AddNode(&d, w, UI_DN_LABEL, root, id, "Cell") >= 0);
+		CHECK(UiDesign_AddNode(&d, w, UI_FN_LABEL, root, id, "Cell") >= 0);
 	}
 	rects = (UiRect *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
 		(SIZE_T)d.nodeCount * sizeof(*rects));
 	CHECK(rects != NULL);
 	if (rects) {
-		CHECK(UiDesign_Layout(&d, w, Ui_Rect(0, 0, 400, 100), rects,
+		CHECK(UiForm_Layout(&d, w, Ui_Rect(0, 0, 400, 100), rects,
 			d.nodeCount) == 1);
 		n = UiDesign_Node(&d, root);
 		CHECK(rects[n->children[0]].w == 10.0f);

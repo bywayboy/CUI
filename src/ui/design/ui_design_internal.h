@@ -49,20 +49,15 @@ void ds_addf(UiDStr *s, const char *fmt, ...);
 
 /* 模型内部 helper (ui_design_model.c) */
 int dn_reserve(void **arr, int *cap, int need, size_t elem);
-void dn_free_radio_group_strings(UiDesignRadioGroup *g);
-int dn_group_id_taken(const UiDesignDoc *doc, int owner, const char *id,
+void dn_free_radio_group_strings(UiFormRadioGroup *g);
+int dn_group_id_taken(const UiFormDoc *doc, int owner, const char *id,
 	int skip);
-char *dn_group_unique_id(const UiDesignDoc *doc, int owner,
+char *dn_group_unique_id(const UiFormDoc *doc, int owner,
 	const char *base, int skip);
 
 /* 文件读写 (ui_design_io.c) */
 char *dn_read_utf8(const wchar_t *path, int *outLen);
 int dn_write_utf8(const wchar_t *path, const char *text, int len);
-
-/* 布局内部 helper (ui_design_layout.c) */
-float dn_clampf(float v, float lo, float hi);
-float dn_tabs_header_h(int variant);
-void dn_inset(UiRect r, const float *pad, UiRect *out);
 
 /* 可选重型组件钩子 (ui_design_runtime.c 持有, ui_design_heavy.c 注册).
  * 未注册时 Markdown/WebView 节点走占位绘制, 不链接重型模块. */

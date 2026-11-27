@@ -5,11 +5,11 @@
 
 static int d_rg_parent_first(int idx)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	int gi, p, i;
 	if (idx < 0 || idx >= g_d.doc.nodeCount) return 0;
 	n = &g_d.doc.nodes[idx];
-	if (n->type != UI_DN_RADIO) return 0;
+	if (n->type != UI_FN_RADIO) return 0;
 	gi = d_node_group_index(idx);
 	if (gi < 0) return 0;
 	p = n->parent;
@@ -17,7 +17,7 @@ static int d_rg_parent_first(int idx)
 	for (i = 0; i < g_d.doc.nodes[p].childCount; i++) {
 		int ci = g_d.doc.nodes[p].children[i];
 		if (ci == idx) return 1;
-		if (g_d.doc.nodes[ci].type == UI_DN_RADIO &&
+		if (g_d.doc.nodes[ci].type == UI_FN_RADIO &&
 		    d_node_group_index(ci) == gi) return 0;
 	}
 	return 1;
@@ -25,7 +25,7 @@ static int d_rg_parent_first(int idx)
 
 static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 {
-	UiDesignNode *nd;
+	UiFormNode *nd;
 	UiRect rc;
 	UiWidgetState st;
 	UiId id;
@@ -34,7 +34,7 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 	if (idx < 0 || idx >= g_d.doc.nodeCount) return;
 	if (d_rg_parent_first(idx)) {
 		int gi = d_node_group_index(idx);
-		UiDesignRadioGroup *rg = d_rg(gi);
+		UiFormRadioGroup *rg = d_rg(gi);
 		if (rg) {
 			UiRect grc = Ui_Rect(panel.x + 8 + depth * 14.0f, *y,
 				panel.w - 16 - depth * 14.0f, ROW_H);
@@ -91,7 +91,7 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 			Gfx_StrokeRoundRect(g_d.app->gfx, rc, 4.0f,
 				g_d.app->theme.primary.base, 2.0f);
 	}
-	hasKids = nd->childCount > 0 && UiDesign_IsContainer(nd->type);
+	hasKids = nd->childCount > 0 && UiForm_IsContainer(nd->type);
 	collapsed = hasKids && idx < g_d.treeCollapsedN &&
 		g_d.treeCollapsed[idx];
 	if (hasKids) {
@@ -108,7 +108,7 @@ static void d_draw_tree_rec(int idx, int depth, float *y, UiRect panel)
 		Ui_Rect(rc.x + (hasKids ? 16 : 6), rc.y,
 			rc.w - (hasKids ? 80 : 70), rc.h), g_d.app->theme.text2,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-	Gfx_Text(g_d.app->gfx, g_d.app->theme.fMini, UiDesign_TypeName(nd->type),
+	Gfx_Text(g_d.app->gfx, g_d.app->theme.fMini, UiForm_TypeName(nd->type),
 		Ui_Rect(rc.x + rc.w - 62, rc.y, 58, rc.h), g_d.app->theme.text4,
 		GFX_TEXT_VCENTER | GFX_TEXT_RIGHT);
 	*y += ROW_H + 1;
@@ -277,17 +277,17 @@ void d_draw_left(void)
 	if (Ui_Button(ui, Ui_Id("dsn.add.host", 0, 0),
 	    Ui_Rect(panel.x + panel.w - 34, y - 2, 24, 20), "+",
 	    UI_BTYPE_DEFAULT, 1)) {
-		d_add_window(UI_DH_WINDOW);
+		d_add_window(UI_FH_WINDOW);
 		UiApp_Invalidate(g_d.app);
 	}
 	y += 24;
 	for (i = 0; i < g_d.doc.hostCount; i++) {
-		UiDesignHost *w = &g_d.doc.hosts[i];
+		UiFormHost *w = &g_d.doc.hosts[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.winrow", i, 0, 0), rc, 1);
 		char b[128];
-		const char *badge = w->kind == UI_DH_DIALOG ? "◇" :
-			(w->kind == UI_DH_PANEL ? "▤" : "▣");
+		const char *badge = w->kind == UI_FH_DIALOG ? "◇" :
+			(w->kind == UI_FH_PANEL ? "▤" : "▣");
 		if (g_d.selKind == DSEL_WINDOW && g_d.selWin == i)
 			Gfx_FillRoundRect(g, rc, 5.0f, t->primary.soft);
 		else if (st.hovered) Gfx_FillRoundRect(g, rc, 5.0f, t->rowOn);
@@ -312,7 +312,7 @@ void d_draw_left(void)
 	}
 	y += 24;
 	for (i = 0; i < g_d.doc.viewCount; i++) {
-		UiDesignView *v = &g_d.doc.views[i];
+		UiFormView *v = &g_d.doc.views[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.viewrow", i, 0, 0), rc, 1);
 		if (g_d.selView == i)
@@ -333,7 +333,7 @@ void d_draw_left(void)
 		t->text3, GFX_TEXT_VCENTER);
 	y += 20;
 	for (i = 0; i < g_d.doc.groupCount; i++) {
-		UiDesignGroup *gr = &g_d.doc.groups[i];
+		UiFormGroup *gr = &g_d.doc.groups[i];
 		UiRect rc = Ui_Rect(panel.x + 8, y, panel.w - 16, ROW_H);
 		UiWidgetState st = Ui_StateInstant(ui, Ui_IdIndex("dsn.grprow", i, 0, 0), rc, 1);
 		if (g_d.selKind == DSEL_GROUP && g_d.selGroup == i)
@@ -370,10 +370,10 @@ void d_draw_left(void)
 	}
 }
 
-static void d_collect_nodes(const UiDesignDoc *doc, int idx, int *out, int cap,
+static void d_collect_nodes(const UiFormDoc *doc, int idx, int *out, int cap,
 	int *count)
 {
-	const UiDesignNode *n;
+	const UiFormNode *n;
 	int i;
 	if (idx < 0 || idx >= doc->nodeCount || *count >= cap) return;
 	n = &doc->nodes[idx];
@@ -394,7 +394,7 @@ static char *d_with_suffix(const char *s, const char *suffix)
 
 static int d_group_paths(int gi, char **outC, char **outH)
 {
-	const UiDesignGroup *g = &g_d.doc.groups[gi];
+	const UiFormGroup *g = &g_d.doc.groups[gi];
 	*outC = g->outputC[0] ? d_strdup(g->outputC) : d_with_suffix(g->id, ".ui.c");
 	*outH = g->outputH[0] ? d_strdup(g->outputH) : d_with_suffix(g->id, ".ui.h");
 	return *outC && *outH;
@@ -525,26 +525,26 @@ int d_validate(char *msg, int cap)
 	}
 	msg[0] = 0;
 	for (i = 0; i < g_d.doc.nodeCount; i++) {
-		UiDesignNode *tn = &g_d.doc.nodes[i];
+		UiFormNode *tn = &g_d.doc.nodes[i];
 		int j2, isRoot = 0;
 		for (j2 = 0; j2 < g_d.doc.viewCount; j2++)
 			if (g_d.doc.views[j2].root == i) isRoot = 1;
 		if (tn->parent < 0) {
-			if (isRoot && tn->type == UI_DN_RADIO) {
+			if (isRoot && tn->type == UI_FN_RADIO) {
 				snprintf(msg, (size_t)cap, "单选项不能作为根节点: %s", tn->id);
 				goto done;
 			}
 			continue;    /* 已删除的分离节点不参与结构校验 */
 		}
 		if (tn->parent >= g_d.doc.nodeCount ||
-		    !UiDesign_CanParent(g_d.doc.nodes[tn->parent].type, tn->type)) {
+		    !UiForm_CanParent(g_d.doc.nodes[tn->parent].type, tn->type)) {
 			snprintf(msg, (size_t)cap, "节点父容器不合法: %s", tn->id);
 			goto done;
 		}
-		if (tn->type == UI_DN_RADIO && tn->radioGroupUid &&
+		if (tn->type == UI_FN_RADIO && tn->radioGroupUid &&
 		    UiDesign_RadioGroupFind(&g_d.doc, tn->radioGroupUid) < 0 && !msg[0])
 			snprintf(msg, (size_t)cap, "选项引用了不存在的单选组: %s", tn->id);
-		if (tn->type != UI_DN_TABS || tn->parent < 0) continue;
+		if (tn->type != UI_FN_TABS || tn->parent < 0) continue;
 		if (tn->selected < -1 || tn->selected >= tn->childCount) {
 			UiDesign_TabsNormalize(&g_d.doc, i);
 			g_d.doc.dirty = 1;
@@ -552,7 +552,7 @@ int d_validate(char *msg, int cap)
 		if (tn->childCount == 0 && !msg[0])
 			snprintf(msg, (size_t)cap, "标签页无页面: %s", tn->id);
 		for (j2 = 0; j2 < tn->childCount; j2++)
-			if (!UiDesign_IsContainer(g_d.doc.nodes[tn->children[j2]].type) && !msg[0]) {
+			if (!UiForm_IsContainer(g_d.doc.nodes[tn->children[j2]].type) && !msg[0]) {
 				snprintf(msg, (size_t)cap, "标签页含非容器页: %s", g_d.doc.nodes[tn->children[j2]].name);
 				break;
 			}
@@ -573,7 +573,7 @@ done:
 static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
 {
 	UiTheme *t = &g_d.app->theme;
-	UiDesignNode *n = d_selnode();
+	UiFormNode *n = d_selnode();
 	static const char *const wLabels[2] = { "固定", "填充" };
 	static const char *const hLabels[2] = { "固定", "填充" };
 	static const char *const aLabels[3] = { "起点", "居中", "末端" };
@@ -590,7 +590,7 @@ static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
 		Ui_Rect(panel.x + 32, y, panel.w - 36, 26), wLabels, NULL, NULL,
 		UI_BTN_PRIMARY);
 	if (c >= 0) {
-		n->wMode = c ? UI_DN_SIZE_FILL : UI_DN_SIZE_FIXED;
+		n->wMode = c ? UI_FN_SIZE_FILL : UI_FN_SIZE_FIXED;
 		g_d.doc.dirty = 1;
 		g_d.layoutReady = 0;
 		d_undo_push();
@@ -604,7 +604,7 @@ static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
 		Ui_Rect(panel.x + 32, y, panel.w - 36, 26), hLabels, NULL, NULL,
 		UI_BTN_PRIMARY);
 	if (c >= 0) {
-		n->hMode = c ? UI_DN_SIZE_FILL : UI_DN_SIZE_FIXED;
+		n->hMode = c ? UI_FN_SIZE_FILL : UI_FN_SIZE_FIXED;
 		g_d.doc.dirty = 1;
 		g_d.layoutReady = 0;
 		d_undo_push();
@@ -619,9 +619,9 @@ static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
 		NULL, UI_BTN_PRIMARY);
 	if (c >= 0) { n->align = c; g_d.doc.dirty = 1; g_d.layoutReady = 0; d_undo_push(); UiApp_Invalidate(g_d.app); }
 	y += 30;
-	if (UiDesign_IsContainer(n->type)) {
-		int kind = n->type == UI_DN_ABSOLUTE ? 3
-			: (n->type == UI_DN_ROW ? 1 : (n->type == UI_DN_GRID ? 2 : 0));
+	if (UiForm_IsContainer(n->type)) {
+		int kind = n->type == UI_FN_ABSOLUTE ? 3
+			: (n->type == UI_FN_ROW ? 1 : (n->type == UI_FN_GRID ? 2 : 0));
 		Gfx_Text(g_d.app->gfx, t->fSmall, "容器",
 			Ui_Rect(panel.x + 4, y, 42, 26), t->text3, GFX_TEXT_VCENTER);
 		UiButtonGroup_SetSelected(&g_d.constraintKind, kind);
@@ -629,10 +629,10 @@ static float d_draw_constraints(UiContext *ui, UiRect panel, float y)
 			Ui_Rect(panel.x + 46, y, panel.w - 50, 26), kLabels, NULL, NULL,
 			UI_BTN_PRIMARY);
 		if (c >= 0) {
-			int types[4] = { UI_DN_COLUMN, UI_DN_ROW, UI_DN_GRID, UI_DN_ABSOLUTE };
+			int types[4] = { UI_FN_COLUMN, UI_FN_ROW, UI_FN_GRID, UI_FN_ABSOLUTE };
 			if (n->type != types[c]) {
 				n->type = types[c];
-				if (n->type == UI_DN_GRID) d_grid_defaults(n);
+				if (n->type == UI_FN_GRID) d_grid_defaults(n);
 				g_d.doc.dirty = 1;
 				g_d.layoutReady = 0;
 				d_undo_push();
@@ -696,7 +696,7 @@ static void d_do_align(int action)
 			float step = (c1 - c0) / (float)(n - 1);
 			for (i = 1; i < n - 1; i++) {
 				int idx = list[i];
-				UiDesignNode *nd = &g_d.doc.nodes[idx];
+				UiFormNode *nd = &g_d.doc.nodes[idx];
 				int parent = d_layout_parent(idx);
 				UiRect pr = g_d.rects[parent];
 				float inner = action == 6
@@ -710,7 +710,7 @@ static void d_do_align(int action)
 	} else {
 		for (i = 0; i < n; i++) {
 			int idx = list[i];
-			UiDesignNode *nd = &g_d.doc.nodes[idx];
+			UiFormNode *nd = &g_d.doc.nodes[idx];
 			int parent = d_layout_parent(idx);
 			UiRect pr = g_d.rects[parent];
 			float innerX = pr.x + g_d.doc.nodes[parent].padding[0];
@@ -746,9 +746,9 @@ void d_draw_props(void)
 
 	/* 属性行不再对应某个 Radio 时, 收起遗留的下拉弹层. */
 	if (g_d.propRgReady && UiPopupManager_IsOpen(&g_d.pm, g_d.propRgSelect.id)) {
-		UiDesignNode *rn = d_selnode();
+		UiFormNode *rn = d_selnode();
 		if (g_d.propsTab != 0 || g_d.selKind != DSEL_NODE || !rn ||
-		    rn->type != UI_DN_RADIO || g_d.selNode != g_d.propRgNode)
+		    rn->type != UI_FN_RADIO || g_d.selNode != g_d.propRgNode)
 			UiPopupManager_Close(&g_d.pm, ui);
 	}
 
@@ -783,7 +783,7 @@ void d_draw_props(void)
 		Gfx_PushClip(g, props);
 		for (i = 0; i < count && y + 22 < props.y + props.h; i++) {
 			int ni = list[i];
-			UiDesignNode *nd = &g_d.doc.nodes[ni];
+			UiFormNode *nd = &g_d.doc.nodes[ni];
 			UiRect rc;
 			UiWidgetState st;
 			char b[160];
@@ -792,7 +792,7 @@ void d_draw_props(void)
 			if (d_sel_has(ni))
 				Gfx_FillRoundRect(g, rc, 4, t->primary.soft);
 			else if (st.hovered) Gfx_FillRoundRect(g, rc, 4, t->rowOn);
-			snprintf(b, sizeof(b), "%-10.10s  %s", nd->id, UiDesign_TypeName(nd->type));
+			snprintf(b, sizeof(b), "%-10.10s  %s", nd->id, UiForm_TypeName(nd->type));
 			Gfx_Text(g, t->fSmall, b, Ui_Rect(rc.x + 6, rc.y, rc.w - 8, rc.h),
 				t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 			if (ui->clicked == Ui_IdIndex("dsn.comp", ni, 0, 0)) {
@@ -898,7 +898,7 @@ void d_draw_props(void)
 				Ui_Rect(rr.x + 4, rr.y, 120, rr.h), t->text3,
 				GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 			if (p->kind == DPK_COLOR) {
-				UiDesignNode *cn = d_selnode();
+				UiFormNode *cn = d_selnode();
 				int isBg = p->key == DK_N_BGCOLOR;
 				UiColorSelect *cs = isBg ? &g_d.propColorBg : &g_d.propColor;
 				int *syncNode = isBg ? &g_d.propColorBgNode : &g_d.propColorNode;
@@ -918,7 +918,7 @@ void d_draw_props(void)
 						int si, changed = 0;
 						int cnt = g_d.selSetN > 1 ? g_d.selSetN : 1;
 						for (si = 0; si < cnt; si++) {
-							UiDesignNode *sn = cnt > 1
+							UiFormNode *sn = cnt > 1
 								? &g_d.doc.nodes[g_d.selSet[si]] : cn;
 							unsigned old = isBg ? sn->bgColor : sn->color;
 							if (c != old) {
@@ -937,8 +937,8 @@ void d_draw_props(void)
 				continue;
 			}
 			if (p->key == DK_N_RADIOGROUP) {
-				UiDesignNode *rn = d_selnode();
-				if (rn && rn->type == UI_DN_RADIO && g_d.propRgReady) {
+				UiFormNode *rn = d_selnode();
+				if (rn && rn->type == UI_FN_RADIO && g_d.propRgReady) {
 					int ei = d_rg_combo_index(rn->owner,
 						d_node_group_index(g_d.selNode));
 					g_d.propRgNode = g_d.selNode;

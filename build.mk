@@ -35,7 +35,7 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\ui_feecard.obj \
     $(OBJ)\ui_design_util.obj $(OBJ)\ui_design_model.obj \
     $(OBJ)\ui_design_json.obj $(OBJ)\ui_design_io.obj \
-    $(OBJ)\ui_design_layout.obj $(OBJ)\ui_design_runtime.obj \
+    $(OBJ)\ui_form_layout.obj $(OBJ)\ui_design_runtime.obj \
     $(OBJ)\ui_design_codegen.obj \
     $(OBJ)\ui_dialog.obj $(OBJ)\ui_textarea.obj $(OBJ)\ui_code_edit.obj \
     $(OBJ)\ui_button_group.obj \
@@ -89,7 +89,7 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\ui_color_test.obj $(OBJ)\feecard_test.obj \
     $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj \
     $(OBJ)\code_edit_test.obj $(OBJ)\scaffold_test.obj \
-    $(OBJ)\design_runtime_test.obj
+    $(OBJ)\design_runtime_test.obj $(OBJ)\form_test.obj
 
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_multi.exe $(BIN)\cui_mvvm.exe $(BIN)\cui_scroll.exe \
@@ -110,7 +110,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
     $(BIN)\cui_code_edit_test.exe $(BIN)\cui_scaffold_test.exe \
-    $(BIN)\cui_design_runtime_test.exe \
+    $(BIN)\cui_design_runtime_test.exe $(BIN)\cui_form_test.exe \
     $(BIN)\cui_gallery.exe $(BIN)\cui_webview.exe $(BIN)\cui_svgedit.exe \
     $(BIN)\cui_designer.exe
 
@@ -165,6 +165,10 @@ $(OBJ)\mem_avx2.obj: src\lib\mem_avx2.c $(HEADERS) build.mk
 	@cl $(CFLAGS) $< /Fo$@
 
 {src\ui\design}.c{$(OBJ)}.obj:
+	@echo [cui] $<
+	@cl $(CFLAGS) $< /Fo$@
+
+{src\ui\form}.c{$(OBJ)}.obj:
 	@echo [cui] $<
 	@cl $(CFLAGS) $< /Fo$@
 
@@ -393,6 +397,10 @@ $(BIN)\cui_scaffold_test.exe: $(CORE_OBJS) $(OBJ)\designer_scaffold.obj $(OBJ)\s
 $(BIN)\cui_design_runtime_test.exe: $(CORE_OBJS) $(OBJ)\design_runtime_test.obj
 	@echo [cui] link design_runtime_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_form_test.exe: $(OBJ)\crtstub.obj $(OBJ)\mem_avx2.obj $(OBJ)\ui_form_layout.obj $(OBJ)\form_test.obj
+	@echo [cui] link form_test (neutral kernel only)
+	@link $(LIBS_CON) /OUT:$@ $** kernel32.lib
 
 $(BIN)\cui_qrcode_test.exe: $(CORE_OBJS) $(OBJ)\qrcode_test.obj
 	@echo [cui] link qrcode_test

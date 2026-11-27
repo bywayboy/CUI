@@ -38,7 +38,7 @@ typedef struct DToolItem {
 	uint32_t cp;
 } DToolItem;
 
-/* 单选组不是节点类型, 用超出 UI_DN_* 范围的插入工具值表示. */
+/* 单选组不是节点类型, 用超出 UI_FN_* 范围的插入工具值表示. */
 #define D_INSERT_RADIOGROUP 1000
 
 #define TOP_H       40.0f
@@ -166,7 +166,7 @@ typedef struct Designer Designer;
 typedef struct Designer {
 	UiApp *app;
 	UiPopupManager pm;
-	UiDesignDoc doc;
+	UiFormDoc doc;
 
 	int selKind;
 	int selWin;          /* 选中宿主 */
@@ -341,7 +341,7 @@ extern const DToolItem kToolbarItems[38];
 /* designer_util.c */
 double d_atof(const char *s);
 int d_atoi(const char *s);
-void d_autosize_window(UiDesignHost *w);
+void d_autosize_window(UiFormHost *w);
 float d_clampf(float v, float lo, float hi);
 void d_dir_of(const WCHAR *file, WCHAR *out, int cap);
 const char *d_dp_mode_name(int m);
@@ -403,7 +403,7 @@ int d_scaffold_name_from_file(const wchar_t *cuiPath, char *out, int cap);
 int d_scaffold_exe_name(const char *name, char *out, int cap);
 /* 事件 action 对应的生成桩函数名 (on_<ident>); 失败返回 0. */
 int d_scaffold_event_fn(const char *action, char *out, int cap);
-int d_scaffold_generate(const UiDesignDoc *doc, const wchar_t *dir,
+int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 	const char *name, const wchar_t *cuiRoot, int kind,
 	char *report, int cap);
 /* 保存 .cui 并生成 UI 应用脚手架; 1 = 成功. */
@@ -424,7 +424,7 @@ int d_parent_free(int parent);
 void d_prop_apply_edit(void);
 void d_prop_apply_text(int key, const char *text);
 void d_prop_start_edit(int row);
-UiDesignRadioGroup *d_rg(int gi);
+UiFormRadioGroup *d_rg(int gi);
 int d_rg_block_move(int gi, int dir);
 int d_rg_block_span(int gi, int *parent, int *start, int *count);
 void d_rg_combo_clear(void);
@@ -443,9 +443,9 @@ void d_sel_radio_group(int gi);
 int d_sel_radio_group_index(void);
 void d_sel_single(int idx);
 void d_sel_toggle(int idx);
-UiDesignNode *d_selnode(void);
-UiDesignRadioGroup *d_selrg(void);
-UiDesignView *d_selview(void);
+UiFormNode *d_selnode(void);
+UiFormRadioGroup *d_selrg(void);
+UiFormView *d_selview(void);
 const char *d_size_mode(int m);
 void d_translate_layout_node(int idx, float dx, float dy);
 char *d_unique_rg_id(int view, const char *base);
@@ -461,7 +461,7 @@ int d_copy_selection(void);
 void d_cut_selection(void);
 void d_del_selected(void);
 void d_dup_node(void);
-void d_grid_defaults(UiDesignNode *n);
+void d_grid_defaults(UiFormNode *n);
 int d_has_selected_ancestor(int idx);
 void d_init_added_node(int idx, int parent, int type, float x, float y);
 void d_inline_edit_start(int idx, int key);

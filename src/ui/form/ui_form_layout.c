@@ -1,7 +1,125 @@
 /*
- * ui_design_layout.c - 布局求解 (绝对/线性/网格) 与画布命中
+ * ui_form_layout.c - 中性表单内核: 类型元数据 + 布局求解 (绝对/线性/网格) + 命中
+ *
+ * 预览与编译式生成代码共享. 纯计算, 不依赖 editor/runtime/util:
+ * 无堆分配 (Grid 轨道用栈缓冲), 0CRT strcmp 由 crtstub 提供.
  */
-#include "ui/design/ui_design_internal.h"
+#include "ui/ui_form.h"
+#include "ui/ui_tab.h"
+
+int strcmp(const char *a, const char *b);
+
+/* ── 类型元数据 ─────────────────────────────────────────────────────── */
+
+static const struct {
+	const char *name;
+	float w, h;
+	int container;
+} kTypes[UI_FN_COUNT] = {
+	{ "absolute", 320, 240, 1 },
+	{ "column", 320, 240, 1 },
+	{ "row", 320, 80, 1 },
+	{ "grid", 320, 240, 1 },
+	{ "panel", 240, 160, 1 },
+	{ "label", 120, 20, 0 },
+	{ "button", 96, 32, 0 },
+	{ "input", 180, 34, 0 },
+	{ "checkbox", 120, 24, 0 },
+	{ "switch", 80, 28, 0 },
+	{ "slider", 180, 28, 0 },
+	{ "progress", 160, 10, 0 },
+	{ "select", 180, 34, 0 },
+	{ "image", 160, 100, 0 },
+	{ "separator", 2, 2, 0 },
+	{ "tabs", 320, 220, 1 },
+	{ "textarea", 240, 120, 0 },
+	{ "datepicker", 200, 34, 0 },
+	{ "colorsel", 180, 34, 0 },
+	{ "qrcode", 120, 120, 0 },
+	{ "ringprogress", 160, 160, 0 },
+	{ "radio", 120, 24, 0 },
+	{ "scroll", 320, 240, 1 },
+	{ "menu", 120, 32, 0 },
+	{ "navbar", 200, 160, 0 },
+	{ "buttongroup", 240, 32, 0 },
+	{ "pagination", 240, 32, 0 },
+	{ "loading", 240, 160, 0 },
+	{ "codeedit", 320, 200, 0 },
+	{ "markdown", 320, 240, 0 },
+	{ "webview", 480, 320, 0 }
+};
+
+const char *UiForm_TypeName(int type)
+{
+	if (type < 0 || type >= UI_FN_COUNT) return "?";
+	return kTypes[type].name;
+}
+
+float UiForm_DefaultW(int type)
+{
+	if (type < 0 || type >= UI_FN_COUNT) return 100.0f;
+	return kTypes[type].w;
+}
+
+float UiForm_DefaultH(int type)
+{
+	if (type < 0 || type >= UI_FN_COUNT) return 32.0f;
+	return kTypes[type].h;
+}
+
+int UiForm_IsContainer(int type)
+{
+	return type >= 0 && type < UI_FN_COUNT && kTypes[type].container;
+}
+
+int UiForm_IsLayoutContainer(int type)
+{
+	return type == UI_FN_ABSOLUTE || type == UI_FN_COLUMN ||
+		type == UI_FN_ROW || type == UI_FN_GRID || type == UI_FN_PANEL ||
+		type == UI_FN_TABS || type == UI_FN_SCROLL;
+}
+
+int UiForm_CanParent(int parentType, int childType)
+{
+	(void)childType;
+	return UiForm_IsContainer(parentType);
+}
+
+int UiForm_LayoutParent(const UiFormDoc *doc, int index)
+{
+	if (!doc || index < 0 || index >= doc->nodeCount) return -1;
+	return doc->nodes[index].parent;
+}
+
+int UiForm_TypeFromName(const char *name)
+{
+	int i;
+	if (!name) return -1;
+	for (i = 0; i < UI_FN_COUNT; i++)
+		if (strcmp(name, kTypes[i].name) == 0) return i;
+	return -1;
+}
+
+void UiForm_NormalizeSizeModes(UiFormDoc *doc)
+{
+	int i;
+	if (!doc) return;
+	for (i = 0; i < doc->nodeCount; i++) {
+		UiFormNode *n = &doc->nodes[i];
+		if (n->wMode == UI_FN_SIZE_AUTO) {
+			if (n->w <= 0.0f) n->w = UiForm_DefaultW(n->type);
+			n->wMode = UI_FN_SIZE_FIXED;
+		} else if (n->wMode == UI_FN_SIZE_GROW) {
+			n->wMode = UI_FN_SIZE_FILL;
+		}
+		if (n->hMode == UI_FN_SIZE_AUTO) {
+			if (n->h <= 0.0f) n->h = UiForm_DefaultH(n->type);
+			n->hMode = UI_FN_SIZE_FIXED;
+		} else if (n->hMode == UI_FN_SIZE_GROW) {
+			n->hMode = UI_FN_SIZE_FILL;
+		}
+	}
+}
 
 /* ── 布局 ───────────────────────────────────────────────────────────── */
 
@@ -10,15 +128,15 @@ float dn_clampf(float v, float lo, float hi)
 	return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static float dn_natural_w(const UiDesignNode *n)
+static float dn_natural_w(const UiFormNode *n)
 {
-	float w = n->w > 0.0f ? n->w : UiDesign_DefaultW(n->type);
+	float w = n->w > 0.0f ? n->w : UiForm_DefaultW(n->type);
 	return w;
 }
 
-static float dn_natural_h(const UiDesignNode *n)
+static float dn_natural_h(const UiFormNode *n)
 {
-	return n->h > 0.0f ? n->h : UiDesign_DefaultH(n->type);
+	return n->h > 0.0f ? n->h : UiForm_DefaultH(n->type);
 }
 
 /* 与 UiTabStyle_Line/Pill/Card 的默认高度一致. */
@@ -39,10 +157,10 @@ void dn_inset(UiRect r, const float *pad, UiRect *out)
 	if (out->h < 0.0f) out->h = 0.0f;
 }
 
-static void dn_layout_node(const UiDesignDoc *doc, int index, UiRect rect,
+static void dn_layout_node(const UiFormDoc *doc, int index, UiRect rect,
 	UiRect *rects);
 
-static void dn_constrain(const UiDesignNode *n, float *w, float *h)
+static void dn_constrain(const UiFormNode *n, float *w, float *h)
 {
 	if (n->minW > 0.0f && *w < n->minW) *w = n->minW;
 	if (n->maxW > 0.0f && *w > n->maxW) *w = n->maxW;
@@ -50,31 +168,31 @@ static void dn_constrain(const UiDesignNode *n, float *w, float *h)
 	if (n->maxH > 0.0f && *h > n->maxH) *h = n->maxH;
 }
 
-static void dn_layout_absolute(const UiDesignDoc *doc, const UiDesignNode *p,
+static void dn_layout_absolute(const UiFormDoc *doc, const UiFormNode *p,
 	UiRect inner, UiRect *rects)
 {
 	int i;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		UiRect r;
 		float w, h;
 		if (!doc->nodes[ci].visible) continue;
 		n = &doc->nodes[ci];
-		w = n->wMode == UI_DN_SIZE_FILL ? inner.w : dn_natural_w(n);
-		h = n->hMode == UI_DN_SIZE_FILL ? inner.h : dn_natural_h(n);
-		if (n->wMode == UI_DN_SIZE_FILL && (n->anchors & (UI_DN_ANCHOR_LEFT | UI_DN_ANCHOR_RIGHT))) {
+		w = n->wMode == UI_FN_SIZE_FILL ? inner.w : dn_natural_w(n);
+		h = n->hMode == UI_FN_SIZE_FILL ? inner.h : dn_natural_h(n);
+		if (n->wMode == UI_FN_SIZE_FILL && (n->anchors & (UI_FN_ANCHOR_LEFT | UI_FN_ANCHOR_RIGHT))) {
 			w = inner.w - n->margin[0] - n->margin[2];
 			r.x = inner.x + n->margin[0];
-		} else if (n->anchors & UI_DN_ANCHOR_RIGHT) {
+		} else if (n->anchors & UI_FN_ANCHOR_RIGHT) {
 			r.x = inner.x + inner.w - n->margin[2] - w;
 		} else {
 			r.x = inner.x + n->x + n->margin[0];
 		}
-		if (n->hMode == UI_DN_SIZE_FILL && (n->anchors & (UI_DN_ANCHOR_TOP | UI_DN_ANCHOR_BOTTOM))) {
+		if (n->hMode == UI_FN_SIZE_FILL && (n->anchors & (UI_FN_ANCHOR_TOP | UI_FN_ANCHOR_BOTTOM))) {
 			h = inner.h - n->margin[1] - n->margin[3];
 			r.y = inner.y + n->margin[1];
-		} else if (n->anchors & UI_DN_ANCHOR_BOTTOM) {
+		} else if (n->anchors & UI_FN_ANCHOR_BOTTOM) {
 			r.y = inner.y + inner.h - n->margin[3] - h;
 		} else {
 			r.y = inner.y + n->y + n->margin[1];
@@ -88,20 +206,20 @@ static void dn_layout_absolute(const UiDesignDoc *doc, const UiDesignNode *p,
 	}
 }
 
-static const float *dn_layout_margin(const UiDesignNode *n)
+static const float *dn_layout_margin(const UiFormNode *n)
 {
 	return n->margin;
 }
 
-float UiDesign_ScrollContentH(const UiDesignDoc *doc, int node)
+float UiForm_ScrollContentH(const UiFormDoc *doc, int node)
 {
-	const UiDesignNode *n;
+	const UiFormNode *n;
 	float h = 0.0f;
 	int i, count = 0;
 	if (!doc || node < 0 || node >= doc->nodeCount) return 0.0f;
 	n = &doc->nodes[node];
 	for (i = 0; i < n->childCount; i++) {
-		const UiDesignNode *c = &doc->nodes[n->children[i]];
+		const UiFormNode *c = &doc->nodes[n->children[i]];
 		if (!c->visible) continue;
 		h += dn_natural_h(c) + c->margin[1] + c->margin[3];
 		count++;
@@ -111,27 +229,27 @@ float UiDesign_ScrollContentH(const UiDesignDoc *doc, int node)
 }
 
 /* Scroll: 子节点按列排布在内容坐标里, FILL 高度取自然高 (内容无限高). */
-static void dn_layout_scroll(const UiDesignDoc *doc, const UiDesignNode *p,
+static void dn_layout_scroll(const UiFormDoc *doc, const UiFormNode *p,
 	UiRect inner, UiRect *rects)
 {
 	float cursor = inner.y;
 	int i;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		float w, h, crossPos = inner.x;
 		UiRect r;
 		if (!doc->nodes[ci].visible) continue;
 		n = &doc->nodes[ci];
-		w = n->wMode == UI_DN_SIZE_FILL ? inner.w - n->margin[0] - n->margin[2]
+		w = n->wMode == UI_FN_SIZE_FILL ? inner.w - n->margin[0] - n->margin[2]
 			: dn_natural_w(n);
 		h = dn_natural_h(n);
 		dn_constrain(n, &w, &h);
 		if (w < inner.w - n->margin[0] - n->margin[2]) {
-			if (n->align == UI_DN_ALIGN_CENTER)
+			if (n->align == UI_FN_ALIGN_CENTER)
 				crossPos = inner.x + n->margin[0] +
 					(inner.w - n->margin[0] - n->margin[2] - w) * 0.5f;
-			else if (n->align == UI_DN_ALIGN_END)
+			else if (n->align == UI_FN_ALIGN_END)
 				crossPos = inner.x + inner.w - n->margin[2] - w;
 			else crossPos = inner.x + n->margin[0];
 		} else crossPos = inner.x + n->margin[0];
@@ -141,7 +259,7 @@ static void dn_layout_scroll(const UiDesignDoc *doc, const UiDesignNode *p,
 	}
 }
 
-static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
+static void dn_layout_linear(const UiFormDoc *doc, const UiFormNode *p,
 	UiRect inner, int row, UiRect *rects)
 {
 	int i, count = 0;
@@ -159,7 +277,7 @@ static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
 	avail -= gapTotal;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		const float *m;
 		int mode;
 		if (!doc->nodes[ci].visible) continue;
@@ -167,16 +285,16 @@ static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
 		m = dn_layout_margin(n);
 		mode = row ? n->wMode : n->hMode;
 		marginTotal += row ? m[0] + m[2] : m[1] + m[3];
-		if (mode == UI_DN_SIZE_GROW || mode == UI_DN_SIZE_FILL)
+		if (mode == UI_FN_SIZE_GROW || mode == UI_FN_SIZE_FILL)
 			growSum += n->grow > 0.0f ? n->grow : 1.0f;
-		else if (mode == UI_DN_SIZE_FIXED)
+		else if (mode == UI_FN_SIZE_FIXED)
 			fixed += row ? n->w : dn_natural_h(n);
 		else fixed += row ? dn_natural_w(n) : dn_natural_h(n);
 	}
 	if (fixed > avail) fixed = avail;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		const float *m;
 		int mode, cmode;
 		float mainSize, crossSize, mainPos, crossPos = 0.0f;
@@ -194,15 +312,15 @@ static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
 		if (crossAvail < 0.0f) crossAvail = 0.0f;
 		mode = row ? n->wMode : n->hMode;
 		cmode = row ? n->hMode : n->wMode;
-		if (mode == UI_DN_SIZE_GROW || mode == UI_DN_SIZE_FILL)
+		if (mode == UI_FN_SIZE_GROW || mode == UI_FN_SIZE_FILL)
 			mainSize = growSum > 0.0f
 				? (avail - fixed - marginTotal) *
 					(n->grow > 0.0f ? n->grow : 1.0f) / growSum -
 					mainBefore - mainAfter : 0.0f;
-		else if (mode == UI_DN_SIZE_FIXED) mainSize = row ? n->w : dn_natural_h(n);
+		else if (mode == UI_FN_SIZE_FIXED) mainSize = row ? n->w : dn_natural_h(n);
 		else mainSize = row ? dn_natural_w(n) : dn_natural_h(n);
 		if (mainSize < 0.0f) mainSize = 0.0f;
-		if (cmode == UI_DN_SIZE_FILL || cmode == UI_DN_SIZE_GROW)
+		if (cmode == UI_FN_SIZE_FILL || cmode == UI_FN_SIZE_GROW)
 			crossSize = crossAvail;
 		else crossSize = row ? dn_natural_h(n) : dn_natural_w(n);
 		{
@@ -215,9 +333,9 @@ static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
 		if (row) {
 			mainPos = cursor + mainBefore;
 			if (crossSize < crossAvail) {
-				if (n->align == UI_DN_ALIGN_CENTER)
+				if (n->align == UI_FN_ALIGN_CENTER)
 					crossPos = inner.y + crossBefore + (crossAvail - crossSize) * 0.5f;
-				else if (n->align == UI_DN_ALIGN_END)
+				else if (n->align == UI_FN_ALIGN_END)
 					crossPos = inner.y + crossBefore + crossAvail - crossSize;
 				else crossPos = inner.y + crossBefore;
 			} else crossPos = inner.y + crossBefore;
@@ -225,9 +343,9 @@ static void dn_layout_linear(const UiDesignDoc *doc, const UiDesignNode *p,
 		} else {
 			mainPos = cursor + mainBefore;
 			if (crossSize < crossAvail) {
-				if (n->align == UI_DN_ALIGN_CENTER)
+				if (n->align == UI_FN_ALIGN_CENTER)
 					crossPos = inner.x + crossBefore + (crossAvail - crossSize) * 0.5f;
-				else if (n->align == UI_DN_ALIGN_END)
+				else if (n->align == UI_FN_ALIGN_END)
 					crossPos = inner.x + crossBefore + crossAvail - crossSize;
 				else crossPos = inner.x + crossBefore;
 			} else crossPos = inner.x + crossBefore;
@@ -308,13 +426,13 @@ static int dn_parse_col_tracks(const char *spec, int *kinds, float *vals, int ca
 	return n;
 }
 
-static void dn_grid_auto_widths(const UiDesignDoc *doc, const UiDesignNode *p,
+static void dn_grid_auto_widths(const UiFormDoc *doc, const UiFormNode *p,
 	int cols, float *widths)
 {
 	int i, ordinal = 0;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		const float *m;
 		float w;
 		int c, cs;
@@ -346,11 +464,12 @@ static int dn_grid_track_count(const char *spec)
 	return count;
 }
 
-int UiDesign_GridColumns(const UiDesignDoc *doc, const UiDesignNode *n,
+int UiForm_GridColumns(const UiFormDoc *doc, const UiFormNode *n,
 	UiRect inner, float *xs, float *ws, int cap)
 {
-	int *kinds = NULL;
-	float *vals = NULL, *widths = NULL;
+	enum { MAX_COLS = 128 };
+	int kinds[MAX_COLS];
+	float vals[MAX_COLS], widths[MAX_COLS];
 	float fixedSum = 0.0f, frSum = 0.0f, autoSum = 0.0f;
 	float avail, remain, cursor = inner.x;
 	int ntok, cols, i;
@@ -359,13 +478,7 @@ int UiDesign_GridColumns(const UiDesignDoc *doc, const UiDesignNode *n,
 	cols = n->gridCols > 0 ? n->gridCols : (ntok > 0 ? ntok : 1);
 	if (cols < 1) cols = 1;
 	if (cols > cap) cols = cap;
-	kinds = (int *)dn_alloc((size_t)cols * sizeof(*kinds));
-	vals = (float *)dn_alloc((size_t)cols * sizeof(*vals));
-	widths = (float *)dn_alloc((size_t)cols * sizeof(*widths));
-	if (!kinds || !vals || !widths) {
-		dn_free(kinds); dn_free(vals); dn_free(widths);
-		return 0;
-	}
+	if (cols > MAX_COLS) cols = MAX_COLS;
 	ntok = dn_parse_col_tracks(n->gridColTracks, kinds, vals, cols);
 	for (i = 0; i < cols; i++) {
 		if (i >= ntok) {
@@ -394,36 +507,26 @@ int UiDesign_GridColumns(const UiDesignDoc *doc, const UiDesignNode *n,
 		ws[i] = w;
 		cursor += w + n->gridColGap;
 	}
-	dn_free(kinds);
-	dn_free(vals);
-	dn_free(widths);
 	return cols;
 }
 
-static void dn_layout_grid(const UiDesignDoc *doc, const UiDesignNode *p,
+static void dn_layout_grid(const UiFormDoc *doc, const UiFormNode *p,
 	UiRect inner, UiRect *rects)
 {
-	float *xs = NULL, *ws = NULL;
+	enum { MAX_COLS = 128 };
+	float xs[MAX_COLS], ws[MAX_COLS];
 	int cols, rows, count = 0, i, ordinal = 0;
 	float rowGap = p->gridRowGap;
 	float cellH;
 	cols = dn_grid_track_count(p->gridColTracks);
 	if (p->gridCols > cols) cols = p->gridCols;
 	if (cols < 1) cols = 1;
-	xs = (float *)dn_alloc((size_t)cols * sizeof(*xs));
-	ws = (float *)dn_alloc((size_t)cols * sizeof(*ws));
-	if (!xs || !ws) {
-		dn_free(xs); dn_free(ws);
-		return;
-	}
-	cols = UiDesign_GridColumns(doc, p, inner, xs, ws, cols);
+	if (cols > MAX_COLS) cols = MAX_COLS;
+	cols = UiForm_GridColumns(doc, p, inner, xs, ws, cols);
 	if (cols < 1) cols = 1;
 	for (i = 0; i < p->childCount; i++)
 		if (doc->nodes[p->children[i]].visible) count++;
-	if (count <= 0) {
-		dn_free(xs); dn_free(ws);
-		return;
-	}
+	if (count <= 0) return;
 	rows = p->gridRows > 0 ? p->gridRows
 		: count / cols + (count % cols != 0);
 	if (rows < 1) rows = 1;
@@ -431,7 +534,7 @@ static void dn_layout_grid(const UiDesignDoc *doc, const UiDesignNode *p,
 	if (cellH < 0.0f) cellH = 0.0f;
 	for (i = 0; i < p->childCount; i++) {
 		int ci = p->children[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		int r, c, rs, cs;
 		float w, h;
 		UiRect cell;
@@ -457,17 +560,17 @@ static void dn_layout_grid(const UiDesignDoc *doc, const UiDesignNode *p,
 		innerH = cell.h - m[1] - m[3];
 		if (innerW < 0.0f) innerW = 0.0f;
 		if (innerH < 0.0f) innerH = 0.0f;
-		w = n->wMode == UI_DN_SIZE_FIXED ? n->w
-			: (n->wMode == UI_DN_SIZE_AUTO ? dn_natural_w(n) : innerW);
-		h = n->hMode == UI_DN_SIZE_FIXED ? dn_natural_h(n)
-			: (n->hMode == UI_DN_SIZE_AUTO ? dn_natural_h(n) : innerH);
+		w = n->wMode == UI_FN_SIZE_FIXED ? n->w
+			: (n->wMode == UI_FN_SIZE_AUTO ? dn_natural_w(n) : innerW);
+		h = n->hMode == UI_FN_SIZE_FIXED ? dn_natural_h(n)
+			: (n->hMode == UI_FN_SIZE_AUTO ? dn_natural_h(n) : innerH);
 		dn_constrain(n, &w, &h);
 		{
 			UiRect rct = Ui_Rect(cell.x + m[0], cell.y + m[1], w, h);
 			float ox = 0.0f, oy = 0.0f;
 			if (w < innerW) {
-				if (n->align == UI_DN_ALIGN_CENTER) ox = (innerW - w) * 0.5f;
-				else if (n->align == UI_DN_ALIGN_END) ox = innerW - w;
+				if (n->align == UI_FN_ALIGN_CENTER) ox = (innerW - w) * 0.5f;
+				else if (n->align == UI_FN_ALIGN_END) ox = innerW - w;
 			}
 			if (h < innerH) oy = (innerH - h) * 0.5f;
 			rct.x += ox;
@@ -475,21 +578,19 @@ static void dn_layout_grid(const UiDesignDoc *doc, const UiDesignNode *p,
 			dn_layout_node(doc, ci, rct, rects);
 		}
 	}
-	dn_free(xs);
-	dn_free(ws);
 }
 
-static void dn_layout_node(const UiDesignDoc *doc, int index, UiRect rect,
+static void dn_layout_node(const UiFormDoc *doc, int index, UiRect rect,
 	UiRect *rects)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiRect inner;
 	if (index < 0 || index >= doc->nodeCount) return;
 	n = &doc->nodes[index];
 	rects[index] = rect;
 	if (!n->visible || n->childCount <= 0) return;
 	dn_inset(rect, n->padding, &inner);
-	if (n->type == UI_DN_TABS) {
+	if (n->type == UI_FN_TABS) {
 		float hh = dn_tabs_header_h(n->variant);
 		UiRect page;
 		int i;
@@ -504,18 +605,18 @@ static void dn_layout_node(const UiDesignDoc *doc, int index, UiRect rect,
 		return;
 	}
 	switch (n->type) {
-	case UI_DN_COLUMN: dn_layout_linear(doc, n, inner, 0, rects); break;
-	case UI_DN_ROW: dn_layout_linear(doc, n, inner, 1, rects); break;
-	case UI_DN_GRID: dn_layout_grid(doc, n, inner, rects); break;
-	case UI_DN_SCROLL: dn_layout_scroll(doc, n, inner, rects); break;
+	case UI_FN_COLUMN: dn_layout_linear(doc, n, inner, 0, rects); break;
+	case UI_FN_ROW: dn_layout_linear(doc, n, inner, 1, rects); break;
+	case UI_FN_GRID: dn_layout_grid(doc, n, inner, rects); break;
+	case UI_FN_SCROLL: dn_layout_scroll(doc, n, inner, rects); break;
 	default: dn_layout_absolute(doc, n, inner, rects); break;
 	}
 }
 
-int UiDesign_Layout(const UiDesignDoc *doc, int view, UiRect client,
+int UiForm_Layout(const UiFormDoc *doc, int view, UiRect client,
 	UiRect *rects, int rectCap)
 {
-	UiDesignView *v;
+	UiFormView *v;
 	int i;
 	if (!doc || !rects || view < 0 || view >= doc->viewCount) return 0;
 	if (rectCap < doc->nodeCount) return 0;
@@ -525,17 +626,17 @@ int UiDesign_Layout(const UiDesignDoc *doc, int view, UiRect client,
 	return 1;
 }
 
-static int dn_hit_node(const UiDesignDoc *doc, int index, const UiRect *rects,
+static int dn_hit_node(const UiFormDoc *doc, int index, const UiRect *rects,
 	float x, float y)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	int i;
 	if (index < 0 || index >= doc->nodeCount) return -1;
 	n = &doc->nodes[index];
 	if (!n->visible) return -1;
 	{
 		int first = 0, last = n->childCount;
-		if (n->type == UI_DN_TABS && n->childCount > 0) {
+		if (n->type == UI_FN_TABS && n->childCount > 0) {
 			int sel = n->selected;
 			if (sel < 0) sel = 0;
 			if (sel >= n->childCount) sel = n->childCount - 1;
@@ -551,7 +652,7 @@ static int dn_hit_node(const UiDesignDoc *doc, int index, const UiRect *rects,
 	return -1;
 }
 
-int UiDesign_FindNodeAt(const UiDesignDoc *doc, int view,
+int UiForm_FindNodeAt(const UiFormDoc *doc, int view,
 	const UiRect *rects, float x, float y)
 {
 	if (!doc || !rects || view < 0 || view >= doc->viewCount) return -1;

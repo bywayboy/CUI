@@ -363,7 +363,7 @@ static int d_code_group_index(void)
 static int d_code_group_path(WCHAR *out, int cap)
 {
 	WCHAR dir[600], wname[300];
-	UiDesignGroup *gr;
+	UiFormGroup *gr;
 	char rel[300];
 	int gi = d_code_group_index();
 	if (gi < 0 || gi >= g_d.doc.groupCount) return 0;
@@ -718,7 +718,7 @@ void d_code_jump_action(const char *action, int propKey)
 	}
 	/* 绑定目标是事件所在的具体节点/单选组, 不是 action 文本. */
 	if (propKey == DK_RG_CHANGE) {
-		UiDesignRadioGroup *rg = d_rg(g_d.selRadioGroup);
+		UiFormRadioGroup *rg = d_rg(g_d.selRadioGroup);
 		if (!rg) {
 			d_error("先选中单选组再跳转事件");
 			return;
@@ -726,7 +726,7 @@ void d_code_jump_action(const char *action, int propKey)
 		snprintf(target, sizeof(target), "%s", rg->id);
 		kind = 3;
 	} else {
-		UiDesignNode *n = d_selnode();
+		UiFormNode *n = d_selnode();
 		if (!n) {
 			d_error("先选中节点再跳转事件");
 			return;

@@ -49,7 +49,7 @@ UiRect d_output_area(void)
 	return a;
 }
 
-static void d_draw_grid_cells(const UiDesignNode *n, UiRect inner, GfxColor c)
+static void d_draw_grid_cells(const UiFormNode *n, UiRect inner, GfxColor c)
 {
 	Gfx *g = g_d.app->gfx;
 	float *xs = NULL, *ws = NULL;
@@ -64,7 +64,7 @@ static void d_draw_grid_cells(const UiDesignNode *n, UiRect inner, GfxColor c)
 			HeapFree(GetProcessHeap(), 0, ws);
 			return;
 		}
-		cols = UiDesign_GridColumns(&g_d.doc, n, inner, xs, ws, cols);
+		cols = UiForm_GridColumns(&g_d.doc, n, inner, xs, ws, cols);
 	}
 	if (cols < 1) cols = 1;
 	rows = n->gridRows > 0 ? n->gridRows
@@ -87,7 +87,7 @@ static void d_draw_layout_guides(void)
 {
 	UiTheme *t = &g_d.app->theme;
 	Gfx *g = g_d.app->gfx;
-	UiDesignNode *n = d_selnode();
+	UiFormNode *n = d_selnode();
 	UiRect nr, inner;
 	char b[160];
 	int layoutParent;
@@ -95,8 +95,8 @@ static void d_draw_layout_guides(void)
 	nr = g_d.rects[g_d.selNode];
 	layoutParent = d_layout_parent(g_d.selNode);
 	if (layoutParent >= 0 &&
-	    UiDesign_IsLayoutContainer(g_d.doc.nodes[layoutParent].type)) {
-		UiDesignNode *p = &g_d.doc.nodes[layoutParent];
+	    UiForm_IsLayoutContainer(g_d.doc.nodes[layoutParent].type)) {
+		UiFormNode *p = &g_d.doc.nodes[layoutParent];
 		UiRect pr = g_d.rects[layoutParent];
 		UiRect pi;
 		d_inset(pr, p->padding, &pi);
@@ -106,8 +106,8 @@ static void d_draw_layout_guides(void)
 			int i, count = d_layout_item_count(layoutParent);
 			for (i = 0; i < count; i++) {
 				UiRect cr = g_d.rects[d_layout_item_at(layoutParent, i)];
-				if (p->type == UI_DN_COLUMN || p->type == UI_DN_ROW) {
-					if (p->type == UI_DN_COLUMN)
+				if (p->type == UI_FN_COLUMN || p->type == UI_FN_ROW) {
+					if (p->type == UI_FN_COLUMN)
 						Gfx_FillRect(g, Ui_Rect(pi.x, cr.y + cr.h,
 							pi.w, p->gap), Ui_ColorAlpha(t->primary.base, 14));
 					else
@@ -115,15 +115,15 @@ static void d_draw_layout_guides(void)
 							p->gap, pi.h), Ui_ColorAlpha(t->primary.base, 14));
 				}
 			}
-			if (p->type == UI_DN_GRID)
+			if (p->type == UI_FN_GRID)
 				d_draw_grid_cells(p, pi, Ui_ColorAlpha(t->primary.base, 35));
 		}
 	}
-	if (UiDesign_IsLayoutContainer(n->type)) {
+	if (UiForm_IsLayoutContainer(n->type)) {
 		d_inset(nr, n->padding, &inner);
 		Gfx_StrokeRoundRectCornersDashed(g, inner, Gfx_Corners(0, 0, 0, 0),
 			Ui_ColorAlpha(t->primary.base, 200), 1.0f);
-		if (n->type == UI_DN_GRID) {
+		if (n->type == UI_FN_GRID) {
 			int cols = n->gridCols > 0 ? n->gridCols : 1;
 			int rows = n->gridRows > 0 ? n->gridRows
 				: (d_layout_item_count(g_d.selNode) + cols - 1) / cols;
@@ -133,12 +133,12 @@ static void d_draw_layout_guides(void)
 				d_size_mode(n->wMode), d_size_mode(n->hMode));
 		} else {
 			snprintf(b, sizeof(b), "%s · gap %d · W:%s H:%s",
-				UiDesign_TypeName(n->type), (int)n->gap,
+				UiForm_TypeName(n->type), (int)n->gap,
 				d_size_mode(n->wMode), d_size_mode(n->hMode));
 		}
 		Gfx_Text(g, t->fMini, b, Ui_Rect(nr.x + 4, nr.y + 2, nr.w - 8, 16),
 			t->primary.base, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-		if (n->type == UI_DN_GRID)
+		if (n->type == UI_FN_GRID)
 			d_draw_grid_cells(n, inner, Ui_ColorAlpha(t->primary.base, 45));
 	}
 }
@@ -177,7 +177,7 @@ static void d_draw_canvas(void)
 
 	Ui_Panel(ui, area);
 	for (i = 0; i < g_d.doc.viewCount; i++) {
-		UiDesignView *v = &g_d.doc.views[i];
+		UiFormView *v = &g_d.doc.views[i];
 		float bw = 110.0f;
 		UiRect rc = Ui_Rect(tabs.x + x, tabs.y + 2.0f, bw, 26.0f);
 		UiWidgetState st;
@@ -207,9 +207,9 @@ static void d_draw_canvas(void)
 		return;
 	}
 	{
-		UiDesignHost *w = (g_d.selWin >= 0 && g_d.selWin < g_d.doc.hostCount)
+		UiFormHost *w = (g_d.selWin >= 0 && g_d.selWin < g_d.doc.hostCount)
 			? &g_d.doc.hosts[g_d.selWin] : NULL;
-		UiDesignView *vw = g_d.selView >= 0 && g_d.selView < g_d.doc.viewCount
+		UiFormView *vw = g_d.selView >= 0 && g_d.selView < g_d.doc.viewCount
 			? &g_d.doc.views[g_d.selView] : NULL;
 		float dw = vw ? vw->w : 800.0f;
 		float dh = vw ? vw->h : 540.0f;
@@ -217,13 +217,13 @@ static void d_draw_canvas(void)
 		d_autosize_window(w);
 		if (g_d.preview && g_d.instReady && w) {
 			/* 预览不做缩放: 运行时控件命中仍使用屏幕坐标 */
-			win.w = w->kind == UI_DH_PANEL ? dw : w->w;
-			win.h = w->kind == UI_DH_PANEL ? dh : w->h;
+			win.w = w->kind == UI_FH_PANEL ? dw : w->w;
+			win.h = w->kind == UI_FH_PANEL ? dh : w->h;
 			win.x = body.x + (body.w - win.w) * 0.5f;
 			win.y = body.y + 10.0f;
 			g_d.winScreen = win;
 			Gfx_PushClip(g, body);
-			if (w->kind == UI_DH_DIALOG) {
+			if (w->kind == UI_FH_DIALOG) {
 				UiRect card;
 				if (UiDesign_DialogIsOpen(&g_d.inst)) {
 					/* 真实 UiDialog 会在整窗遮罩上绘制, 画布不再放占位卡. */
@@ -280,7 +280,7 @@ static void d_draw_canvas(void)
 					}
 				}
 				if (g_d.selKind == DSEL_RADIOGROUP) {
-					UiDesignRadioGroup *rg = d_selrg();
+					UiFormRadioGroup *rg = d_selrg();
 					UiRect ur;
 					if (rg && rg->owner == g_d.selView &&
 					    d_rg_union_rect(g_d.selRadioGroup, &ur)) {
@@ -341,42 +341,42 @@ enum {
 #define D_TOOL_ACTION_N 5
 #define D_TOOL_LEFT_N   (D_TOOL_LAYOUT_N + D_TOOL_COMP_N)
 
-/* 单选组不是节点类型, 用超出 UI_DN_* 范围的插入工具值表示. */
+/* 单选组不是节点类型, 用超出 UI_FN_* 范围的插入工具值表示. */
 
 const DToolItem kToolbarItems[] = {
 	{ "选择", DTB_LAYOUT, -1, 0xE8B0u },
-	{ "自由布局", DTB_LAYOUT, UI_DN_ABSOLUTE, 0xE8B4u },
-	{ "列布局", DTB_LAYOUT, UI_DN_COLUMN, 0xE784u },
-	{ "行布局", DTB_LAYOUT, UI_DN_ROW, 0xE76Fu },
-	{ "Grid 布局", DTB_LAYOUT, UI_DN_GRID, 0xF0E2u },
-	{ "面板布局", DTB_LAYOUT, UI_DN_PANEL, 0xE8A5u },
-	{ "滚动容器", DTB_LAYOUT, UI_DN_SCROLL, 0xEC8Fu },
-	{ "标签", DTB_COMPONENT, UI_DN_LABEL, 0xE8D2u },
-	{ "按钮", DTB_COMPONENT, UI_DN_BUTTON, 0xEECAu },
-	{ "输入框", DTB_COMPONENT, UI_DN_INPUT, 0xE961u },
-	{ "复选框", DTB_COMPONENT, UI_DN_CHECKBOX, 0xE73Au },
-	{ "开关", DTB_COMPONENT, UI_DN_SWITCH, 0xE8ABu },
-	{ "滑块", DTB_COMPONENT, UI_DN_SLIDER, 0xEC13u },
-	{ "进度条", DTB_COMPONENT, UI_DN_PROGRESS, 0xF16Au },
-	{ "下拉框", DTB_COMPONENT, UI_DN_SELECT, 0xE70Du },
+	{ "自由布局", DTB_LAYOUT, UI_FN_ABSOLUTE, 0xE8B4u },
+	{ "列布局", DTB_LAYOUT, UI_FN_COLUMN, 0xE784u },
+	{ "行布局", DTB_LAYOUT, UI_FN_ROW, 0xE76Fu },
+	{ "Grid 布局", DTB_LAYOUT, UI_FN_GRID, 0xF0E2u },
+	{ "面板布局", DTB_LAYOUT, UI_FN_PANEL, 0xE8A5u },
+	{ "滚动容器", DTB_LAYOUT, UI_FN_SCROLL, 0xEC8Fu },
+	{ "标签", DTB_COMPONENT, UI_FN_LABEL, 0xE8D2u },
+	{ "按钮", DTB_COMPONENT, UI_FN_BUTTON, 0xEECAu },
+	{ "输入框", DTB_COMPONENT, UI_FN_INPUT, 0xE961u },
+	{ "复选框", DTB_COMPONENT, UI_FN_CHECKBOX, 0xE73Au },
+	{ "开关", DTB_COMPONENT, UI_FN_SWITCH, 0xE8ABu },
+	{ "滑块", DTB_COMPONENT, UI_FN_SLIDER, 0xEC13u },
+	{ "进度条", DTB_COMPONENT, UI_FN_PROGRESS, 0xF16Au },
+	{ "下拉框", DTB_COMPONENT, UI_FN_SELECT, 0xE70Du },
 	{ "单选组", DTB_RADIOGROUP, 0, 0x0000u },
-	{ "单选项", DTB_COMPONENT, UI_DN_RADIO, 0x0000u },
-	{ "图片", DTB_COMPONENT, UI_DN_IMAGE, 0xE8B9u },
-	{ "分隔线", DTB_COMPONENT, UI_DN_SEPARATOR, 0xEF3Du },
-	{ "Tabs", DTB_COMPONENT, UI_DN_TABS, 0x0000u },
-	{ "多行输入", DTB_COMPONENT, UI_DN_TEXTAREA, 0xF465u },
-	{ "日期", DTB_COMPONENT, UI_DN_DATEPICKER, 0xE787u },
-	{ "颜色选择", DTB_COMPONENT, UI_DN_COLORSEL, 0xE790u },
-	{ "二维码", DTB_COMPONENT, UI_DN_QRCODE, 0xED14u },
-	{ "圆环进度", DTB_COMPONENT, UI_DN_RINGPROGRESS, 0xEA3Au },
-	{ "菜单按钮", DTB_COMPONENT, UI_DN_MENU, 0xE700u },
-	{ "导航条", DTB_COMPONENT, UI_DN_NAVBAR, 0xE8FDu },
-	{ "按钮组", DTB_COMPONENT, UI_DN_BUTTONGROUP, 0xECA5u },
-	{ "分页", DTB_COMPONENT, UI_DN_PAGINATION, 0xE761u },
-	{ "加载遮罩", DTB_COMPONENT, UI_DN_LOADING, 0xE72Cu },
-	{ "代码编辑", DTB_COMPONENT, UI_DN_CODEEDIT, 0xE943u },
-	{ "Markdown", DTB_COMPONENT, UI_DN_MARKDOWN, 0xF000u },
-	{ "WebView", DTB_COMPONENT, UI_DN_WEBVIEW, 0xE774u },
+	{ "单选项", DTB_COMPONENT, UI_FN_RADIO, 0x0000u },
+	{ "图片", DTB_COMPONENT, UI_FN_IMAGE, 0xE8B9u },
+	{ "分隔线", DTB_COMPONENT, UI_FN_SEPARATOR, 0xEF3Du },
+	{ "Tabs", DTB_COMPONENT, UI_FN_TABS, 0x0000u },
+	{ "多行输入", DTB_COMPONENT, UI_FN_TEXTAREA, 0xF465u },
+	{ "日期", DTB_COMPONENT, UI_FN_DATEPICKER, 0xE787u },
+	{ "颜色选择", DTB_COMPONENT, UI_FN_COLORSEL, 0xE790u },
+	{ "二维码", DTB_COMPONENT, UI_FN_QRCODE, 0xED14u },
+	{ "圆环进度", DTB_COMPONENT, UI_FN_RINGPROGRESS, 0xEA3Au },
+	{ "菜单按钮", DTB_COMPONENT, UI_FN_MENU, 0xE700u },
+	{ "导航条", DTB_COMPONENT, UI_FN_NAVBAR, 0xE8FDu },
+	{ "按钮组", DTB_COMPONENT, UI_FN_BUTTONGROUP, 0xECA5u },
+	{ "分页", DTB_COMPONENT, UI_FN_PAGINATION, 0xE761u },
+	{ "加载遮罩", DTB_COMPONENT, UI_FN_LOADING, 0xE72Cu },
+	{ "代码编辑", DTB_COMPONENT, UI_FN_CODEEDIT, 0xE943u },
+	{ "Markdown", DTB_COMPONENT, UI_FN_MARKDOWN, 0xF000u },
+	{ "WebView", DTB_COMPONENT, UI_FN_WEBVIEW, 0xE774u },
 	{ "删除", DTB_DELETE, 0, 0xE74Du },
 	{ "复制", DTB_DUPLICATE, 0, 0xE8C8u },
 	{ "上移", DTB_MOVE_UP, 0, 0xE74Au },
@@ -387,17 +387,17 @@ const DToolItem kToolbarItems[] = {
 
 static int d_toolbar_item_enabled(const DToolItem *it)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	if (!it) return 0;
 	if (it->kind == DTB_RADIOGROUP) {
 		int parent = d_container_parent();
 		if (parent < 0) return 0;
-		return UiDesign_CanParent(g_d.doc.nodes[parent].type, UI_DN_RADIO);
+		return UiForm_CanParent(g_d.doc.nodes[parent].type, UI_FN_RADIO);
 	}
-	if (it->kind == DTB_COMPONENT && it->value == UI_DN_RADIO) {
+	if (it->kind == DTB_COMPONENT && it->value == UI_FN_RADIO) {
 		if (g_d.selKind == DSEL_RADIOGROUP) return d_sel_radio_group_index() >= 0;
 		n = d_selnode();
-		return g_d.selKind == DSEL_NODE && n && n->type == UI_DN_RADIO &&
+		return g_d.selKind == DSEL_NODE && n && n->type == UI_FN_RADIO &&
 			d_node_group_index(g_d.selNode) >= 0;
 	}
 	switch (it->kind) {
@@ -611,8 +611,8 @@ static void d_nav_do(int kind)
 	case DNA_DEL: d_del_selected(); break;
 	case DNA_UP: d_move_node(0); break;
 	case DNA_DOWN: d_move_node(1); break;
-	case DNA_ADDWIN: d_add_window(UI_DH_WINDOW); break;
-	case DNA_ADDDLG: d_add_window(UI_DH_DIALOG); break;
+	case DNA_ADDWIN: d_add_window(UI_FH_WINDOW); break;
+	case DNA_ADDDLG: d_add_window(UI_FH_DIALOG); break;
 	case DNA_ADDPANEL: d_add_panel_host(); break;
 	case DNA_ADDGRP: d_add_group(); break;
 	case DNA_SCAFFOLD: d_generate_app(); break;
@@ -738,8 +738,8 @@ static void d_draw_tool_item(UiContext *ui, const DToolItem *it, int index,
 	const UiButtonStyle *st = d_toolbar_item_selected(it) ? &selected : &normal;
 	UiIcon ic;
 	UiId id = Ui_Id("dsn.tool", index, 0);
-	int customIcon = it->value == UI_DN_TABS || it->kind == DTB_RADIOGROUP ||
-		it->value == UI_DN_RADIO;
+	int customIcon = it->value == UI_FN_TABS || it->kind == DTB_RADIOGROUP ||
+		it->value == UI_FN_RADIO;
 	int enabled = d_toolbar_item_enabled(it);
 	int clicked;
 	if (it->kind == DTB_DELETE) st = &danger;
@@ -752,8 +752,8 @@ static void d_draw_tool_item(UiContext *ui, const DToolItem *it, int index,
 		UiColor color = enabled ? (d_toolbar_item_selected(it) ? t->primary.base
 			: t->text2) : t->btnDisabledText;
 		if (d_toolbar_item_selected(it) && ui->hover == id) color = 0xFFFFFFFFu;
-		if (it->value == UI_DN_TABS) d_draw_tabs_icon(ui->gfx, rc, color);
-		else if (it->value == UI_DN_RADIO) {
+		if (it->value == UI_FN_TABS) d_draw_tabs_icon(ui->gfx, rc, color);
+		else if (it->value == UI_FN_RADIO) {
 			float cx = rc.x + rc.w * 0.38f, cy = rc.y + rc.h * 0.5f;
 			Gfx_StrokeEllipse(ui->gfx, cx, cy, 5.0f, color, 1.3f);
 			Gfx_FillEllipse(ui->gfx, cx, cy, 2.5f, 2.5f, color);

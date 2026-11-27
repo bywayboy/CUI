@@ -86,7 +86,7 @@ static void d_on_frame(UiApp *app, void *user)
 	d_preview_update();
 	if (g_d.preview && g_d.instReady && !g_d.previewDialogTried &&
 	    g_d.selWin >= 0 && g_d.selWin < g_d.doc.hostCount &&
-	    g_d.doc.hosts[g_d.selWin].kind == UI_DH_DIALOG) {
+	    g_d.doc.hosts[g_d.selWin].kind == UI_FH_DIALOG) {
 		g_d.previewDialogTried = 1;
 		UiDesign_DialogOpen(&g_d.inst, Ui_Id("dsn.preview.owner", 0, 0));
 	}
@@ -247,7 +247,7 @@ static void d_on_wheel(UiApp *app, float x, float y, float delta, void *user)
 		UiRect body = d_canvas_area();
 		float old = g_d.zoom, nz;
 		float dx, dy;
-		UiDesignView *vw = d_selview();
+		UiFormView *vw = d_selview();
 		if (!vw) return;
 		body.y += 34.0f;
 		body.h -= 34.0f;

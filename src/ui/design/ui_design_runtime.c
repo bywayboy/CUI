@@ -17,7 +17,7 @@ static UiId dn_widget_id(const UiDesignInstance *inst, int idx, int kind)
 	return Ui_IdIndex("cui.design", inst->view, idx, kind);
 }
 
-static UiId dn_node_widget_id(const UiDesignDoc *doc, int idx, int kind)
+static UiId dn_node_widget_id(const UiFormDoc *doc, int idx, int kind)
 {
 	const char *p = doc->nodes[idx].id;
 	uint64_t h = 1469598103934665603ULL;
@@ -41,7 +41,7 @@ static UiId dn_named_widget_id(const UiDesignInstance *inst, int idx, int kind)
 	return dn_node_widget_id(inst->doc, idx, kind);
 }
 
-static UiId dn_radio_group_widget_id(const UiDesignDoc *doc, int group)
+static UiId dn_radio_group_widget_id(const UiFormDoc *doc, int group)
 {
 	if (!doc || group < 0 || group >= doc->radioGroupCount) return 0;
 	return Ui_Id("cui.design.radiogroup", (int)doc->radioGroups[group].uid,
@@ -51,7 +51,7 @@ static UiId dn_radio_group_widget_id(const UiDesignDoc *doc, int group)
 static int dn_group_selected_slot(const UiDesignInstance *inst, int group)
 {
 	UiDesignRadioGroupState *gs;
-	UiDesignRadioGroup *rg;
+	UiFormRadioGroup *rg;
 	int node, slot;
 	if (!inst || group < 0 || group >= inst->radioStateCount ||
 	    group >= inst->doc->radioGroupCount) return -1;
@@ -65,13 +65,13 @@ static int dn_group_selected_slot(const UiDesignInstance *inst, int group)
 
 static int dn_group_slot_node(const UiDesignInstance *inst, int group, int slot)
 {
-	const UiDesignRadioGroup *rg;
+	const UiFormRadioGroup *rg;
 	int i;
 	if (!inst || group < 0 || group >= inst->doc->radioGroupCount) return -1;
 	rg = &inst->doc->radioGroups[group];
 	for (i = 0; i < inst->stateCount; i++) {
-		const UiDesignNode *n = &inst->doc->nodes[i];
-		if (n->type == UI_DN_RADIO && n->radioGroupUid == rg->uid &&
+		const UiFormNode *n = &inst->doc->nodes[i];
+		if (n->type == UI_FN_RADIO && n->radioGroupUid == rg->uid &&
 		    inst->states[i].radioSlot == slot)
 			return i;
 	}
@@ -84,15 +84,15 @@ static UiDesignNodeState *dn_state(UiDesignInstance *inst, int idx)
 	return &inst->states[idx];
 }
 
-static void dn_options_select(UiDesignNode *n, UiDesignNodeState *st)
+static void dn_options_select(UiFormNode *n, UiDesignNodeState *st)
 {
 	int count = st->options.count;
-	if (n->type == UI_DN_SELECT)
+	if (n->type == UI_FN_SELECT)
 		UiSelect_SetSelected(&st->select,
 			n->selected >= 0 && n->selected < count ? n->selected : 0);
 }
 
-static int dn_options_parse(UiDesignNode *n, UiDesignNodeState *st)
+static int dn_options_parse(UiFormNode *n, UiDesignNodeState *st)
 {
 	int count = st->options.count;
 	int changed = UiDesign_OptionsUpdate(&st->options, n->options);
@@ -157,7 +157,7 @@ static int dn_is_url(const char *s)
 	return s && (strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0);
 }
 
-static float dn_value_norm(const UiDesignNode *n, float v)
+static float dn_value_norm(const UiFormNode *n, float v)
 {
 	float lo = n->valueMin, hi = n->valueMax;
 	if (hi <= lo) hi = lo + 1.0f;
@@ -166,7 +166,7 @@ static float dn_value_norm(const UiDesignNode *n, float v)
 
 static void dn_state_init(UiDesignInstance *inst, int idx)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiDesignNodeState *st;
 	if (!inst || idx < 0 || idx >= inst->stateCount) return;
 	st = &inst->states[idx];
@@ -176,7 +176,7 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 	if (!st->text) return;
 	st->inited = 1;
 	switch (n->type) {
-	case UI_DN_INPUT:
+	case UI_FN_INPUT:
 		UiInput_Init(&st->input, inst->ui, inst->ime);
 		st->inputHint = n->hint[0] ? dn_wide_from_utf8(n->hint) : NULL;
 		UiInput_Add(&st->input, dn_widget_id(inst, idx, 1), 0, 0, NULL,
@@ -184,22 +184,22 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 		Edit_SetTextUtf8(UiInput_Edit(&st->input, 0), st->text);
 		st->input.blinkOn = 1;
 		break;
-	case UI_DN_CHECKBOX:
+	case UI_FN_CHECKBOX:
 		UiCheckbox_Init(&st->checkbox, dn_widget_id(inst, idx, 2), n->checked);
 		break;
-	case UI_DN_SWITCH:
+	case UI_FN_SWITCH:
 		UiSwitch_Init(&st->sw, dn_widget_id(inst, idx, 3), n->checked);
 		break;
-	case UI_DN_SLIDER:
+	case UI_FN_SLIDER:
 		UiSlider_Init(&st->slider, dn_widget_id(inst, idx, 4),
 			dn_value_norm(n, n->value));
 		break;
-	case UI_DN_SELECT:
+	case UI_FN_SELECT:
 		UiSelect_Init(&st->select, dn_widget_id(inst, idx, 5));
 		UiSelect_AttachIme(&st->select, inst->ime);
 		dn_options_parse(n, st);
 		break;
-	case UI_DN_TEXTAREA:
+	case UI_FN_TEXTAREA:
 		UiTextArea_Init(&st->ta, dn_widget_id(inst, idx, 7), 0);
 		UiTextArea_AttachIme(&st->ta, inst->ime);
 		UiTextArea_SetTextUtf8(&st->ta, st->text);
@@ -207,7 +207,7 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 		if (st->taHint) UiTextArea_SetPlaceholder(&st->ta, st->taHint);
 		UiTextArea_SetReadonly(&st->ta, n->readonly);
 		break;
-	case UI_DN_DATEPICKER: {
+	case UI_FN_DATEPICKER: {
 		int mode = n->mode >= 0 && n->mode <= UI_DP_RANGE_DATETIME
 			? n->mode : UI_DP_DATE;
 		UiDatePicker_Init(&st->dp, dn_widget_id(inst, idx, 8), mode);
@@ -226,42 +226,42 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_COLORSEL:
+	case UI_FN_COLORSEL:
 		UiColorSelect_Init(&st->cs, dn_widget_id(inst, idx, 9), n->color);
 		UiColorSelect_AttachIme(&st->cs, inst->ime);
 		break;
-	case UI_DN_QRCODE:
+	case UI_FN_QRCODE:
 		UiQrCode_Init(&st->qr, n->ecc);
 		break;
-	case UI_DN_RINGPROGRESS:
+	case UI_FN_RINGPROGRESS:
 		UiRingProgress_Init(&st->ring, inst->ui);
 		/* 设计器/生成界面是静态表单: 固定值不启动补间, 也无需宿主补调 EndFrame. */
 		UiRingProgress_SetDurationMs(&st->ring, 0);
 		break;
-	case UI_DN_TABS:
+	case UI_FN_TABS:
 		st->barCount = n->childCount;
 		UiTabBar_Init(&st->bar, dn_widget_id(inst, idx, 6), st->barCount);
 		if (n->selected >= 0 && n->selected < st->barCount)
 			UiTabBar_SetSelected(&st->bar, n->selected);
 		break;
-	case UI_DN_IMAGE:
+	case UI_FN_IMAGE:
 		st->image = UiImage_Create(inst->ui->gfx, NULL);
 		if (st->image) UiImage_SetContext(st->image, inst->ui);
 		break;
-	case UI_DN_SCROLL: {
+	case UI_FN_SCROLL: {
 		UiScrollConfig cfg = UiScrollConfig_Desktop();
 		UiScrollView_Init(&st->scroll, dn_widget_id(inst, idx, 13), &cfg, NULL);
 		break;
 	}
-	case UI_DN_MENU:
+	case UI_FN_MENU:
 		UiMenu_Init(&st->menu, dn_widget_id(inst, idx, 14));
 		UiDesign_OptionsUpdate(&st->options, n->options);
 		break;
-	case UI_DN_NAVBAR:
+	case UI_FN_NAVBAR:
 		UiNavBar_Init(&st->nav, dn_widget_id(inst, idx, 15));
 		UiDesign_OptionsUpdate(&st->options, n->options);
 		break;
-	case UI_DN_BUTTONGROUP:
+	case UI_FN_BUTTONGROUP:
 		UiDesign_OptionsUpdate(&st->options, n->options);
 		UiButtonGroup_Init(&st->bgroup, dn_widget_id(inst, idx, 16),
 			n->mode == 2 ? UI_BG_MULTI :
@@ -270,23 +270,23 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 		if (n->selected >= 0 && n->selected < st->options.count)
 			UiButtonGroup_SetSelected(&st->bgroup, n->selected);
 		break;
-	case UI_DN_PAGINATION:
+	case UI_FN_PAGINATION:
 		UiPagination_Init(&st->pager, dn_widget_id(inst, idx, 17),
 			n->pageTotal, n->pageSize > 0 ? n->pageSize : 10);
 		if (n->value > 0.0f)
 			UiPagination_SetPage(&st->pager, inst->ui, (int)n->value);
 		break;
-	case UI_DN_LOADING:
+	case UI_FN_LOADING:
 		UiLoading_Init(&st->loading, inst->ui);
 		break;
-	case UI_DN_CODEEDIT:
+	case UI_FN_CODEEDIT:
 		UiCodeEdit_Init(&st->ce, dn_widget_id(inst, idx, 18));
 		UiCodeEdit_AttachIme(&st->ce, inst->ime);
 		UiCodeEdit_SetTextUtf8(&st->ce, st->text);
 		UiCodeEdit_SetReadonly(&st->ce, n->readonly);
 		UiCodeEdit_SetSyntax(&st->ce, n->syntax);
 		break;
-	case UI_DN_MARKDOWN:
+	case UI_FN_MARKDOWN:
 		if (dn_heavy) {
 			st->md = dn_heavy->md_create(inst->ui->gfx,
 				dn_widget_id(inst, idx, 19));
@@ -296,7 +296,7 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 			}
 		}
 		break;
-	case UI_DN_WEBVIEW:
+	case UI_FN_WEBVIEW:
 		if (dn_heavy)
 			st->web = dn_heavy->web_create(inst->ui->gfx,
 				dn_widget_id(inst, idx, 20));
@@ -306,7 +306,7 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 	}
 }
 
-int UiDesignInstance_Init(UiDesignInstance *inst, UiDesignDoc *doc,
+int UiDesignInstance_Init(UiDesignInstance *inst, UiFormDoc *doc,
 	int host, UiContext *ui, UiPopupManager *pm, UiIme *ime)
 {
 	int i;
@@ -344,7 +344,7 @@ int UiDesignInstance_Init(UiDesignInstance *inst, UiDesignDoc *doc,
 			UiRadioGroup_Init(&inst->radioStates[i].radio,
 				dn_radio_group_widget_id(doc, i));
 	}
-	if (doc->hosts[host].kind == UI_DH_DIALOG) {
+	if (doc->hosts[host].kind == UI_FH_DIALOG) {
 		UiDialog_Init(&inst->dialog, Ui_Id("cui.design.dialog", host, 0));
 		UiDialog_AttachIme(&inst->dialog, ime);
 		inst->dialogReady = 1;
@@ -372,21 +372,21 @@ void UiDesignInstance_Shutdown(UiDesignInstance *inst)
 		if (st->image) UiImage_Destroy(st->image);
 		if (st->md && dn_heavy) dn_heavy->md_destroy(st->md);
 		if (st->web && dn_heavy) dn_heavy->web_destroy(st->web);
-		if (inst->doc->nodes[i].type == UI_DN_TEXTAREA)
+		if (inst->doc->nodes[i].type == UI_FN_TEXTAREA)
 			UiTextArea_Shutdown(&st->ta);
-		else if (inst->doc->nodes[i].type == UI_DN_DATEPICKER)
+		else if (inst->doc->nodes[i].type == UI_FN_DATEPICKER)
 			UiDatePicker_Shutdown(&st->dp);
-		else if (inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		else if (inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_Shutdown(&st->cs);
-		else if (inst->doc->nodes[i].type == UI_DN_QRCODE)
+		else if (inst->doc->nodes[i].type == UI_FN_QRCODE)
 			UiQrCode_Shutdown(&st->qr);
-		else if (inst->doc->nodes[i].type == UI_DN_RINGPROGRESS)
+		else if (inst->doc->nodes[i].type == UI_FN_RINGPROGRESS)
 			UiRingProgress_Shutdown(&st->ring);
-		else if (inst->doc->nodes[i].type == UI_DN_NAVBAR)
+		else if (inst->doc->nodes[i].type == UI_FN_NAVBAR)
 			UiNavBar_Shutdown(&st->nav);
-		else if (inst->doc->nodes[i].type == UI_DN_CODEEDIT)
+		else if (inst->doc->nodes[i].type == UI_FN_CODEEDIT)
 			UiCodeEdit_Shutdown(&st->ce);
-		else if (inst->doc->nodes[i].type == UI_DN_LOADING)
+		else if (inst->doc->nodes[i].type == UI_FN_LOADING)
 			UiLoading_Shutdown(&st->loading);
 	}
 	if (inst->toastReady) UiToast_Shutdown(&inst->toast);
@@ -400,7 +400,7 @@ void UiDesignInstance_Shutdown(UiDesignInstance *inst)
 }
 
 /* 绑定按 ID 全文档查找 (跨视图), 之后按节点索引直接调用. */
-static int dn_find_node_id(const UiDesignDoc *doc, const char *id)
+static int dn_find_node_id(const UiFormDoc *doc, const char *id)
 {
 	int i;
 	if (!doc || !id) return -1;
@@ -467,9 +467,9 @@ const char *UiDesign_GetText(UiDesignInstance *inst, const char *nodeId)
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return "";
 	if (inst->states[idx].inited &&
-	    (inst->doc->nodes[idx].type == UI_DN_INPUT ||
-	     inst->doc->nodes[idx].type == UI_DN_TEXTAREA ||
-	     inst->doc->nodes[idx].type == UI_DN_CODEEDIT))
+	    (inst->doc->nodes[idx].type == UI_FN_INPUT ||
+	     inst->doc->nodes[idx].type == UI_FN_TEXTAREA ||
+	     inst->doc->nodes[idx].type == UI_FN_CODEEDIT))
 		return inst->states[idx].text;
 	st = &inst->states[idx];
 	if (!st->inited) return inst->doc->nodes[idx].text;
@@ -491,15 +491,15 @@ void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 	st = &inst->states[idx];
 	dn_free(st->text);
 	st->text = dn_strdup(text);
-	if (inst->doc->nodes[idx].type == UI_DN_INPUT)
+	if (inst->doc->nodes[idx].type == UI_FN_INPUT)
 		Edit_SetTextUtf8(UiInput_Edit(&st->input, 0), text);
-	else if (inst->doc->nodes[idx].type == UI_DN_TEXTAREA)
+	else if (inst->doc->nodes[idx].type == UI_FN_TEXTAREA)
 		UiTextArea_SetTextUtf8(&st->ta, text);
-	else if (inst->doc->nodes[idx].type == UI_DN_CODEEDIT)
+	else if (inst->doc->nodes[idx].type == UI_FN_CODEEDIT)
 		UiCodeEdit_SetTextUtf8(&st->ce, text);
-	else if (inst->doc->nodes[idx].type == UI_DN_MARKDOWN) {
+	else if (inst->doc->nodes[idx].type == UI_FN_MARKDOWN) {
 		if (st->md && dn_heavy) dn_heavy->md_set_text(st->md, text);
-	} else if (inst->doc->nodes[idx].type == UI_DN_DATEPICKER) {
+	} else if (inst->doc->nodes[idx].type == UI_FN_DATEPICKER) {
 		UiDateTime v;
 		if (text[0] && UiDate_Parse(text, st->dp.format, &v))
 			UiDatePicker_SetValue(&st->dp, &v);
@@ -508,13 +508,13 @@ void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 
 static void dn_radio_collect(UiDesignInstance *inst, int idx)
 {
-	const UiDesignNode *n;
+	const UiFormNode *n;
 	int gi, i, slot;
 	UiDesignRadioGroupState *gs;
 	if (!inst || idx < 0 || idx >= inst->stateCount) return;
 	n = &inst->doc->nodes[idx];
 	if (!n->visible) return;
-	if (n->type == UI_DN_RADIO && n->radioGroupUid) {
+	if (n->type == UI_FN_RADIO && n->radioGroupUid) {
 		gi = UiDesign_RadioGroupForNode(inst->doc, idx);
 		if (gi >= 0 && gi < inst->radioStateCount) {
 			gs = &inst->radioStates[gi];
@@ -536,7 +536,7 @@ static void dn_radio_collect(UiDesignInstance *inst, int idx)
 			gs->radio.count++;
 		}
 	}
-	if (n->type == UI_DN_TABS && n->childCount > 0) {
+	if (n->type == UI_FN_TABS && n->childCount > 0) {
 		int sel = n->selected;
 		if (sel < 0 || sel >= n->childCount) sel = 0;
 		dn_radio_collect(inst, n->children[sel]);
@@ -585,7 +585,7 @@ static void dn_radio_sync(UiDesignInstance *inst)
 	if (!inst) return;
 	for (g = 0; g < inst->radioStateCount && g < inst->doc->radioGroupCount; g++) {
 		UiDesignRadioGroupState *gs = &inst->radioStates[g];
-		UiDesignRadioGroup *rg = &inst->doc->radioGroups[g];
+		UiFormRadioGroup *rg = &inst->doc->radioGroups[g];
 		int slot, node = -1;
 		if (!UiRadioGroup_TakeChanged(&gs->radio)) continue;
 		for (slot = 0; slot < gs->radio.count; slot++)
@@ -672,7 +672,7 @@ static void dn_pager_take(UiDesignInstance *inst, int idx,
 
 static void dn_shift_subtree(UiDesignInstance *inst, int idx, float dy)
 {
-	const UiDesignNode *n = &inst->doc->nodes[idx];
+	const UiFormNode *n = &inst->doc->nodes[idx];
 	int i;
 	inst->rects[idx].y += dy;
 	for (i = 0; i < n->childCount; i++)
@@ -684,14 +684,14 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 	UiContext *ui = inst->ui;
 	UiTheme *t = ui->theme;
 	Gfx *g = ui->gfx;
-	UiDesignNode *n = &inst->doc->nodes[idx];
+	UiFormNode *n = &inst->doc->nodes[idx];
 	UiDesignNodeState *st;
 	UiRect r = inst->rects[idx];
 	int i;
 	if (!n->visible || r.w <= 0.0f || r.h <= 0.0f) return;
 	dn_state_init(inst, idx);
 	st = dn_state(inst, idx);
-	if (n->type == UI_DN_TABS) {
+	if (n->type == UI_FN_TABS) {
 		const char **labels;
 		UiTabStyle stl;
 		UiRect inner, page;
@@ -744,7 +744,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiTabBar_DrawActive(&st->bar, ui, labels, &stl);
 		return;
 	}
-	if (n->type == UI_DN_SCROLL) {
+	if (n->type == UI_FN_SCROLL) {
 		UiRect inner;
 		UiScrollPadding pad;
 		if (!st) return;
@@ -760,8 +760,8 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiScrollView_End(&st->scroll, ui);
 		return;
 	}
-	if (UiDesign_IsContainer(n->type)) {
-		if (n->type == UI_DN_PANEL)
+	if (UiForm_IsContainer(n->type)) {
+		if (n->type == UI_FN_PANEL)
 			Gfx_FillRoundRect(g, r, n->radius > 0.0f ? n->radius : 0.0f,
 				t->card);
 		for (i = 0; i < n->childCount; i++)
@@ -769,13 +769,13 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		return;
 	}
 	switch (n->type) {
-	case UI_DN_LABEL: {
+	case UI_FN_LABEL: {
 		uint32_t flags = GFX_TEXT_ELLIPSIS;
 		UiRect tr = r;
-		if (n->textAlign == UI_DN_ALIGN_CENTER) flags |= GFX_TEXT_CENTER;
-		else if (n->textAlign == UI_DN_ALIGN_END) flags |= GFX_TEXT_RIGHT;
-		if (n->textVAlign == UI_DN_VALIGN_CENTER) flags |= GFX_TEXT_VCENTER;
-		else if (n->textVAlign == UI_DN_VALIGN_BOTTOM) {
+		if (n->textAlign == UI_FN_ALIGN_CENTER) flags |= GFX_TEXT_CENTER;
+		else if (n->textAlign == UI_FN_ALIGN_END) flags |= GFX_TEXT_RIGHT;
+		if (n->textVAlign == UI_FN_VALIGN_CENTER) flags |= GFX_TEXT_VCENTER;
+		else if (n->textVAlign == UI_FN_VALIGN_BOTTOM) {
 			float th = Gfx_TextHeight(g, t->fBody);
 			if (th < tr.h) {
 				tr.y += tr.h - th;
@@ -786,7 +786,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			n->enabled ? t->text : t->btnDisabledText, flags);
 		break;
 	}
-	case UI_DN_BUTTON: {
+	case UI_FN_BUTTON: {
 		int variant = n->variant == 1 ? UI_BTN_PRIMARY
 			: (n->variant == 2 ? UI_BTN_DANGER : UI_BTN_SECONDARY);
 		if (Ui_Button(ui, dn_widget_id(inst, idx, 10), r,
@@ -794,7 +794,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			dn_emit_event(inst, idx, 1);
 		break;
 	}
-	case UI_DN_INPUT: {
+	case UI_FN_INPUT: {
 		char *buf;
 		if (!st) break;
 		UiInput_SetRect(&st->input, 0, r);
@@ -813,7 +813,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		dn_free(buf);
 		break;
 	}
-	case UI_DN_CHECKBOX: {
+	case UI_FN_CHECKBOX: {
 		if (!st) break;
 		if (Ui_Checkbox(&st->checkbox, ui, r, n->text, n->enabled)) {
 			n->checked = st->checkbox.checked;
@@ -821,7 +821,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_SWITCH: {
+	case UI_FN_SWITCH: {
 		if (!st) break;
 		if (Ui_Switch(&st->sw, ui, r, n->text, n->enabled)) {
 			n->checked = st->sw.on;
@@ -829,7 +829,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_SLIDER: {
+	case UI_FN_SLIDER: {
 		float lo = n->valueMin, hi = n->valueMax;
 		if (!st) break;
 		if (hi <= lo) hi = lo + 1.0f;
@@ -843,10 +843,10 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_PROGRESS:
+	case UI_FN_PROGRESS:
 		Ui_ProgressBar(ui, r, dn_value_norm(n, n->value), 1);
 		break;
-	case UI_DN_SELECT: {
+	case UI_FN_SELECT: {
 		if (!st) break;
 		dn_options_parse(n, st);
 		if (Ui_Select(&st->select, inst->pm, ui, r,
@@ -857,7 +857,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_RADIO: {
+	case UI_FN_RADIO: {
 		int group = UiDesign_RadioGroupForNode(inst->doc, idx);
 		int slot = st ? st->radioSlot : -1;
 		UiDesignRadioGroupState *gs;
@@ -867,7 +867,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			Ui_Radio(&gs->items[slot], &gs->radio, ui, r, n->text);
 		break;
 	}
-	case UI_DN_IMAGE: {
+	case UI_FN_IMAGE: {
 		const char *src = n->src ? n->src : "";
 		float rad = n->radius > 0.0f ? n->radius : 0.0f;
 		if (!st || !st->image) {
@@ -897,7 +897,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiImage_Draw(st->image, t);
 		break;
 	}
-	case UI_DN_TEXTAREA:
+	case UI_FN_TEXTAREA:
 		if (!st) break;
 		UiTextArea_SetReadonly(&st->ta, n->readonly);
 		if (Ui_TextArea(&st->ta, ui, r, n->enabled)) {
@@ -913,7 +913,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			}
 		}
 		break;
-	case UI_DN_DATEPICKER:
+	case UI_FN_DATEPICKER:
 		if (!st) break;
 		Ui_DatePicker(&st->dp, inst->pm, ui, r,
 			n->hint[0] ? n->hint : NULL, n->enabled);
@@ -934,7 +934,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
-	case UI_DN_COLORSEL:
+	case UI_FN_COLORSEL:
 		if (!st) break;
 		if (UiColorSelect_Draw(&st->cs, inst->pm, ui, r, n->enabled)) {
 			n->color = UiColorSelect_GetColor(&st->cs);
@@ -945,11 +945,11 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			n->color = UiColorSelect_GetColor(&st->cs);
 		}
 		break;
-	case UI_DN_SEPARATOR:
+	case UI_FN_SEPARATOR:
 		Gfx_Line(g, r.x, r.y + r.h * 0.5f, r.x + r.w, r.y + r.h * 0.5f,
 			t->border, 1.0f);
 		break;
-	case UI_DN_QRCODE:
+	case UI_FN_QRCODE:
 		if (!st) break;
 		UiQrCode_SetEcc(&st->qr, n->ecc);
 		UiQrCode_SetColors(&st->qr, n->color, n->bgColor);
@@ -959,7 +959,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiQrCode_SetPadding(&st->qr, n->qrPad);
 		UiQrCode_Draw(&st->qr, ui, r);
 		break;
-	case UI_DN_RINGPROGRESS: {
+	case UI_FN_RINGPROGRESS: {
 		float max;
 		if (!st) break;
 		max = n->ringMax > 0.0f ? n->ringMax : 100.0f;
@@ -972,7 +972,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiRingProgress_Draw(&st->ring, r);
 		break;
 	}
-	case UI_DN_MENU: {
+	case UI_FN_MENU: {
 		UiId bid = dn_widget_id(inst, idx, 14);
 		if (!st) break;
 		UiDesign_OptionsUpdate(&st->options, n->options);
@@ -987,14 +987,14 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		break;
 	}
-	case UI_DN_NAVBAR:
+	case UI_FN_NAVBAR:
 		if (!st) break;
 		UiDesign_OptionsUpdate(&st->options, n->options);
 		dn_nav_sync(inst, idx, st);
 		UiNavBar_Draw(&st->nav, inst->pm, ui, r, n->enabled);
 		dn_nav_take(inst, idx, st);
 		break;
-	case UI_DN_BUTTONGROUP:
+	case UI_FN_BUTTONGROUP:
 		if (!st) break;
 		UiDesign_OptionsUpdate(&st->options, n->options);
 		if (st->options.count != st->bgroup.count)
@@ -1003,7 +1003,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			NULL, NULL, n->variant);
 		dn_bgroup_take(inst, idx, st);
 		break;
-	case UI_DN_PAGINATION:
+	case UI_FN_PAGINATION:
 		if (!st) break;
 		if (st->pager.total != n->pageTotal)
 			UiPagination_SetTotal(&st->pager, ui, n->pageTotal);
@@ -1013,7 +1013,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiPagination_Draw(&st->pager, ui, r, NULL);
 		dn_pager_take(inst, idx, st);
 		break;
-	case UI_DN_LOADING: {
+	case UI_FN_LOADING: {
 		UiRect pr = r;
 		if (!st) break;
 		if (n->parent >= 0 && n->parent < inst->stateCount)
@@ -1021,7 +1021,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		UiLoading_Draw(&st->loading, pr, UiFrame_Now());
 		break;
 	}
-	case UI_DN_CODEEDIT:
+	case UI_FN_CODEEDIT:
 		if (!st) break;
 		UiCodeEdit_SetReadonly(&st->ce, n->readonly);
 		UiCodeEdit_SetSyntax(&st->ce, n->syntax);
@@ -1038,7 +1038,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			}
 		}
 		break;
-	case UI_DN_MARKDOWN:
+	case UI_FN_MARKDOWN:
 		if (!st) break;
 		if (!st->md || !dn_heavy) {
 			Gfx_FillRoundRect(g, r, 6.0f, t->inputBg);
@@ -1057,7 +1057,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		dn_heavy->md_draw(st->md, ui, r);
 		break;
-	case UI_DN_WEBVIEW: {
+	case UI_FN_WEBVIEW: {
 		const char *src = n->src ? n->src : "";
 		if (!st) break;
 		if (!st->web || !dn_heavy) {
@@ -1096,7 +1096,7 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 	float dt;
 	if (!inst || !inst->doc || !inst->ui) return;
 	if (inst->view < 0 || inst->view >= inst->doc->viewCount) return;
-	UiDesign_Layout(inst->doc, inst->view, rc, inst->rects, inst->stateCount);
+	UiForm_Layout(inst->doc, inst->view, rc, inst->rects, inst->stateCount);
 	now = UiFrame_Now();
 	dt = inst->lastNow > 0.0 ? (float)(now - inst->lastNow) : 16.0f;
 	if (dt < 0.0f) dt = 0.0f;
@@ -1104,16 +1104,16 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 	inst->lastNow = now;
 	inst->lastRc = rc;
 	for (i = 0; i < inst->stateCount; i++) {
-		UiDesignNode *n = &inst->doc->nodes[i];
+		UiFormNode *n = &inst->doc->nodes[i];
 		UiDesignNodeState *st = &inst->states[i];
-		if (n->type == UI_DN_SCROLL && n->visible) {
+		if (n->type == UI_FN_SCROLL && n->visible) {
 			int j;
 			dn_state_init(inst, i);
-			st->scrollContentH = UiDesign_ScrollContentH(inst->doc, i);
+			st->scrollContentH = UiForm_ScrollContentH(inst->doc, i);
 			UiScrollView_Tick(&st->scroll, inst->ui, dt);
 			for (j = 0; j < n->childCount; j++)
 				dn_shift_subtree(inst, n->children[j], -st->scroll.offset);
-		} else if (n->type == UI_DN_LOADING) {
+		} else if (n->type == UI_FN_LOADING) {
 			dn_state_init(inst, i);
 			if (n->visible) UiLoading_Show(&st->loading);
 			else UiLoading_Hide(&st->loading);
@@ -1132,7 +1132,7 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 		dn_draw_node(inst, inst->doc->views[inst->view].root);
 	dn_radio_sync(inst);
 	if (inst->hoverNode >= 0 && inst->hoverNode < inst->stateCount) {
-		UiDesignNode *hn = &inst->doc->nodes[inst->hoverNode];
+		UiFormNode *hn = &inst->doc->nodes[inst->hoverNode];
 		if (hn->tip && hn->tip[0] && inst->hoverId)
 			UiTooltip_Update(&inst->tip, inst->ui, inst->hoverId,
 				inst->rects[inst->hoverNode], hn->tip, now);
@@ -1160,15 +1160,15 @@ void UiDesign_DrawOverlay(UiDesignInstance *inst)
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
 		if (!st->inited) continue;
-		if (inst->doc->nodes[i].type == UI_DN_SELECT)
+		if (inst->doc->nodes[i].type == UI_FN_SELECT)
 			UiSelect_DrawPopup(&st->select, inst->pm, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_DATEPICKER)
+		else if (inst->doc->nodes[i].type == UI_FN_DATEPICKER)
 			UiDatePicker_DrawPopup(&st->dp, inst->pm, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		else if (inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_DrawPopup(&st->cs, inst->pm, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_MENU)
+		else if (inst->doc->nodes[i].type == UI_FN_MENU)
 			UiMenu_Draw(&st->menu, inst->pm, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_NAVBAR)
+		else if (inst->doc->nodes[i].type == UI_FN_NAVBAR)
 			UiNavBar_DrawPopups(&st->nav, inst->pm, inst->ui);
 	}
 	if (inst->toastReady)
@@ -1184,11 +1184,11 @@ void UiDesign_EndFrame(UiDesignInstance *inst)
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
 		if (!st->inited) continue;
-		if (inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		if (inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_EndFrame(&st->cs, UiFrame_Now());
-		else if (inst->doc->nodes[i].type == UI_DN_RINGPROGRESS)
+		else if (inst->doc->nodes[i].type == UI_FN_RINGPROGRESS)
 			UiRingProgress_EndFrame(&st->ring);
-		else if (inst->doc->nodes[i].type == UI_DN_LOADING)
+		else if (inst->doc->nodes[i].type == UI_FN_LOADING)
 			UiLoading_EndFrame(&st->loading, UiFrame_Now());
 	}
 	if (inst->toastReady)
@@ -1209,7 +1209,7 @@ int UiDesign_DialogOpen(UiDesignInstance *inst, UiId owner)
 
 void UiDesign_DialogDraw(UiDesignInstance *inst)
 {
-	UiDesignHost *w;
+	UiFormHost *w;
 	UiRect body;
 	if (!inst || !inst->dialogReady || !UiDialog_IsOpen(&inst->dialog)) return;
 	w = &inst->doc->hosts[inst->host];
@@ -1226,7 +1226,7 @@ static int dn_hit_input(UiDesignInstance *inst, UiId hit)
 	if (!inst) return -1;
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (!st->inited || inst->doc->nodes[i].type != UI_DN_INPUT) continue;
+		if (!st->inited || inst->doc->nodes[i].type != UI_FN_INPUT) continue;
 		if (dn_widget_id(inst, i, 1) == hit) return i;
 	}
 	return -1;
@@ -1237,7 +1237,7 @@ static void dn_color_end(UiDesignInstance *inst)
 	int i;
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_EndFrame(&st->cs, UiFrame_Now());
 	}
 }
@@ -1247,11 +1247,11 @@ void UiDesign_MouseDown(UiDesignInstance *inst, float x, float y)
 	UiId hit;
 	int target, i, used = 0;
 	if (!inst || !inst->ui) return;
-	inst->pressNode = UiDesign_FindNodeAt(inst->doc, inst->view,
+	inst->pressNode = UiForm_FindNodeAt(inst->doc, inst->view,
 		inst->rects, x, y);
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			used |= UiColorSelect_Mouse(&st->cs, inst->ui,
 				UI_COLOR_MOUSE_DOWN, x, y);
 	}
@@ -1272,7 +1272,7 @@ void UiDesign_MouseDown(UiDesignInstance *inst, float x, float y)
 	}
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_INPUT)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_INPUT)
 			UiInput_MouseDown(&st->input, hit, x);
 	}
 }
@@ -1281,12 +1281,12 @@ void UiDesign_MouseMove(UiDesignInstance *inst, float x, float y)
 {
 	int i, used = 0;
 	if (!inst) return;
-	inst->hoverNode = UiDesign_FindNodeAt(inst->doc, inst->view,
+	inst->hoverNode = UiForm_FindNodeAt(inst->doc, inst->view,
 		inst->rects, x, y);
 	inst->hoverId = inst->ui ? Ui_HitTest(inst->ui, x, y) : 0;
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			used |= UiColorSelect_Mouse(&st->cs, inst->ui,
 				UI_COLOR_MOUSE_MOVE, x, y);
 	}
@@ -1296,7 +1296,7 @@ void UiDesign_MouseMove(UiDesignInstance *inst, float x, float y)
 	}
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_INPUT)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_INPUT)
 			UiInput_MouseMove(&st->input, x);
 	}
 }
@@ -1307,7 +1307,7 @@ void UiDesign_MouseUp(UiDesignInstance *inst)
 	if (!inst) return;
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			used |= UiColorSelect_Mouse(&st->cs, inst->ui,
 				UI_COLOR_MOUSE_UP, 0.0f, 0.0f);
 	}
@@ -1317,14 +1317,14 @@ void UiDesign_MouseUp(UiDesignInstance *inst)
 	}
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		if (st->inited && inst->doc->nodes[i].type == UI_DN_INPUT)
+		if (st->inited && inst->doc->nodes[i].type == UI_FN_INPUT)
 			UiInput_MouseUp(&st->input);
 	}
 	if (inst->pressNode >= 0 && inst->pressNode == inst->hoverNode &&
 	    inst->pressNode < inst->stateCount) {
-		UiDesignNode *n = &inst->doc->nodes[inst->pressNode];
-		if (n->enabled && (n->type == UI_DN_LABEL ||
-		    n->type == UI_DN_IMAGE || n->type == UI_DN_PANEL))
+		UiFormNode *n = &inst->doc->nodes[inst->pressNode];
+		if (n->enabled && (n->type == UI_FN_LABEL ||
+		    n->type == UI_FN_IMAGE || n->type == UI_FN_PANEL))
 			dn_emit_event(inst, inst->pressNode, 1);
 	}
 	inst->pressNode = -1;
@@ -1344,7 +1344,7 @@ int UiDesign_Key(UiDesignInstance *inst, UINT vk)
 	if (!inst) return 0;
 	dn_radio_prepare(inst);
 	for (i = 0; i < inst->radioStateCount && i < inst->doc->radioGroupCount; i++) {
-		UiDesignRadioGroup *rg = &inst->doc->radioGroups[i];
+		UiFormRadioGroup *rg = &inst->doc->radioGroups[i];
 		if (rg->enabled && UiRadioGroup_Key(&inst->radioStates[i].radio,
 			inst->ui, vk)) {
 			dn_radio_sync(inst);
@@ -1353,16 +1353,16 @@ int UiDesign_Key(UiDesignInstance *inst, UINT vk)
 	}
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		if (!st->inited) continue;
 		n = &inst->doc->nodes[i];
-		if (n->type == UI_DN_DATEPICKER) {
+		if (n->type == UI_FN_DATEPICKER) {
 			if (UiDatePicker_Key(&st->dp, inst->pm, inst->ui, vk)) return 1;
-		} else if (n->type == UI_DN_COLORSEL) {
+		} else if (n->type == UI_FN_COLORSEL) {
 			if (UiColorSelect_Key(&st->cs, inst->pm, inst->ui, vk)) return 1;
-		} else if (n->type == UI_DN_TEXTAREA) {
+		} else if (n->type == UI_FN_TEXTAREA) {
 			if (UiTextArea_Key(&st->ta, inst->ui, vk)) return 1;
-		} else if (n->type == UI_DN_TABS) {
+		} else if (n->type == UI_FN_TABS) {
 			int before = st->bar.selected;
 			if (UiTabBar_Key(&st->bar, inst->ui, vk)) {
 				if (st->bar.selected != before) {
@@ -1371,21 +1371,21 @@ int UiDesign_Key(UiDesignInstance *inst, UINT vk)
 				}
 				return 1;
 			}
-		} else if (n->type == UI_DN_CODEEDIT) {
+		} else if (n->type == UI_FN_CODEEDIT) {
 			if (UiCodeEdit_Key(&st->ce, inst->ui, vk)) return 1;
-		} else if (n->type == UI_DN_MENU) {
+		} else if (n->type == UI_FN_MENU) {
 			if (UiMenu_Key(&st->menu, inst->pm, inst->ui, vk)) return 1;
-		} else if (n->type == UI_DN_NAVBAR) {
+		} else if (n->type == UI_FN_NAVBAR) {
 			if (UiNavBar_Key(&st->nav, inst->pm, inst->ui, vk)) {
 				dn_nav_take(inst, i, st);
 				return 1;
 			}
-		} else if (n->type == UI_DN_BUTTONGROUP) {
+		} else if (n->type == UI_FN_BUTTONGROUP) {
 			if (UiButtonGroup_Key(inst->ui, &st->bgroup, vk)) {
 				dn_bgroup_take(inst, i, st);
 				return 1;
 			}
-		} else if (n->type == UI_DN_PAGINATION) {
+		} else if (n->type == UI_FN_PAGINATION) {
 			if (UiPagination_Key(&st->pager, inst->ui, vk)) {
 				dn_pager_take(inst, i, st);
 				return 1;
@@ -1403,16 +1403,16 @@ int UiDesign_Char(UiDesignInstance *inst, wchar_t ch)
 	if (!inst) return 0;
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
-		UiDesignNode *n;
+		UiFormNode *n;
 		if (!st->inited) continue;
 		n = &inst->doc->nodes[i];
-		if (n->type == UI_DN_DATEPICKER) {
+		if (n->type == UI_FN_DATEPICKER) {
 			if (UiDatePicker_Char(&st->dp, inst->ui, ch)) return 1;
-		} else if (n->type == UI_DN_COLORSEL) {
+		} else if (n->type == UI_FN_COLORSEL) {
 			if (UiColorSelect_Char(&st->cs, inst->ui, ch)) return 1;
-		} else if (n->type == UI_DN_TEXTAREA) {
+		} else if (n->type == UI_FN_TEXTAREA) {
 			if (UiTextArea_Char(&st->ta, inst->ui, ch)) return 1;
-		} else if (n->type == UI_DN_CODEEDIT) {
+		} else if (n->type == UI_FN_CODEEDIT) {
 			if (UiCodeEdit_Char(&st->ce, inst->ui, ch)) return 1;
 		}
 	}
@@ -1428,13 +1428,13 @@ void UiDesign_OnIme(UiDesignInstance *inst)
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
 		if (!st->inited) continue;
-		if (inst->doc->nodes[i].type == UI_DN_DATEPICKER)
+		if (inst->doc->nodes[i].type == UI_FN_DATEPICKER)
 			UiDatePicker_OnIme(&st->dp, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		else if (inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_OnIme(&st->cs, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_TEXTAREA)
+		else if (inst->doc->nodes[i].type == UI_FN_TEXTAREA)
 			UiTextArea_OnIme(&st->ta, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_CODEEDIT)
+		else if (inst->doc->nodes[i].type == UI_FN_CODEEDIT)
 			UiCodeEdit_OnIme(&st->ce, inst->ui);
 	}
 	focus = dn_focus_index(inst);
@@ -1448,15 +1448,15 @@ void UiDesign_Blink(UiDesignInstance *inst)
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
 		if (!st->inited) continue;
-		if (inst->doc->nodes[i].type == UI_DN_INPUT)
+		if (inst->doc->nodes[i].type == UI_FN_INPUT)
 			UiInput_Blink(&st->input);
-		else if (inst->doc->nodes[i].type == UI_DN_DATEPICKER)
+		else if (inst->doc->nodes[i].type == UI_FN_DATEPICKER)
 			UiDatePicker_Blink(&st->dp, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_COLORSEL)
+		else if (inst->doc->nodes[i].type == UI_FN_COLORSEL)
 			UiColorSelect_Blink(&st->cs, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_TEXTAREA)
+		else if (inst->doc->nodes[i].type == UI_FN_TEXTAREA)
 			UiTextArea_Blink(&st->ta, inst->ui);
-		else if (inst->doc->nodes[i].type == UI_DN_CODEEDIT)
+		else if (inst->doc->nodes[i].type == UI_FN_CODEEDIT)
 			UiCodeEdit_Blink(&st->ce, inst->ui);
 	}
 }
@@ -1468,25 +1468,25 @@ int UiDesign_Busy(const UiDesignInstance *inst)
 	for (i = 0; i < inst->stateCount; i++) {
 		UiDesignNodeState *st = &inst->states[i];
 		if (!st->inited) continue;
-		if (inst->doc->nodes[i].type == UI_DN_SELECT) {
+		if (inst->doc->nodes[i].type == UI_FN_SELECT) {
 			if (UiSelect_Busy(&st->select)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_TEXTAREA) {
+		} else if (inst->doc->nodes[i].type == UI_FN_TEXTAREA) {
 			if (UiTextArea_Busy(&st->ta)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_DATEPICKER) {
+		} else if (inst->doc->nodes[i].type == UI_FN_DATEPICKER) {
 			if (inst->pm && UiPopupManager_IsOpen(inst->pm, st->dp.id)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_COLORSEL) {
+		} else if (inst->doc->nodes[i].type == UI_FN_COLORSEL) {
 			if (inst->pm && UiColorSelect_IsOpen(inst->pm, &st->cs)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_IMAGE) {
+		} else if (inst->doc->nodes[i].type == UI_FN_IMAGE) {
 			if (st->image && UiImage_Busy(st->image)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_MARKDOWN) {
+		} else if (inst->doc->nodes[i].type == UI_FN_MARKDOWN) {
 			if (st->md && dn_heavy && dn_heavy->md_busy(st->md)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_SCROLL) {
+		} else if (inst->doc->nodes[i].type == UI_FN_SCROLL) {
 			if (UiScrollView_Busy(&st->scroll)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_CODEEDIT) {
+		} else if (inst->doc->nodes[i].type == UI_FN_CODEEDIT) {
 			if (UiCodeEdit_Busy(&st->ce)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_LOADING) {
+		} else if (inst->doc->nodes[i].type == UI_FN_LOADING) {
 			if (UiLoading_Shown(&st->loading)) return 1;
-		} else if (inst->doc->nodes[i].type == UI_DN_MENU) {
+		} else if (inst->doc->nodes[i].type == UI_FN_MENU) {
 			if (inst->pm && UiPopupManager_IsOpen(inst->pm, st->menu.id)) return 1;
 		}
 	}
@@ -1500,21 +1500,21 @@ int UiDesign_Busy(const UiDesignInstance *inst)
 
 static int dn_value_node(int type)
 {
-	return type == UI_DN_SLIDER || type == UI_DN_PROGRESS ||
-		type == UI_DN_RINGPROGRESS || type == UI_DN_PAGINATION;
+	return type == UI_FN_SLIDER || type == UI_FN_PROGRESS ||
+		type == UI_FN_RINGPROGRESS || type == UI_FN_PAGINATION;
 }
 
 int UiDesign_SetValue(UiDesignInstance *inst, const char *nodeId, float v)
 {
 	int idx;
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiDesignNodeState *st;
 	if (!inst || !nodeId) return 0;
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	n = &inst->doc->nodes[idx];
 	if (!dn_value_node(n->type)) return 0;
-	if (n->type == UI_DN_PAGINATION) {
+	if (n->type == UI_FN_PAGINATION) {
 		int page = (int)v;
 		if (page < 0) page = 0;
 		n->value = (float)page;
@@ -1522,12 +1522,12 @@ int UiDesign_SetValue(UiDesignInstance *inst, const char *nodeId, float v)
 		UiPagination_SetPage(&inst->states[idx].pager, inst->ui, page);
 		return 1;
 	}
-	if (n->type != UI_DN_RINGPROGRESS)
+	if (n->type != UI_FN_RINGPROGRESS)
 		v = dn_clampf(v, n->valueMin, n->valueMax > n->valueMin ?
 			n->valueMax : n->valueMin + 1.0f);
 	else v = dn_clampf(v, 0.0f, 1.0f);
 	n->value = v;
-	if (n->type == UI_DN_SLIDER) {
+	if (n->type == UI_FN_SLIDER) {
 		dn_state_init(inst, idx);
 		st = &inst->states[idx];
 		UiSlider_SetValue(&st->slider, dn_value_norm(n, v));
@@ -1548,17 +1548,17 @@ float UiDesign_GetValue(UiDesignInstance *inst, const char *nodeId)
 int UiDesign_SetChecked(UiDesignInstance *inst, const char *nodeId, int on)
 {
 	int idx;
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiDesignNodeState *st;
 	if (!inst || !nodeId) return 0;
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	n = &inst->doc->nodes[idx];
-	if (n->type != UI_DN_CHECKBOX && n->type != UI_DN_SWITCH) return 0;
+	if (n->type != UI_FN_CHECKBOX && n->type != UI_FN_SWITCH) return 0;
 	n->checked = on ? 1 : 0;
 	dn_state_init(inst, idx);
 	st = &inst->states[idx];
-	if (n->type == UI_DN_CHECKBOX) st->checkbox.checked = n->checked;
+	if (n->type == UI_FN_CHECKBOX) st->checkbox.checked = n->checked;
 	else st->sw.on = n->checked;
 	return 1;
 }
@@ -1569,15 +1569,15 @@ int UiDesign_GetChecked(UiDesignInstance *inst, const char *nodeId)
 	if (!inst || !nodeId) return 0;
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
-	if (inst->doc->nodes[idx].type != UI_DN_CHECKBOX &&
-	    inst->doc->nodes[idx].type != UI_DN_SWITCH) return 0;
+	if (inst->doc->nodes[idx].type != UI_FN_CHECKBOX &&
+	    inst->doc->nodes[idx].type != UI_FN_SWITCH) return 0;
 	return inst->doc->nodes[idx].checked;
 }
 
 int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 {
 	int idx;
-	UiDesignNode *n;
+	UiFormNode *n;
 	UiDesignNodeState *st;
 	if (!inst || !nodeId) return 0;
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
@@ -1585,23 +1585,23 @@ int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 	n = &inst->doc->nodes[idx];
 	if (index < 0) index = 0;
 	switch (n->type) {
-	case UI_DN_SELECT:
+	case UI_FN_SELECT:
 		n->selected = index;
 		dn_state_init(inst, idx);
 		UiSelect_SetSelected(&inst->states[idx].select, index);
 		return 1;
-	case UI_DN_TABS:
+	case UI_FN_TABS:
 		if (index >= n->childCount) return 0;
 		n->selected = index;
 		dn_state_init(inst, idx);
 		UiTabBar_SetSelected(&inst->states[idx].bar, index);
 		return 1;
-	case UI_DN_BUTTONGROUP:
+	case UI_FN_BUTTONGROUP:
 		n->selected = index;
 		dn_state_init(inst, idx);
 		UiButtonGroup_SetSelected(&inst->states[idx].bgroup, index);
 		return 1;
-	case UI_DN_NAVBAR: {
+	case UI_FN_NAVBAR: {
 		UiId path[1];
 		dn_state_init(inst, idx);
 		st = &inst->states[idx];
@@ -1621,14 +1621,14 @@ int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 int UiDesign_GetSelected(UiDesignInstance *inst, const char *nodeId)
 {
 	int idx;
-	UiDesignNode *n;
+	UiFormNode *n;
 	if (!inst || !nodeId) return -1;
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return -1;
 	n = &inst->doc->nodes[idx];
-	if (n->type != UI_DN_SELECT && n->type != UI_DN_TABS &&
-	    n->type != UI_DN_BUTTONGROUP && n->type != UI_DN_NAVBAR &&
-	    n->type != UI_DN_MENU) return -1;
+	if (n->type != UI_FN_SELECT && n->type != UI_FN_TABS &&
+	    n->type != UI_FN_BUTTONGROUP && n->type != UI_FN_NAVBAR &&
+	    n->type != UI_FN_MENU) return -1;
 	return n->selected;
 }
 
@@ -1687,9 +1687,9 @@ int UiDesign_Wheel(UiDesignInstance *inst, float x, float y, float delta)
 	int i;
 	if (!inst || !inst->ui) return 0;
 	for (i = inst->stateCount - 1; i >= 0; i--) {
-		UiDesignNode *n = &inst->doc->nodes[i];
+		UiFormNode *n = &inst->doc->nodes[i];
 		UiDesignNodeState *st = &inst->states[i];
-		if (n->type != UI_DN_SCROLL || !n->visible || !st->inited) continue;
+		if (n->type != UI_FN_SCROLL || !n->visible || !st->inited) continue;
 		if (!Ui_RectContains(inst->rects[i], x, y)) continue;
 		if (UiScrollView_Wheel(&st->scroll, inst->ui, delta)) return 1;
 	}

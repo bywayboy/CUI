@@ -58,8 +58,8 @@ void d_preview_capture_tabs(void)
 	if (g_d.previewTabN > 0) return;
 	g_d.previewTabN = 0;
 	for (i = 0; i < g_d.doc.nodeCount; i++) {
-		UiDesignNode *n = &g_d.doc.nodes[i];
-		if (n->type != UI_DN_TABS || n->parent < 0) continue;
+		UiFormNode *n = &g_d.doc.nodes[i];
+		if (n->type != UI_FN_TABS || n->parent < 0) continue;
 		if (!d_reserve((void **)&g_d.previewTabs, &g_d.previewTabCap,
 		    g_d.previewTabN + 1, sizeof(*g_d.previewTabs))) break;
 		g_d.previewTabs[g_d.previewTabN].node = i;
@@ -74,7 +74,7 @@ void d_preview_restore_tabs(void)
 	for (i = 0; i < g_d.previewTabN; i++) {
 		int idx = g_d.previewTabs[i].node;
 		if (idx >= 0 && idx < g_d.doc.nodeCount &&
-		    g_d.doc.nodes[idx].type == UI_DN_TABS) {
+		    g_d.doc.nodes[idx].type == UI_FN_TABS) {
 			g_d.doc.nodes[idx].selected = g_d.previewTabs[i].sel;
 			UiDesign_TabsNormalize(&g_d.doc, idx);
 		}
@@ -90,7 +90,7 @@ void d_preview_capture_radios(void)
 	if (g_d.previewRadioN > 0) return;
 	g_d.previewRadioN = 0;
 	for (i = 0; i < d_rg_count(); i++) {
-		UiDesignRadioGroup *rg = d_rg(i);
+		UiFormRadioGroup *rg = d_rg(i);
 		DPreviewRadio *item;
 		char *selected;
 		if (!rg) continue;
@@ -109,7 +109,7 @@ void d_preview_restore_radios(void)
 	int i;
 	for (i = 0; i < g_d.previewRadioN; i++) {
 		int gi = UiDesign_RadioGroupFind(&g_d.doc, g_d.previewRadios[i].uid);
-		UiDesignRadioGroup *rg = d_rg(gi);
+		UiFormRadioGroup *rg = d_rg(gi);
 		if (rg) {
 			/* 只恢复元数据, 不影响 dirty/撤销. */
 			UiDesign_SetString(&rg->selectedRadioId,
@@ -424,7 +424,7 @@ static int d_generate_app_kind(int kind)
 		return 0;
 	}
 	for (i = 0; i < g_d.doc.hostCount; i++)
-		if (g_d.doc.hosts[i].kind == UI_DH_WINDOW &&
+		if (g_d.doc.hosts[i].kind == UI_FH_WINDOW &&
 		    g_d.doc.hosts[i].view >= 0) hasWin = 1;
 	if (!hasWin) {
 		d_error("生成应用需要至少一个挂载了视图的窗口宿主");

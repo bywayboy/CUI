@@ -39,11 +39,11 @@ static void ds_color(UiDStr *s, unsigned c)
 	ds_addf(s, "\"#%08X\"", c);
 }
 
-static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index);
+static void ds_node(UiDStr *s, const UiFormDoc *doc, int index);
 
-static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
+static void ds_node(UiDStr *s, const UiFormDoc *doc, int index)
 {
-	const UiDesignNode *n = index >= 0 && index < doc->nodeCount
+	const UiFormNode *n = index >= 0 && index < doc->nodeCount
 		? &doc->nodes[index] : NULL;
 	int i;
 	if (!n) {
@@ -55,7 +55,7 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 	ds_add(s, ",\"name\":");
 	ds_json_str(s, n->name);
 	ds_add(s, ",\"type\":");
-	ds_json_str(s, UiDesign_TypeName(n->type));
+	ds_json_str(s, UiForm_TypeName(n->type));
 	ds_addf(s, ",\"visible\":%d,\"locked\":%d", n->visible, n->locked);
 	ds_add(s, ",\"layout\":{");
 	ds_addf(s, "\"wMode\":%d,\"hMode\":%d,\"w\":", n->wMode, n->hMode);
@@ -73,7 +73,7 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 	ds_add(s, "],\"padding\":[");
 	for (i = 0; i < 4; i++) { if (i) ds_add(s, ","); ds_num(s, n->padding[i]); }
 	ds_add(s, "],\"gap\":"); ds_num(s, n->gap);
-	if (n->type == UI_DN_PANEL || n->type == UI_DN_IMAGE) {
+	if (n->type == UI_FN_PANEL || n->type == UI_FN_IMAGE) {
 		ds_add(s, ",\"radius\":"); ds_num(s, n->radius);
 	}
 	ds_add(s, ",\"x\":"); ds_num(s, n->x);
@@ -94,12 +94,12 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 	ds_json_str(s, n->options);
 	ds_add(s, ",\"value\":"); ds_num(s, n->value);
 	ds_addf(s, ",\"checked\":%d,\"enabled\":%d", n->checked, n->enabled);
-	if (n->type == UI_DN_RADIO)
+	if (n->type == UI_FN_RADIO)
 		ds_addf(s, ",\"radioGroupUid\":%u", n->radioGroupUid);
 	ds_addf(s, ",\"selected\":%d,\"variant\":%d", n->selected, n->variant);
 	ds_addf(s, ",\"mode\":%d,\"readonly\":%d,\"color\":", n->mode, n->readonly);
 	ds_color(s, n->color);
-	if (n->type == UI_DN_QRCODE) {
+	if (n->type == UI_FN_QRCODE) {
 		ds_addf(s, ",\"ecc\":%d,\"bgColor\":", n->ecc);
 		ds_color(s, n->bgColor);
 		ds_add(s, ",\"src\":");
@@ -109,25 +109,25 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 		ds_add(s, ",\"qrPad\":");
 		ds_num(s, n->qrPad);
 	}
-	if (n->type == UI_DN_RINGPROGRESS) {
+	if (n->type == UI_FN_RINGPROGRESS) {
 		ds_add(s, ",\"ringMax\":");
 		ds_num(s, n->ringMax);
 		ds_add(s, ",\"ringWidth\":");
 		ds_num(s, n->ringWidth);
 	}
-	if (n->type == UI_DN_IMAGE || n->type == UI_DN_WEBVIEW) {
+	if (n->type == UI_FN_IMAGE || n->type == UI_FN_WEBVIEW) {
 		ds_add(s, ",\"src\":");
 		ds_json_str(s, n->src);
 	}
-	if (n->type == UI_DN_IMAGE)
+	if (n->type == UI_FN_IMAGE)
 		ds_addf(s, ",\"fit\":%d", n->fit);
-	if (n->type == UI_DN_SLIDER || n->type == UI_DN_PROGRESS) {
+	if (n->type == UI_FN_SLIDER || n->type == UI_FN_PROGRESS) {
 		ds_add(s, ",\"valueMin\":"); ds_num(s, n->valueMin);
 		ds_add(s, ",\"valueMax\":"); ds_num(s, n->valueMax);
 	}
-	if (n->type == UI_DN_PAGINATION)
+	if (n->type == UI_FN_PAGINATION)
 		ds_addf(s, ",\"pageTotal\":%d,\"pageSize\":%d", n->pageTotal, n->pageSize);
-	if (n->type == UI_DN_CODEEDIT)
+	if (n->type == UI_FN_CODEEDIT)
 		ds_addf(s, ",\"syntax\":%d", n->syntax);
 	ds_add(s, ",\"tip\":");
 	ds_json_str(s, n->tip);
@@ -143,7 +143,7 @@ static void ds_node(UiDStr *s, const UiDesignDoc *doc, int index)
 	ds_add(s, "]}");
 }
 
-char *UiDesign_ToJson(const UiDesignDoc *doc)
+char *UiDesign_ToJson(const UiFormDoc *doc)
 {
 	UiDStr s;
 	int i;
@@ -153,7 +153,7 @@ char *UiDesign_ToJson(const UiDesignDoc *doc)
 	ds_json_str(&s, doc->name);
 	ds_add(&s, ",\n  \"groups\":[");
 	for (i = 0; i < doc->groupCount; i++) {
-		const UiDesignGroup *g = &doc->groups[i];
+		const UiFormGroup *g = &doc->groups[i];
 		if (i) ds_add(&s, ",");
 		ds_add(&s, "\n    {\"id\":");
 		ds_json_str(&s, g->id);
@@ -169,7 +169,7 @@ char *UiDesign_ToJson(const UiDesignDoc *doc)
 	}
 	ds_add(&s, "\n  ],\n  \"views\":[");
 	for (i = 0; i < doc->viewCount; i++) {
-		const UiDesignView *v = &doc->views[i];
+		const UiFormView *v = &doc->views[i];
 		if (i) ds_add(&s, ",");
 		ds_add(&s, "\n    {\"id\":");
 		ds_json_str(&s, v->id);
@@ -188,7 +188,7 @@ char *UiDesign_ToJson(const UiDesignDoc *doc)
 	}
 	ds_add(&s, "\n  ],\n  \"radioGroups\":[");
 	for (i = 0; i < doc->radioGroupCount; i++) {
-		const UiDesignRadioGroup *rg = &doc->radioGroups[i];
+		const UiFormRadioGroup *rg = &doc->radioGroups[i];
 		if (i) ds_add(&s, ",");
 		ds_addf(&s, "\n    {\"uid\":%u,\"owner\":%d,\"id\":",
 			rg->uid, rg->owner);
@@ -203,7 +203,7 @@ char *UiDesign_ToJson(const UiDesignDoc *doc)
 	}
 	ds_add(&s, "\n  ],\n  \"hosts\":[");
 	for (i = 0; i < doc->hostCount; i++) {
-		const UiDesignHost *w = &doc->hosts[i];
+		const UiFormHost *w = &doc->hosts[i];
 		if (i) ds_add(&s, ",");
 		ds_add(&s, "\n    {\"id\":");
 		ds_json_str(&s, w->id);
@@ -488,7 +488,7 @@ static int jp_array_float(JP *j, float *out, int count)
 	return jp_ch(j, ']');
 }
 
-static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex);
+static int jp_node(JP *j, UiFormDoc *doc, int win, int parent, int *outIndex);
 
 static int jp_node_type(JP *j, int *outType)
 {
@@ -498,7 +498,7 @@ static int jp_node_type(JP *j, int *outType)
 	for (;;) {
 		jp_ws(&scan);
 		if (jp_ch(&scan, '}')) {
-			*outType = UI_DN_LABEL;
+			*outType = UI_FN_LABEL;
 			return 1;
 		}
 		if (!jp_key(&scan, key, sizeof(key))) return 0;
@@ -506,7 +506,7 @@ static int jp_node_type(JP *j, int *outType)
 			char *value = NULL;
 			int type;
 			if (!jp_string_dyn(&scan, &value)) return 0;
-			type = UiDesign_TypeFromName(value);
+			type = UiForm_TypeFromName(value);
 			dn_free(value);
 			if (type < 0) return 0;
 			*outType = type;
@@ -518,10 +518,10 @@ static int jp_node_type(JP *j, int *outType)
 	}
 }
 
-static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
+static int jp_node(JP *j, UiFormDoc *doc, int win, int parent, int *outIndex)
 {
 	char key[64];
-	int idx, type = UI_DN_LABEL;
+	int idx, type = UI_FN_LABEL;
 	int gotType = 0, gotRadius = 0, gotColor = 0, gotBg = 0, gotEcc = 0;
 	int gotLogo = 0, gotLogoRatio = 0, gotQrPad = 0;
 	int gotChecked = 0, gotRingMax = 0, gotRingWidth = 0;
@@ -541,7 +541,7 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 		} else if (strcmp(key, "type") == 0) {
 			char *value = NULL;
 			if (!jp_string_dyn(j, &value)) return 0;
-			type = UiDesign_TypeFromName(value);
+			type = UiForm_TypeFromName(value);
 			dn_free(value);
 			if (type >= 0) doc->nodes[idx].type = type;
 			gotType = 1;
@@ -632,7 +632,7 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 					jp_int(j, &doc->nodes[idx].ecc);
 					gotEcc = 1;
 				} else if (strcmp(pk, "src") == 0) {
-					if (type == UI_DN_QRCODE) {
+					if (type == UI_FN_QRCODE) {
 						if (!jp_string_dyn(j, &doc->nodes[idx].logoSrc)) return 0;
 						gotLogo = 1;
 					} else {
@@ -690,8 +690,8 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 	}
 	(void)gotType;
 	if (!gotRadius)
-		doc->nodes[idx].radius = doc->nodes[idx].type == UI_DN_IMAGE ? 6.0f : 8.0f;
-	if (doc->nodes[idx].type == UI_DN_QRCODE) {
+		doc->nodes[idx].radius = doc->nodes[idx].type == UI_FN_IMAGE ? 6.0f : 8.0f;
+	if (doc->nodes[idx].type == UI_FN_QRCODE) {
 		if (!gotEcc) doc->nodes[idx].ecc = UI_QR_ECC_M;
 		if (doc->nodes[idx].ecc < 0 || doc->nodes[idx].ecc > 3)
 			doc->nodes[idx].ecc = UI_QR_ECC_M;
@@ -709,7 +709,7 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 		if (doc->nodes[idx].qrPad > UI_QR_PAD_MAX)
 			doc->nodes[idx].qrPad = UI_QR_PAD_MAX;
 	}
-	if (doc->nodes[idx].type == UI_DN_RINGPROGRESS) {
+	if (doc->nodes[idx].type == UI_FN_RINGPROGRESS) {
 		if (!gotColor) doc->nodes[idx].color = 0xFF4F6FF3u;
 		if (!gotChecked) doc->nodes[idx].checked = 1;
 		if (!gotRingMax || doc->nodes[idx].ringMax <= 0.0f)
@@ -724,7 +724,7 @@ static int jp_node(JP *j, UiDesignDoc *doc, int win, int parent, int *outIndex)
 	return 1;
 }
 
-int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
+int UiDesign_FromJson(UiFormDoc *doc, const char *text)
 {
 	JP j;
 	char key[64];
@@ -797,13 +797,13 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 					return 0;
 				}
 				for (;;) {
-					UiDesignRadioGroup *rg;
+					UiFormRadioGroup *rg;
 					int gi;
 					jp_ws(&j);
 					if (!jp_ch(&j, '{')) return 0;
 					if (!dn_reserve((void **)&doc->radioGroups,
 						&doc->radioGroupCap, doc->radioGroupCount + 1,
-						sizeof(UiDesignRadioGroup))) return 0;
+						sizeof(UiFormRadioGroup))) return 0;
 					gi = doc->radioGroupCount++;
 					rg = &doc->radioGroups[gi];
 					memset(rg, 0, sizeof(*rg));
@@ -858,7 +858,7 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 			for (;;) {
 				int vi, gi = -1;
 				char *group = NULL;
-				UiDesignView *v;
+				UiFormView *v;
 				jp_ws(&j);
 				if (!jp_ch(&j, '{')) return 0;
 				vi = UiDesign_AddView(doc, "view", "视图");
@@ -914,10 +914,10 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 				int hi, gi = -1, vi = -1;
 				char *group = NULL;
 				char *viewId = NULL;
-				UiDesignHost *w;
+				UiFormHost *w;
 				jp_ws(&j);
 				if (!jp_ch(&j, '{')) return 0;
-				hi = UiDesign_AddHost(doc, "host", "宿主", UI_DH_WINDOW, -1);
+				hi = UiDesign_AddHost(doc, "host", "宿主", UI_FH_WINDOW, -1);
 				if (hi < 0) return 0;
 				w = UiDesign_Host(doc, hi);
 				for (;;) {
@@ -959,8 +959,8 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 				}
 				w->group = gi;
 				w->view = vi;
-				if (w->kind < UI_DH_WINDOW || w->kind > UI_DH_PANEL)
-					w->kind = UI_DH_WINDOW;
+				if (w->kind < UI_FH_WINDOW || w->kind > UI_FH_PANEL)
+					w->kind = UI_FH_WINDOW;
 				jp_ws(&j);
 				if (jp_ch(&j, ']')) break;
 				if (!jp_ch(&j, ',')) return 0;
@@ -978,12 +978,12 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 			for (;;) {
 				int vi, wi, gi = -1;
 				char *group = NULL;
-				UiDesignView *v;
-				UiDesignHost *w;
+				UiFormView *v;
+				UiFormHost *w;
 				jp_ws(&j);
 				if (!jp_ch(&j, '{')) return 0;
 				vi = UiDesign_AddView(doc, "view", "视图");
-				wi = UiDesign_AddHost(doc, "window", "窗口", UI_DH_WINDOW, -1);
+				wi = UiDesign_AddHost(doc, "window", "窗口", UI_FH_WINDOW, -1);
 				if (vi < 0 || wi < 0) return 0;
 				v = UiDesign_View(doc, vi);
 				w = UiDesign_Host(doc, wi);
@@ -1034,7 +1034,7 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 				}
 				v->group = gi;
 				w->group = gi;
-				w->kind = w->kind == 1 ? UI_DH_DIALOG : UI_DH_WINDOW;
+				w->kind = w->kind == 1 ? UI_FH_DIALOG : UI_FH_WINDOW;
 				if (v->id[0] == 0) {
 					if (!UiDesign_SetString(&v->id, w->id)) return 0;
 				}
@@ -1049,7 +1049,7 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 	if (version != 4) return 0;
 	/* RadioGroup 表校验: 丢弃无效 owner, 补齐 id/uid, 再校验节点引用. */
 	for (int gi = doc->radioGroupCount - 1; gi >= 0; gi--) {
-		UiDesignRadioGroup *rg = &doc->radioGroups[gi];
+		UiFormRadioGroup *rg = &doc->radioGroups[gi];
 		int k;
 		if (rg->owner >= 0 && rg->owner < doc->viewCount) continue;
 		dn_free_radio_group_strings(rg);
@@ -1058,7 +1058,7 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 		doc->radioGroupCount--;
 	}
 	for (int gi = 0; gi < doc->radioGroupCount; gi++) {
-		UiDesignRadioGroup *rg = &doc->radioGroups[gi];
+		UiFormRadioGroup *rg = &doc->radioGroups[gi];
 		unsigned uid;
 		if (dn_group_id_taken(doc, rg->owner, rg->id, gi)) {
 			char *id = dn_group_unique_id(doc, rg->owner, rg->id, gi);
@@ -1075,9 +1075,9 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 			doc->nextRadioGroupUid = rg->uid + 1;
 	}
 	for (int ni = 0; ni < doc->nodeCount; ni++) {
-		UiDesignNode *n = &doc->nodes[ni];
+		UiFormNode *n = &doc->nodes[ni];
 		int gi;
-		if (n->type != UI_DN_RADIO) {
+		if (n->type != UI_FN_RADIO) {
 			n->radioGroupUid = 0;
 			continue;
 		}
@@ -1089,7 +1089,7 @@ int UiDesign_FromJson(UiDesignDoc *doc, const char *text)
 	for (int gi = 0; gi < doc->radioGroupCount; gi++)
 		UiDesign_RadioGroupNormalize(doc, gi);
 	for (int ni = 0; ni < doc->nodeCount; ni++) {
-		if (doc->nodes[ni].type == UI_DN_TABS)
+		if (doc->nodes[ni].type == UI_FN_TABS)
 			UiDesign_TabsNormalize(doc, ni);
 	}
 	doc->dirty = 0;

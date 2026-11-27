@@ -151,12 +151,12 @@ static int d_host_root(int host)
 
 int d_mode_index(int mode)
 {
-	return mode == UI_DN_SIZE_FILL || mode == UI_DN_SIZE_GROW ? 1 : 0;
+	return mode == UI_FN_SIZE_FILL || mode == UI_FN_SIZE_GROW ? 1 : 0;
 }
 
 void d_normalize_modes(void)
 {
-	UiDesign_NormalizeSizeModes(&g_d.doc);
+	UiForm_NormalizeSizeModes(&g_d.doc);
 }
 
 void d_undo_step(int redo)

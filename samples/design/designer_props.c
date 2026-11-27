@@ -5,14 +5,14 @@
 
 /* ── 属性模型 ───────────────────────────────────────────────────────── */
 
-UiDesignNode *d_selnode(void)
+UiFormNode *d_selnode(void)
 {
 	return g_d.selNode >= 0 ? UiDesign_Node(&g_d.doc, g_d.selNode) : NULL;
 }
 
 int d_layout_parent(int idx)
 {
-	return UiDesign_LayoutParent(&g_d.doc, idx);
+	return UiForm_LayoutParent(&g_d.doc, idx);
 }
 
 /* ── 单选组元数据辅助 ──────────────────────────────────────────────── */
@@ -22,7 +22,7 @@ int d_rg_count(void)
 	return g_d.doc.radioGroupCount;
 }
 
-UiDesignRadioGroup *d_rg(int gi)
+UiFormRadioGroup *d_rg(int gi)
 {
 	return gi >= 0 ? UiDesign_RadioGroup(&g_d.doc, gi) : NULL;
 }
@@ -32,7 +32,7 @@ int d_sel_radio_group_index(void)
 	return g_d.selKind == DSEL_RADIOGROUP ? g_d.selRadioGroup : -1;
 }
 
-UiDesignRadioGroup *d_selrg(void)
+UiFormRadioGroup *d_selrg(void)
 {
 	return d_rg(d_sel_radio_group_index());
 }
@@ -81,12 +81,12 @@ static unsigned d_rg_hash_int(unsigned h, unsigned v)
 }
 
 /* 组标签重名时附加 ID, 避免下拉出现无法区分的同名项. */
-static int d_rg_label_dup(const UiDesignRadioGroup *rg)
+static int d_rg_label_dup(const UiFormRadioGroup *rg)
 {
 	const char *a = rg->name[0] ? rg->name : rg->id;
 	int i;
 	for (i = 0; i < g_d.doc.radioGroupCount; i++) {
-		const UiDesignRadioGroup *o = &g_d.doc.radioGroups[i];
+		const UiFormRadioGroup *o = &g_d.doc.radioGroups[i];
 		const char *b;
 		if (o == rg || o->owner != rg->owner) continue;
 		b = o->name[0] ? o->name : o->id;
@@ -101,7 +101,7 @@ static unsigned d_rg_combo_signature(int owner)
 	int i;
 	h = d_rg_hash_int(h, (unsigned)owner);
 	for (i = 0; i < g_d.doc.radioGroupCount; i++) {
-		const UiDesignRadioGroup *rg = &g_d.doc.radioGroups[i];
+		const UiFormRadioGroup *rg = &g_d.doc.radioGroups[i];
 		if (rg->owner != owner) continue;
 		h = d_rg_hash_int(h, rg->uid);
 		h = d_rg_hash_str(h, rg->id);
@@ -130,7 +130,7 @@ static void d_rg_combo_build(int owner)
 	unsigned k;
 	d_rg_combo_clear();
 	for (i = 0; i < g_d.doc.radioGroupCount; i++) {
-		const UiDesignRadioGroup *rg = &g_d.doc.radioGroups[i];
+		const UiFormRadioGroup *rg = &g_d.doc.radioGroups[i];
 		const char *label;
 		if (rg->owner != owner) continue;
 		label = rg->name[0] ? rg->name : rg->id;
@@ -156,7 +156,7 @@ static void d_rg_combo_build(int owner)
 	p += sizeof("未分组");
 	k = 1;
 	for (i = 0; i < g_d.doc.radioGroupCount; i++) {
-		const UiDesignRadioGroup *rg = &g_d.doc.radioGroups[i];
+		const UiFormRadioGroup *rg = &g_d.doc.radioGroups[i];
 		const char *label;
 		size_t len;
 		if (rg->owner != owner) continue;
@@ -205,7 +205,7 @@ int d_rg_combo_index(int owner, int curGroup)
 
 void d_rg_combo_commit(void)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	int node = g_d.propRgNode;
 	int idx, gi, old;
 	if (!g_d.propRgReady || !g_d.propRgSelect.committed) return;
@@ -215,7 +215,7 @@ void d_rg_combo_commit(void)
 	    g_d.selKind != DSEL_NODE || g_d.selNode != node)
 		return;
 	n = &g_d.doc.nodes[node];
-	if (n->type != UI_DN_RADIO || idx < 0 || idx >= g_d.propRgN) return;
+	if (n->type != UI_FN_RADIO || idx < 0 || idx >= g_d.propRgN) return;
 	gi = g_d.propRgMap[idx];
 	old = d_node_group_index(node);
 	if (gi == old) return;
@@ -267,7 +267,7 @@ char *d_unique_rg_id(int view, const char *base)
 		int used = 0;
 		snprintf(out, cap, "%s%d", base, n);
 		for (i = 0; i < d_rg_count(); i++) {
-			UiDesignRadioGroup *rg = d_rg(i);
+			UiFormRadioGroup *rg = d_rg(i);
 			if (rg && rg->owner == view && strcmp(rg->id, out) == 0) {
 				used = 1;
 				break;
@@ -287,8 +287,8 @@ int d_rg_block_span(int gi, int *parent, int *start, int *count)
 	if (p < 0 || p >= g_d.doc.nodeCount || n <= 0) return 0;
 	for (i = 0; i < g_d.doc.nodes[p].childCount; i++) {
 		int ci = g_d.doc.nodes[p].children[i];
-		UiDesignNode *cn = UiDesign_Node(&g_d.doc, ci);
-		if (!cn || cn->type != UI_DN_RADIO) continue;
+		UiFormNode *cn = UiDesign_Node(&g_d.doc, ci);
+		if (!cn || cn->type != UI_FN_RADIO) continue;
 		if (d_node_group_index(ci) != gi) continue;
 		if (s < 0) s = i;
 		found++;
@@ -336,7 +336,7 @@ int d_rg_block_move(int gi, int dir)
 /* 删除所有成员后移除元数据. */
 int d_del_radio_group(int gi)
 {
-	UiDesignRadioGroup *rg = d_rg(gi);
+	UiFormRadioGroup *rg = d_rg(gi);
 	int i, n, parent = -1;
 	if (!rg) return 0;
 	parent = d_rg_member_parent(gi);
@@ -365,7 +365,7 @@ int d_del_radio_group(int gi)
 
 int d_node_set_id(int idx, const char *id)
 {
-	UiDesignNode *n = UiDesign_Node(&g_d.doc, idx);
+	UiFormNode *n = UiDesign_Node(&g_d.doc, idx);
 	char *old;
 	int gi, changed = 0;
 	if (!n) return 0;
@@ -378,7 +378,7 @@ int d_node_set_id(int idx, const char *id)
 	/* 单选组选中项使用稳定节点 ID, 重命名时同步. */
 	gi = d_node_group_index(idx);
 	if (gi >= 0) {
-		UiDesignRadioGroup *rg = d_rg(gi);
+		UiFormRadioGroup *rg = d_rg(gi);
 		if (rg && rg->selectedRadioId && strcmp(rg->selectedRadioId, old) == 0) {
 			UiDesign_SetString(&rg->selectedRadioId, n->id);
 			changed = 1;
@@ -391,11 +391,11 @@ int d_node_set_id(int idx, const char *id)
 /* 参与布局的真实子项 (Radio 也是普通子项). */
 int d_layout_item_count(int parent)
 {
-	const UiDesignNode *p = UiDesign_Node(&g_d.doc, parent);
+	const UiFormNode *p = UiDesign_Node(&g_d.doc, parent);
 	int i, count = 0;
 	if (!p) return 0;
 	for (i = 0; i < p->childCount; i++) {
-		const UiDesignNode *n = UiDesign_Node(&g_d.doc, p->children[i]);
+		const UiFormNode *n = UiDesign_Node(&g_d.doc, p->children[i]);
 		if (n && n->visible) count++;
 	}
 	return count;
@@ -403,11 +403,11 @@ int d_layout_item_count(int parent)
 
 int d_layout_item_at(int parent, int pos)
 {
-	UiDesignNode *p = UiDesign_Node(&g_d.doc, parent);
+	UiFormNode *p = UiDesign_Node(&g_d.doc, parent);
 	int i, at = 0;
 	if (!p || pos < 0) return -1;
 	for (i = 0; i < p->childCount; i++) {
-		UiDesignNode *n = UiDesign_Node(&g_d.doc, p->children[i]);
+		UiFormNode *n = UiDesign_Node(&g_d.doc, p->children[i]);
 		if (!n || !n->visible) continue;
 		if (at++ == pos) return p->children[i];
 	}
@@ -416,14 +416,14 @@ int d_layout_item_at(int parent, int pos)
 
 void d_translate_layout_node(int idx, float dx, float dy)
 {
-	UiDesignNode *n = UiDesign_Node(&g_d.doc, idx);
+	UiFormNode *n = UiDesign_Node(&g_d.doc, idx);
 	int i, gi;
 	if (!n) return;
 	gi = d_node_group_index(idx);
 	if (gi >= 0) {
 		int count = d_rg_member_count(gi);
 		for (i = 0; i < count; i++) {
-			UiDesignNode *r = UiDesign_Node(&g_d.doc, d_rg_member_at(gi, i));
+			UiFormNode *r = UiDesign_Node(&g_d.doc, d_rg_member_at(gi, i));
 			if (!r) continue;
 			r->x += dx;
 			r->y += dy;
@@ -445,13 +445,13 @@ int d_sel_has(int idx)
 int d_parent_free(int parent)
 {
 	if (parent < 0 || parent >= g_d.doc.nodeCount) return 0;
-	return g_d.doc.nodes[parent].type == UI_DN_ABSOLUTE ||
-		g_d.doc.nodes[parent].type == UI_DN_PANEL;
+	return g_d.doc.nodes[parent].type == UI_FN_ABSOLUTE ||
+		g_d.doc.nodes[parent].type == UI_FN_PANEL;
 }
 
 static int d_drag_append(int idx)
 {
-	UiDesignNode *n = UiDesign_Node(&g_d.doc, idx);
+	UiFormNode *n = UiDesign_Node(&g_d.doc, idx);
 	int k;
 	if (!n || n->parent < 0 || !d_parent_free(d_layout_parent(idx))) return 0;
 	for (k = 0; k < g_d.dragListN; k++)
@@ -485,10 +485,10 @@ void d_drag_begin(int primary)
 	}
 	if (g_d.dragListN == 0) d_drag_append(primary);
 	if (primary >= 0 && primary < g_d.doc.nodeCount) {
-		UiDesignNode *n = &g_d.doc.nodes[primary];
+		UiFormNode *n = &g_d.doc.nodes[primary];
 		g_d.dragReorderParent = n->parent;
 		if (g_d.dragReorderParent >= 0) {
-			UiDesignNode *p = &g_d.doc.nodes[g_d.dragReorderParent];
+			UiFormNode *p = &g_d.doc.nodes[g_d.dragReorderParent];
 			for (i = 0; i < p->childCount; i++)
 				if (p->children[i] == primary) { g_d.dragReorderPos = i; break; }
 		}
@@ -504,12 +504,12 @@ void d_sel_clear(void)
 static void d_tabs_reveal(int idx)
 {
 	while (idx >= 0 && idx < g_d.doc.nodeCount) {
-		UiDesignNode *n = &g_d.doc.nodes[idx];
+		UiFormNode *n = &g_d.doc.nodes[idx];
 		int p = n->parent;
 		int i;
 		if (p < 0) break;
-		if (g_d.doc.nodes[p].type == UI_DN_TABS) {
-			UiDesignNode *pn = &g_d.doc.nodes[p];
+		if (g_d.doc.nodes[p].type == UI_FN_TABS) {
+			UiFormNode *pn = &g_d.doc.nodes[p];
 			for (i = 0; i < pn->childCount; i++)
 				if (pn->children[i] == idx) break;
 			if (i < pn->childCount && pn->selected != i) {
@@ -574,17 +574,17 @@ static void d_sel_prune(void)
 	if (g_d.selNode >= g_d.doc.nodeCount) g_d.selNode = n > 0 ? g_d.selSet[n - 1] : -1;
 }
 
-static UiDesignHost *d_selwindow(void)
+static UiFormHost *d_selwindow(void)
 {
 	return g_d.selWin >= 0 ? UiDesign_Host(&g_d.doc, g_d.selWin) : NULL;
 }
 
-UiDesignView *d_selview(void)
+UiFormView *d_selview(void)
 {
 	return g_d.selView >= 0 ? UiDesign_View(&g_d.doc, g_d.selView) : NULL;
 }
 
-static UiDesignGroup *d_selgroup(void)
+static UiFormGroup *d_selgroup(void)
 {
 	return g_d.selGroup >= 0 ? UiDesign_Group(&g_d.doc, g_d.selGroup) : NULL;
 }
@@ -592,9 +592,9 @@ static UiDesignGroup *d_selgroup(void)
 const char *d_size_mode(int m)
 {
 	switch (m) {
-	case UI_DN_SIZE_AUTO: return "Auto";
-	case UI_DN_SIZE_FILL: return "Fill";
-	case UI_DN_SIZE_GROW: return "Grow";
+	case UI_FN_SIZE_AUTO: return "Auto";
+	case UI_FN_SIZE_FILL: return "Fill";
+	case UI_FN_SIZE_GROW: return "Grow";
 	default: return "Fixed";
 	}
 }
@@ -640,7 +640,7 @@ void d_build_props(void)
 	g_d.propN = 0;
 	g_d.propSection = 0;
 	if (g_d.selKind == DSEL_WINDOW) {
-		UiDesignHost *w = d_selwindow();
+		UiFormHost *w = d_selwindow();
 		if (!w) return;
 		d_prop_add(DK_W_ID, DPK_TEXT, "ID", w->id);
 		d_prop_add(DK_W_NAME, DPK_TEXT, "名称", w->name);
@@ -648,8 +648,8 @@ void d_build_props(void)
 		d_prop_add(DK_W_THEME, DPK_ENUM, "主题", w->theme == UI_THEME_DARK ? "Dark" : "Light");
 		g_d.propSection = 2;
 		d_prop_add(DK_W_KIND, DPK_ENUM, "宿主类型",
-			w->kind == UI_DH_DIALOG ? "Dialog" :
-			(w->kind == UI_DH_PANEL ? "Panel" : "Window"));
+			w->kind == UI_FH_DIALOG ? "Dialog" :
+			(w->kind == UI_FH_PANEL ? "Panel" : "Window"));
 		d_prop_add(DK_W_VIEW, DPK_ENUM, "挂载视图",
 			w->view >= 0 && w->view < g_d.doc.viewCount
 				? g_d.doc.views[w->view].name : "未挂载");
@@ -661,7 +661,7 @@ void d_build_props(void)
 		return;
 	}
 	if (g_d.selKind == DSEL_VIEW) {
-		UiDesignView *v = d_selview();
+		UiFormView *v = d_selview();
 		if (!v) return;
 		d_prop_add(DK_V_ID, DPK_TEXT, "ID", v->id);
 		d_prop_add(DK_V_NAME, DPK_TEXT, "名称", v->name);
@@ -672,7 +672,7 @@ void d_build_props(void)
 		return;
 	}
 	if (g_d.selKind == DSEL_GROUP) {
-		UiDesignGroup *gr = d_selgroup();
+		UiFormGroup *gr = d_selgroup();
 		if (!gr) return;
 		d_prop_add(DK_G_ID, DPK_TEXT, "ID", gr->id);
 		d_prop_add(DK_G_NAME, DPK_TEXT, "名称", gr->name);
@@ -683,7 +683,7 @@ void d_build_props(void)
 		return;
 	}
 	if (g_d.selKind == DSEL_RADIOGROUP) {
-		UiDesignRadioGroup *rg = d_selrg();
+		UiFormRadioGroup *rg = d_selrg();
 		int selNode;
 		char selText[160];
 		if (!rg) return;
@@ -715,21 +715,21 @@ static void d_build_node_props(void)
 {
 	char b[160];
 	{
-		UiDesignNode *n = d_selnode();
+		UiFormNode *n = d_selnode();
 		int layoutParent, freeParent, gridParent;
 		if (!n) return;
 		layoutParent = d_layout_parent(g_d.selNode);
 		freeParent = layoutParent >= 0 &&
-			(g_d.doc.nodes[layoutParent].type == UI_DN_ABSOLUTE ||
-			 g_d.doc.nodes[layoutParent].type == UI_DN_PANEL);
+			(g_d.doc.nodes[layoutParent].type == UI_FN_ABSOLUTE ||
+			 g_d.doc.nodes[layoutParent].type == UI_FN_PANEL);
 		gridParent = layoutParent >= 0 &&
-			g_d.doc.nodes[layoutParent].type == UI_DN_GRID;
+			g_d.doc.nodes[layoutParent].type == UI_FN_GRID;
 		d_prop_add(DK_N_ID, DPK_TEXT, "ID", n->id);
 		d_prop_add(DK_N_NAME, DPK_TEXT, "名称", n->name);
-		d_prop_add(DK_N_TYPE, DPK_READONLY, "类型", UiDesign_TypeName(n->type));
+		d_prop_add(DK_N_TYPE, DPK_READONLY, "类型", UiForm_TypeName(n->type));
 		g_d.propSection = 2;
 		if (n->parent >= 0 &&
-		    (layoutParent < 0 || g_d.doc.nodes[layoutParent].type != UI_DN_TABS)) {
+		    (layoutParent < 0 || g_d.doc.nodes[layoutParent].type != UI_FN_TABS)) {
 			d_fmt(b, sizeof(b), n->w); d_prop_add(DK_N_W, DPK_FLOAT, "宽", b);
 			d_fmt(b, sizeof(b), n->h); d_prop_add(DK_N_H, DPK_FLOAT, "高", b);
 		}
@@ -746,21 +746,21 @@ static void d_build_node_props(void)
 		d_fmt(b, sizeof(b), n->minH); d_prop_add(DK_N_MINH, DPK_FLOAT, "最小高 (0=无)", b);
 		d_fmt(b, sizeof(b), n->maxH); d_prop_add(DK_N_MAXH, DPK_FLOAT, "最大高 (0=无)", b);
 		g_d.propSection = 1;
-		if (UiDesign_IsLayoutContainer(n->type)) {
+		if (UiForm_IsLayoutContainer(n->type)) {
 			d_fmt(b, sizeof(b), n->padding[0]); d_prop_add(DK_N_PADL, DPK_FLOAT, "Padding L", b);
 			d_fmt(b, sizeof(b), n->padding[1]); d_prop_add(DK_N_PADT, DPK_FLOAT, "Padding T", b);
 			d_fmt(b, sizeof(b), n->padding[2]); d_prop_add(DK_N_PADR, DPK_FLOAT, "Padding R", b);
 			d_fmt(b, sizeof(b), n->padding[3]); d_prop_add(DK_N_PADB, DPK_FLOAT, "Padding B", b);
 		}
-		if (n->type == UI_DN_COLUMN || n->type == UI_DN_ROW ||
-		    n->type == UI_DN_SCROLL) {
+		if (n->type == UI_FN_COLUMN || n->type == UI_FN_ROW ||
+		    n->type == UI_FN_SCROLL) {
 			d_fmt(b, sizeof(b), n->gap); d_prop_add(DK_N_GAP, DPK_FLOAT, "Gap", b);
 		}
-		if (n->type == UI_DN_PANEL || n->type == UI_DN_IMAGE) {
+		if (n->type == UI_FN_PANEL || n->type == UI_FN_IMAGE) {
 			d_fmt(b, sizeof(b), n->radius);
 			d_prop_add(DK_N_RADIUS, DPK_FLOAT, "圆角", b);
 		}
-		if (n->type == UI_DN_GRID) {
+		if (n->type == UI_FN_GRID) {
 			snprintf(b, sizeof(b), "%d", n->gridCols);
 			d_prop_add(DK_N_GRIDCOLS, DPK_INT, "Grid Cols", b);
 			snprintf(b, sizeof(b), "%d", n->gridRows);
@@ -783,54 +783,54 @@ static void d_build_node_props(void)
 		}
 		g_d.propSection = 3;
 		switch (n->type) {
-		case UI_DN_LABEL:
+		case UI_FN_LABEL:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_TEXTALIGN, DPK_ENUM, "水平对齐",
-				n->textAlign == UI_DN_ALIGN_CENTER ? "Center" :
-				(n->textAlign == UI_DN_ALIGN_END ? "End" : "Start"));
+				n->textAlign == UI_FN_ALIGN_CENTER ? "Center" :
+				(n->textAlign == UI_FN_ALIGN_END ? "End" : "Start"));
 			d_prop_add(DK_N_TEXTVALIGN, DPK_ENUM, "垂直对齐",
-				n->textVAlign == UI_DN_VALIGN_CENTER ? "Center" :
-				(n->textVAlign == UI_DN_VALIGN_BOTTOM ? "Bottom" : "Top"));
+				n->textVAlign == UI_FN_VALIGN_CENTER ? "Center" :
+				(n->textVAlign == UI_FN_VALIGN_BOTTOM ? "Bottom" : "Top"));
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_BUTTON:
+		case UI_FN_BUTTON:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_VARIANT, DPK_ENUM, "Variant",
 				n->variant == 2 ? "Danger" : (n->variant == 1 ? "Primary" : "Default"));
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_INPUT:
+		case UI_FN_INPUT:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_CHECKBOX:
-		case UI_DN_SWITCH:
+		case UI_FN_CHECKBOX:
+		case UI_FN_SWITCH:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_CHECKED, DPK_BOOL, "Checked", n->checked ? "1" : "0");
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_SLIDER:
+		case UI_FN_SLIDER:
 			d_fmt(b, sizeof(b), n->value); d_prop_add(DK_N_VALUE, DPK_FLOAT, "Value", b);
 			d_fmt(b, sizeof(b), n->valueMin); d_prop_add(DK_N_VALUEMIN, DPK_FLOAT, "最小值", b);
 			d_fmt(b, sizeof(b), n->valueMax); d_prop_add(DK_N_VALUEMAX, DPK_FLOAT, "最大值", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_PROGRESS:
+		case UI_FN_PROGRESS:
 			d_fmt(b, sizeof(b), n->value); d_prop_add(DK_N_VALUE, DPK_FLOAT, "Value", b);
 			d_fmt(b, sizeof(b), n->valueMin); d_prop_add(DK_N_VALUEMIN, DPK_FLOAT, "最小值", b);
 			d_fmt(b, sizeof(b), n->valueMax); d_prop_add(DK_N_VALUEMAX, DPK_FLOAT, "最大值", b);
 			break;
-		case UI_DN_SELECT:
+		case UI_FN_SELECT:
 			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "Options", n->options);
 			snprintf(b, sizeof(b), "%d", n->selected);
 			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
 			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_RADIO: {
+		case UI_FN_RADIO: {
 			int gi = d_node_group_index(g_d.selNode);
-			UiDesignRadioGroup *rg = d_rg(gi);
+			UiFormRadioGroup *rg = d_rg(gi);
 			int selNode = gi >= 0 ? d_rg_selected_node(gi) : -1;
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
@@ -840,7 +840,7 @@ static void d_build_node_props(void)
 				selNode == g_d.selNode ? "是" : "否");
 			break;
 		}
-		case UI_DN_IMAGE:
+		case UI_FN_IMAGE:
 			d_prop_add(DK_N_SRC, DPK_TEXT, "图片路径/URL", n->src);
 			d_prop_add(DK_N_FIT, DPK_ENUM, "缩放",
 				n->fit == UI_IMG_FIT_COVER ? "Cover" :
@@ -848,7 +848,7 @@ static void d_build_node_props(void)
 				(n->fit == UI_IMG_FIT_NONE ? "None" : "Contain")));
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			break;
-		case UI_DN_TABS:
+		case UI_FN_TABS:
 			if (n->childCount > 0) {
 				int sel = UiDesign_TabsSelectedPage(&g_d.doc, g_d.selNode);
 				snprintf(b, sizeof(b), "%d/%d · %s", sel + 1, n->childCount,
@@ -864,13 +864,13 @@ static void d_build_node_props(void)
 				n->variant == 1 ? "Pill" : (n->variant == 2 ? "Card" : "Line"));
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_TEXTAREA:
+		case UI_FN_TEXTAREA:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
 			d_prop_add(DK_N_READONLY, DPK_BOOL, "只读", n->readonly ? "1" : "0");
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_DATEPICKER:
+		case UI_FN_DATEPICKER:
 			d_prop_add(DK_N_MODE, DPK_ENUM, "模式", d_dp_mode_name(n->mode));
 			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "起始值", n->text);
@@ -878,12 +878,12 @@ static void d_build_node_props(void)
 				d_prop_add(DK_N_OPTIONS, DPK_TEXT, "结束值", n->options);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_COLORSEL:
+		case UI_FN_COLORSEL:
 			d_fmt_color(b, sizeof(b), n->color);
 			d_prop_add(DK_N_COLOR, DPK_COLOR, "颜色", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_RINGPROGRESS:
+		case UI_FN_RINGPROGRESS:
 			d_fmt(b, sizeof(b), n->value);
 			d_prop_add(DK_N_VALUE, DPK_FLOAT, "进度 (0-1)", b);
 			d_fmt(b, sizeof(b), n->ringMax);
@@ -896,7 +896,7 @@ static void d_build_node_props(void)
 			d_fmt_color(b, sizeof(b), n->color);
 			d_prop_add(DK_N_COLOR, DPK_COLOR, "强调色", b);
 			break;
-		case UI_DN_QRCODE:
+		case UI_FN_QRCODE:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "内容", n->text);
 			d_prop_add(DK_N_ECC, DPK_ENUM, "纠错",
 				n->ecc == UI_QR_ECC_L ? "L" : (n->ecc == UI_QR_ECC_Q ? "Q" :
@@ -912,20 +912,20 @@ static void d_build_node_props(void)
 			d_prop_add(DK_N_QRPAD, DPK_FLOAT, "留白 (模块)", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_MENU:
+		case UI_FN_MENU:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "菜单项 (逗号, - 分隔线)", n->options);
 			snprintf(b, sizeof(b), "%d", n->selected);
 			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_NAVBAR:
+		case UI_FN_NAVBAR:
 			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "导航项 (逗号)", n->options);
 			snprintf(b, sizeof(b), "%d", n->selected);
 			d_prop_add(DK_N_SELECTED, DPK_ENUM, "Selected", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_BUTTONGROUP:
+		case UI_FN_BUTTONGROUP:
 			d_prop_add(DK_N_OPTIONS, DPK_MULTILINE, "按钮项 (逗号)", n->options);
 			d_prop_add(DK_N_MODE, DPK_ENUM, "选择模式",
 				n->mode == UI_BG_SINGLE ? "Single" :
@@ -936,7 +936,7 @@ static void d_build_node_props(void)
 				n->variant == 2 ? "Danger" : (n->variant == 1 ? "Primary" : "Default"));
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_PAGINATION:
+		case UI_FN_PAGINATION:
 			snprintf(b, sizeof(b), "%d", n->pageTotal);
 			d_prop_add(DK_N_PAGETOTAL, DPK_INT, "总条数", b);
 			snprintf(b, sizeof(b), "%d", n->pageSize);
@@ -945,10 +945,10 @@ static void d_build_node_props(void)
 			d_prop_add(DK_N_VALUE, DPK_FLOAT, "当前页", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_LOADING:
+		case UI_FN_LOADING:
 			d_prop_add(DK_N_TEXT, DPK_TEXT, "Text", n->text);
 			break;
-		case UI_DN_CODEEDIT:
+		case UI_FN_CODEEDIT:
 			d_prop_add(DK_N_TEXT, DPK_MULTILINE, "Text", n->text);
 			d_prop_add(DK_N_HINT, DPK_TEXT, "Hint", n->hint);
 			d_prop_add(DK_N_SYNTAX, DPK_ENUM, "语法着色",
@@ -956,19 +956,19 @@ static void d_build_node_props(void)
 			d_prop_add(DK_N_READONLY, DPK_BOOL, "只读", n->readonly ? "1" : "0");
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
-		case UI_DN_MARKDOWN:
+		case UI_FN_MARKDOWN:
 			d_prop_add(DK_N_TEXT, DPK_MULTILINE, "Markdown", n->text);
 			break;
-		case UI_DN_WEBVIEW:
+		case UI_FN_WEBVIEW:
 			d_prop_add(DK_N_SRC, DPK_TEXT, "URL", n->src);
 			break;
 		default:
 			break;
 		}
 		d_prop_add(DK_N_TIP, DPK_TEXT, "悬停提示", n->tip);
-		if (n->type != UI_DN_TABS && n->parent >= 0 &&
-		    g_d.doc.nodes[n->parent].type == UI_DN_TABS) {
-			UiDesignNode *tn = &g_d.doc.nodes[n->parent];
+		if (n->type != UI_FN_TABS && n->parent >= 0 &&
+		    g_d.doc.nodes[n->parent].type == UI_FN_TABS) {
+			UiFormNode *tn = &g_d.doc.nodes[n->parent];
 			int page = 0, i;
 			for (i = 0; i < tn->childCount; i++)
 				if (tn->children[i] == g_d.selNode) { page = i; break; }
@@ -977,15 +977,15 @@ static void d_build_node_props(void)
 			d_prop_add(DK_N_ADDPAGE, DPK_ENUM, "页面操作", "＋ 新增页");
 		}
 		g_d.propSection = 4;
-		if (n->type == UI_DN_BUTTON || n->type == UI_DN_LABEL ||
-		    n->type == UI_DN_IMAGE || n->type == UI_DN_PANEL)
+		if (n->type == UI_FN_BUTTON || n->type == UI_FN_LABEL ||
+		    n->type == UI_FN_IMAGE || n->type == UI_FN_PANEL)
 			d_prop_add(DK_N_CLICK, DPK_TEXT, "OnClick", n->onClick);
 		switch (n->type) {
-		case UI_DN_INPUT: case UI_DN_CHECKBOX: case UI_DN_SWITCH:
-		case UI_DN_SLIDER: case UI_DN_SELECT: case UI_DN_TEXTAREA:
-		case UI_DN_DATEPICKER: case UI_DN_COLORSEL: case UI_DN_TABS:
-		case UI_DN_MENU: case UI_DN_NAVBAR: case UI_DN_BUTTONGROUP:
-		case UI_DN_PAGINATION: case UI_DN_CODEEDIT:
+		case UI_FN_INPUT: case UI_FN_CHECKBOX: case UI_FN_SWITCH:
+		case UI_FN_SLIDER: case UI_FN_SELECT: case UI_FN_TEXTAREA:
+		case UI_FN_DATEPICKER: case UI_FN_COLORSEL: case UI_FN_TABS:
+		case UI_FN_MENU: case UI_FN_NAVBAR: case UI_FN_BUTTONGROUP:
+		case UI_FN_PAGINATION: case UI_FN_CODEEDIT:
 			d_prop_add(DK_N_CHANGE, DPK_TEXT, "OnChange", n->onChange);
 			break;
 		default:
@@ -1040,7 +1040,7 @@ static void d_build_props_batch(void)
 
 static void d_cycle_group(int dir)
 {
-	UiDesignHost *w = d_selwindow();
+	UiFormHost *w = d_selwindow();
 	int g;
 	if (!w) return;
 	g = w->group;
@@ -1053,8 +1053,8 @@ static void d_cycle_group(int dir)
 
 static void d_prop_cycle(int key)
 {
-	UiDesignNode *n;
-	UiDesignHost *w;
+	UiFormNode *n;
+	UiFormHost *w;
 	if (g_d.preview) return;
 	n = d_selnode();
 	w = d_selwindow();
@@ -1070,14 +1070,14 @@ static void d_prop_cycle(int key)
 		} else if (key == DK_W_GROUP) d_cycle_group(1);
 		else if (key == DK_W_THEME) w->theme = w->theme == UI_THEME_DARK ? UI_THEME_LIGHT : UI_THEME_DARK;
 	} else if (g_d.selKind == DSEL_VIEW && d_selview()) {
-		UiDesignView *v = d_selview();
+		UiFormView *v = d_selview();
 		if (key == DK_V_GROUP) {
 			int g = v->group + 1;
 			if (g >= g_d.doc.groupCount) g = -1;
 			v->group = g;
 		}
 	} else if (g_d.selKind == DSEL_RADIOGROUP) {
-		UiDesignRadioGroup *rg = d_selrg();
+		UiFormRadioGroup *rg = d_selrg();
 		if (!rg) return;
 		if (key == DK_RG_ENABLED) {
 			rg->enabled = !rg->enabled;
@@ -1120,7 +1120,7 @@ static void d_prop_cycle(int key)
 
 static void d_cycle_node_key(int idx, int key)
 {
-	UiDesignNode *n = &g_d.doc.nodes[idx];
+	UiFormNode *n = &g_d.doc.nodes[idx];
 	{
 		if (key == DK_N_WMODE) n->wMode = (n->wMode + 1) % 4;
 		else if (key == DK_N_HMODE) n->hMode = (n->hMode + 1) % 4;
@@ -1131,7 +1131,7 @@ static void d_cycle_node_key(int idx, int key)
 		else if (key == DK_N_CHECKED) n->checked = !n->checked;
 		else if (key == DK_N_ENABLED) n->enabled = !n->enabled;
 		else if (key == DK_N_SELECTED) {
-			if (n->type == UI_DN_TABS) {
+			if (n->type == UI_FN_TABS) {
 				int cnt = UiDesign_TabsPageCount(&g_d.doc, idx);
 				if (cnt > 0) {
 					int sel = UiDesign_TabsSelectedPage(&g_d.doc, idx);
@@ -1143,7 +1143,7 @@ static void d_cycle_node_key(int idx, int key)
 				if (cnt > 0) n->selected = (n->selected + 1) % cnt;
 			}
 		} else if (key == DK_N_MODE)
-			n->mode = (n->mode + 1) % (n->type == UI_DN_BUTTONGROUP ? 3 : 4);
+			n->mode = (n->mode + 1) % (n->type == UI_FN_BUTTONGROUP ? 3 : 4);
 		else if (key == DK_N_FIT) n->fit = (n->fit + 1) % 4;
 		else if (key == DK_N_SYNTAX) n->syntax = !n->syntax;
 		else if (key == DK_N_READONLY) n->readonly = !n->readonly;
@@ -1156,9 +1156,9 @@ static void d_cycle_node_key(int idx, int key)
 
 void d_prop_apply_text(int key, const char *text)
 {
-	UiDesignNode *n = d_selnode();
-	UiDesignHost *w = d_selwindow();
-	UiDesignGroup *gr = d_selgroup();
+	UiFormNode *n = d_selnode();
+	UiFormHost *w = d_selwindow();
+	UiFormGroup *gr = d_selgroup();
 	if (g_d.selKind == DSEL_WINDOW && w) {
 		if (key == DK_W_ID) UiDesign_SetString(&w->id, text);
 		else if (key == DK_W_NAME) UiDesign_SetString(&w->name, text);
@@ -1169,7 +1169,7 @@ void d_prop_apply_text(int key, const char *text)
 		else if (key == DK_W_MINH) w->minH = (float)d_atof(text);
 		d_autosize_window(w);
 	} else if (g_d.selKind == DSEL_VIEW && d_selview()) {
-		UiDesignView *v = d_selview();
+		UiFormView *v = d_selview();
 		if (key == DK_V_ID) UiDesign_SetString(&v->id, text);
 		else if (key == DK_V_NAME) UiDesign_SetString(&v->name, text);
 		else if (key == DK_V_W) v->w = (float)d_atof(text);
@@ -1181,7 +1181,7 @@ void d_prop_apply_text(int key, const char *text)
 		else if (key == DK_G_OUTH) UiDesign_SetString(&gr->outputH, text);
 		else if (key == DK_G_SYM) UiDesign_SetString(&gr->symbolPrefix, text);
 	} else if (g_d.selKind == DSEL_RADIOGROUP && d_selrg()) {
-		UiDesignRadioGroup *rg = d_selrg();
+		UiFormRadioGroup *rg = d_selrg();
 		if (key == DK_RG_ID) UiDesign_SetString(&rg->id, text);
 		else if (key == DK_RG_NAME) UiDesign_SetString(&rg->name, text);
 		else if (key == DK_RG_CHANGE) UiDesign_SetString(&rg->onChange, text);
@@ -1201,7 +1201,7 @@ void d_prop_apply_text(int key, const char *text)
 
 static void d_apply_node_text(int idx, int key, const char *text)
 {
-	UiDesignNode *n = &g_d.doc.nodes[idx];
+	UiFormNode *n = &g_d.doc.nodes[idx];
 	{
 		if (key == DK_N_ID) d_node_set_id(idx, text);
 		else if (key == DK_N_NAME) UiDesign_SetString(&n->name, text);
@@ -1225,7 +1225,7 @@ static void d_apply_node_text(int idx, int key, const char *text)
 		else if (key == DK_N_OPTIONS) UiDesign_NodeSetOptions(n, text);
 		else if (key == DK_N_VALUE) {
 			n->value = (float)d_atof(text);
-			if (n->type == UI_DN_RINGPROGRESS)
+			if (n->type == UI_FN_RINGPROGRESS)
 				n->value = d_clampf(n->value, 0.0f, 1.0f);
 		}
 		else if (key == DK_N_CLICK) UiDesign_SetString(&n->onClick, text);
@@ -1338,7 +1338,7 @@ void d_prop_start_edit(int row)
 
 void d_inline_edit_start(int idx, int key)
 {
-	UiDesignNode *n;
+	UiFormNode *n;
 	if (idx < 0 || idx >= g_d.doc.nodeCount) return;
 	n = &g_d.doc.nodes[idx];
 	d_after_edit();

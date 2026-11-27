@@ -109,7 +109,7 @@ static char *dn_path_utf8(const wchar_t *path)
 	return out;
 }
 
-int UiDesign_LoadFile(UiDesignDoc *doc, const wchar_t *path)
+int UiDesign_LoadFile(UiFormDoc *doc, const wchar_t *path)
 {
 	char *text;
 	int len = 0, ok;
@@ -128,7 +128,7 @@ int UiDesign_LoadFile(UiDesignDoc *doc, const wchar_t *path)
 	return ok;
 }
 
-int UiDesign_SaveFile(UiDesignDoc *doc, const wchar_t *path)
+int UiDesign_SaveFile(UiFormDoc *doc, const wchar_t *path)
 {
 	char *text;
 	int len, ok;
