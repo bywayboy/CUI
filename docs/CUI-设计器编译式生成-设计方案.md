@@ -214,7 +214,7 @@ headless 断言（编译 + 文件/字符串断言为准，不用窗口截图做�
 
 - 全量构建：`=== BUILD OK ===`，包括 `cui_form_test.exe` 在内全部 0CRT。
 - 25 套 headless 测试全部退出 0；关键计数：
-  `form_test 205`、`scaffold_test 272`、`designer_test 989`、
+  `form_test 205`、`scaffold_test 277`、`designer_test 989`、
   `design_runtime_test 132`。
 - 生成工程：单窗、多窗+Dialog、Markdown、WebView、资源重定位共 5 个样例
   均编译通过、`dumpbin /imports` 无 CRT 依赖，并逐个启动存活检查通过。

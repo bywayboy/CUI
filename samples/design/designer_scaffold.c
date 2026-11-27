@@ -1060,6 +1060,18 @@ static int scaf_migrate_app_c(const wchar_t *path, const UiFormDoc *doc)
 
 /* ── 旧 build.mk/build.cmd 迁移: 头文件依赖拆分, 避免改 UI 就全量重编 ── */
 
+static int scaf_legacy_build_files(const wchar_t *mkPath, const wchar_t *cmdPath)
+{
+	char *mk = mkPath ? scaf_read_all(mkPath) : NULL;
+	char *cmd = cmdPath ? scaf_read_all(cmdPath) : NULL;
+	int legacy = 0;
+	if (mk && strstr(mk, "ui_design_")) legacy = 1;
+	if (cmd && strstr(cmd, "CUI Designer")) legacy = 1;
+	sc_free(mk);
+	sc_free(cmd);
+	return legacy;
+}
+
 static const char kLegacyAppRule[] =
 	"$(OBJ)\\app.obj: app.c app.h $(HEADERS) build.mk";
 static const char kNewAppRule[] =
@@ -2492,7 +2504,18 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 		wchar_t *cmdPath = scaf_join(dir, L"build.cmd");
 		int mkNew = 0, mm;
 		if (!mkPath || !cmdPath) ok = 0;
-		else {
+		else if (scaf_exists(mkPath) &&
+			scaf_legacy_build_files(mkPath, cmdPath)) {
+			char *old = scaf_read_all(mkPath);
+			if (old) scaf_backup_file(mkPath, old);
+			sc_free(old);
+			old = scaf_read_all(cmdPath);
+			if (old) scaf_backup_file(cmdPath, old);
+			sc_free(old);
+			if (!scaf_put(&mk, mkPath, 1, &wrote, &skipped) ||
+			    !scaf_put(&cmd, cmdPath, 1, &wrote, &skipped)) ok = 0;
+			else migratedBuild = 1;
+		} else {
 			mm = scaf_exists(mkPath) ? scaf_migrate_build_mk(mkPath) : 1;
 			if (mm < 0) ok = 0;
 			else {
@@ -2550,7 +2573,7 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)%s%s",
 		exeName, wrote + skipped, wrote, skipped,
 		migrated ? "; app.c 已迁移 (事件/标题)" : "",
-		migratedBuild ? "; build 已迁移按需依赖" : "");
+		migratedBuild ? "; build 已迁移" : "");
 	ok = wrote + skipped;
 	goto done;
 
