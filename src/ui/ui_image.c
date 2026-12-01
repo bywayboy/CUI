@@ -83,6 +83,20 @@ static int starts_with_i_(const char *s, const char *prefix)
 	return 1;
 }
 
+static UiImageFetchFn g_resFetch;
+static void *g_resFetchUser;
+
+void UiImage_SetResHandler(UiImageFetchFn fn, void *user)
+{
+	g_resFetch = fn;
+	g_resFetchUser = user;
+}
+
+static int is_res_url_(const char *url)
+{
+	return starts_with_i_(url, "res://") || starts_with_i_(url, "res:/");
+}
+
 static int img_is_svg_(const unsigned char *p, int n)
 {
 	int i, lim;
@@ -370,6 +384,27 @@ int UiImage_LoadUrl(UiImage *img, const char *url)
 			return 0;
 		}
 		return 1;              /* 异步: 等 UiImage_SetBytes */
+	}
+
+	/* res://: 内嵌资源, 同步给出字节 */
+	if (is_res_url_(url)) {
+		void *bytes = NULL;
+		int len = 0;
+		int ok = 0;
+		if (!g_resFetch) { img_set_error_(img, UI_IMG_E_FILE); return 0; }
+		if (g_resFetch(g_resFetchUser, url, &bytes, &len) == 1 &&
+			bytes && len > 0 && len <= IMG_MAX_BYTES) {
+			img->src = (unsigned char *)malloc((size_t)len);
+			if (img->src) {
+				memcpy(img->src, bytes, (size_t)len);
+				img->srcLen = len;
+				ok = img_decode_(img, 0);
+			}
+		}
+		if (bytes) free(bytes);
+		if (!ok && img->state != UI_IMG_READY)
+			img_set_error_(img, UI_IMG_E_FILE);
+		return ok;
 	}
 
 	if (starts_with_i_(url, "http://") || starts_with_i_(url, "https://")) {

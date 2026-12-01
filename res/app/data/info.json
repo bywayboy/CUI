@@ -1,0 +1,5 @@
+{
+  "name": "cui-res-demo",
+  "version": 1,
+  "entries": ["icons/logo.svg", "web/index.html"]
+}

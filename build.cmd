@@ -48,13 +48,22 @@ FOR /R src %%H IN (*.h *.hpp) DO SET "HDRS=!HDRS! %%H"
 FOR /R samples %%H IN (*.h *.hpp) DO SET "HDRS=!HDRS! %%H"
 > "build\headers.mk" ECHO HEADERS =!HDRS!
 
+REM 资源清单与 rc: 绝对路径嵌入 build\app_res.zip (规避 rc 相对路径歧义).
+REM 路径用正斜杠: rc 字符串会把 \a \b 之类当转义序列.
+SET "RESFILES="
+FOR /R res\app %%R IN (*) DO SET "RESFILES=!RESFILES! %%R"
+> "build\res.mk" ECHO RES_FILES =!RESFILES!
+SET "RESZIP=%CD:\=/%/build/app_res.zip"
+> "build\app_res.rc" ECHO #define IDR_APP_RES 101
+>> "build\app_res.rc" ECHO IDR_APP_RES RCDATA "!RESZIP!"
+
 REM 第一阶段: 并行编译 (pcompile 内部用 cl /MP 并发).
 REM 第二阶段: 新 nmake 进程只做链接, 重新读取对象时间戳.
 nmake /NOLOGO /f build.mk "FXC=%FXC%" pcompile || GOTO :err
 nmake /NOLOGO /f build.mk "FXC=%FXC%" link || GOTO :err
 
 ECHO.
-FOR %%E IN (bin\cui_demo.exe bin\cui_minimal.exe bin\cui_advanced.exe bin\cui_multi.exe bin\cui_mvvm.exe bin\cui_scroll.exe bin\cui_tabs.exe bin\cui_icons.exe bin\cui_controls.exe bin\cui_overlays.exe bin\cui_textarea.exe bin\cui_datepicker.exe bin\cui_net.exe bin\cui_net_test.exe bin\cui_image.exe bin\cui_ws_server.exe bin\cui_gfx_rich_test.exe bin\cui_md_test.exe bin\cui_md_ui_test.exe bin\cui_md_math_test.exe bin\cui_gfx_math_test.exe bin\cui_markdown.exe bin\cui_nav.exe bin\cui_nav_test.exe bin\cui_pagination.exe bin\cui_pagination_test.exe bin\cui_layout_test.exe bin\cui_grid.exe bin\cui_grid_test.exe bin\cui_color_test.exe bin\cui_theme_editor.exe bin\cui_theme_edit_test.exe bin\cui_gallery.exe bin\cui_webview.exe bin\cui_svgedit.exe bin\cui_gfx_path_test.exe bin\cui_svg_test.exe bin\cui_svg_edit_test.exe bin\cui_qrcode_test.exe bin\cui_ring_progress_test.exe bin\cui_designer.exe bin\cui_service.exe bin\cui_svc_test.exe bin\cui_designer_test.exe bin\cui_code_edit_test.exe bin\cui_code_intel_test.exe bin\cui_scaffold_test.exe bin\cui_form_test.exe) DO (
+FOR %%E IN (bin\cui_demo.exe bin\cui_minimal.exe bin\cui_advanced.exe bin\cui_multi.exe bin\cui_mvvm.exe bin\cui_scroll.exe bin\cui_tabs.exe bin\cui_icons.exe bin\cui_controls.exe bin\cui_overlays.exe bin\cui_textarea.exe bin\cui_datepicker.exe bin\cui_net.exe bin\cui_net_test.exe bin\cui_image.exe bin\cui_ws_server.exe bin\cui_gfx_rich_test.exe bin\cui_md_test.exe bin\cui_md_ui_test.exe bin\cui_md_math_test.exe bin\cui_gfx_math_test.exe bin\cui_markdown.exe bin\cui_nav.exe bin\cui_nav_test.exe bin\cui_pagination.exe bin\cui_pagination_test.exe bin\cui_layout_test.exe bin\cui_grid.exe bin\cui_grid_test.exe bin\cui_color_test.exe bin\cui_theme_editor.exe bin\cui_theme_edit_test.exe bin\cui_gallery.exe bin\cui_webview.exe bin\cui_svgedit.exe bin\cui_gfx_path_test.exe bin\cui_svg_test.exe bin\cui_svg_edit_test.exe bin\cui_qrcode_test.exe bin\cui_ring_progress_test.exe bin\cui_designer.exe bin\cui_service.exe bin\cui_svc_test.exe bin\cui_designer_test.exe bin\cui_code_edit_test.exe bin\cui_code_intel_test.exe bin\cui_scaffold_test.exe bin\cui_form_test.exe bin\cui_res_test.exe bin\cui_zip.exe) DO (
     dumpbin /imports %%E | findstr /i "msvcrt ucrtbase api-ms-win-crt" >NUL
     IF ERRORLEVEL 1 (
         ECHO [OK] no CRT dependency: %%E
@@ -64,7 +73,7 @@ FOR %%E IN (bin\cui_demo.exe bin\cui_minimal.exe bin\cui_advanced.exe bin\cui_mu
     )
 )
 ECHO === BUILD OK ===
-FOR %%I IN (bin\cui_demo.exe bin\cui_minimal.exe bin\cui_advanced.exe bin\cui_multi.exe bin\cui_mvvm.exe bin\cui_scroll.exe bin\cui_tabs.exe bin\cui_icons.exe bin\cui_controls.exe bin\cui_overlays.exe bin\cui_textarea.exe bin\cui_datepicker.exe bin\cui_net.exe bin\cui_net_test.exe bin\cui_image.exe bin\cui_ws_server.exe bin\cui_gfx_rich_test.exe bin\cui_md_test.exe bin\cui_md_ui_test.exe bin\cui_md_math_test.exe bin\cui_gfx_math_test.exe bin\cui_markdown.exe bin\cui_nav.exe bin\cui_nav_test.exe bin\cui_pagination.exe bin\cui_pagination_test.exe bin\cui_layout_test.exe bin\cui_grid.exe bin\cui_grid_test.exe bin\cui_color_test.exe bin\cui_theme_editor.exe bin\cui_theme_edit_test.exe bin\cui_gallery.exe bin\cui_webview.exe bin\cui_svgedit.exe bin\cui_gfx_path_test.exe bin\cui_svg_test.exe bin\cui_svg_edit_test.exe bin\cui_qrcode_test.exe bin\cui_ring_progress_test.exe bin\cui_designer.exe bin\cui_service.exe bin\cui_svc_test.exe bin\cui_designer_test.exe bin\cui_code_edit_test.exe bin\cui_code_intel_test.exe bin\cui_scaffold_test.exe bin\cui_form_test.exe) DO ECHO Output: %%~fI (%%~zI bytes)
+FOR %%I IN (bin\cui_demo.exe bin\cui_minimal.exe bin\cui_advanced.exe bin\cui_multi.exe bin\cui_mvvm.exe bin\cui_scroll.exe bin\cui_tabs.exe bin\cui_icons.exe bin\cui_controls.exe bin\cui_overlays.exe bin\cui_textarea.exe bin\cui_datepicker.exe bin\cui_net.exe bin\cui_net_test.exe bin\cui_image.exe bin\cui_ws_server.exe bin\cui_gfx_rich_test.exe bin\cui_md_test.exe bin\cui_md_ui_test.exe bin\cui_md_math_test.exe bin\cui_gfx_math_test.exe bin\cui_markdown.exe bin\cui_nav.exe bin\cui_nav_test.exe bin\cui_pagination.exe bin\cui_pagination_test.exe bin\cui_layout_test.exe bin\cui_grid.exe bin\cui_grid_test.exe bin\cui_color_test.exe bin\cui_theme_editor.exe bin\cui_theme_edit_test.exe bin\cui_gallery.exe bin\cui_webview.exe bin\cui_svgedit.exe bin\cui_gfx_path_test.exe bin\cui_svg_test.exe bin\cui_svg_edit_test.exe bin\cui_qrcode_test.exe bin\cui_ring_progress_test.exe bin\cui_designer.exe bin\cui_service.exe bin\cui_svc_test.exe bin\cui_designer_test.exe bin\cui_code_edit_test.exe bin\cui_code_intel_test.exe bin\cui_scaffold_test.exe bin\cui_form_test.exe bin\cui_res_test.exe bin\cui_zip.exe) DO ECHO Output: %%~fI (%%~zI bytes)
 EXIT /B 0
 
 :err

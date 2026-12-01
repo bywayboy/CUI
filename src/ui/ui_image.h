@@ -77,6 +77,11 @@ void UiImage_SetRadius(UiImage *img, float radius);
 void UiImage_SetChrome(UiImage *img, int on);
 void UiImage_SetProvider(UiImage *img, UiImageFetchFn fn, void *user);
 
+/* 进程级资源 URI 处理器: res:// 前缀优先于 http/file 分派。
+ * 返回 1: 已同步给出字节 (组件 free); 0: 未认领 (按失败处理);
+ * -1: 失败。fn=NULL 注销 (uil_res 挂载/卸载时自动维护)。 */
+void UiImage_SetResHandler(UiImageFetchFn fn, void *user);
+
 int  UiImage_LoadUrl(UiImage *img, const char *url);
 int  UiImage_LoadFile(UiImage *img, const wchar_t *path);
 int  UiImage_SetBytes(UiImage *img, const void *bytes, int len);
