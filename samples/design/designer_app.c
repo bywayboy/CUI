@@ -232,6 +232,11 @@ static void d_on_wheel(UiApp *app, float x, float y, float delta, void *user)
 	float ry = TOP_H + PALETTE_H + GAP;
 	(void)user;
 	if (g_d.genPreview) return;
+	if (!g_d.preview && d_code_visible()) {
+		DCodeTab *tb = d_code_active_tab();
+		if (tb && UiCodeCompletion_Wheel(&tb->completion, &app->ui, delta)) return;
+	}
+	if (d_symbols_wheel(x, y, delta)) return;
 	if (d_code_hit(x, y) || d_output_hit(x, y)) {
 		Ui_OnMouseWheel(&app->ui, x, y, delta);
 		return;
@@ -300,6 +305,8 @@ static void d_on_tick(UiApp *app, double dtMs, void *user)
 	(void)user;
 	if (g_d.preview && g_d.instReady && g_d.inst.dialogReady)
 		UiDialog_Tick(&g_d.inst.dialog, &app->ui, dtMs);
+	if (!g_d.preview && g_d.leftPage == 2)
+		UiScrollView_Tick(&g_d.symbolScroll, &app->ui, (float)dtMs);
 }
 
 static void d_on_shutdown(UiApp *app, void *user)

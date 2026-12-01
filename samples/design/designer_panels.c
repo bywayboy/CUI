@@ -195,16 +195,319 @@ static void d_draw_left_tabs(UiContext *ui, UiRect panel)
 {
 	UiRect a = Ui_Rect(panel.x + 8, panel.y + 6, 58, 22);
 	UiRect b = Ui_Rect(panel.x + 70, panel.y + 6, 58, 22);
+	UiRect c = Ui_Rect(panel.x + 132, panel.y + 6, 58, 22);
 	if (Ui_Button(ui, Ui_Id("dsn.left.design", 0, 0), a, "设计",
 	    g_d.leftPage == 0 ? UI_BTYPE_PRIMARY : UI_BTYPE_DEFAULT, 1)) {
+		d_symbols_blur();
 		g_d.leftPage = 0;
 		UiApp_Invalidate(g_d.app);
 	}
 	if (Ui_Button(ui, Ui_Id("dsn.left.files", 0, 0), b, "文件",
 	    g_d.leftPage == 1 ? UI_BTYPE_PRIMARY : UI_BTYPE_DEFAULT, 1)) {
+		d_symbols_blur();
 		g_d.leftPage = 1;
 		UiApp_Invalidate(g_d.app);
 	}
+	if (Ui_Button(ui, Ui_Id("dsn.left.symbols", 0, 0), c, "符号",
+	    g_d.leftPage == 2 ? UI_BTYPE_PRIMARY : UI_BTYPE_DEFAULT, 1)) {
+		g_d.leftPage = 2;
+		UiApp_Invalidate(g_d.app);
+	}
+}
+
+static wchar_t d_symbol_lower(wchar_t c)
+{
+	return c >= L'A' && c <= L'Z' ? (wchar_t)(c + ('a' - 'A')) : c;
+}
+
+static int d_symbol_contains(const wchar_t *text, const wchar_t *query)
+{
+	int i, j;
+	if (!query || !query[0]) return 1;
+	if (!text) return 0;
+	for (i = 0; text[i]; i++) {
+		for (j = 0; query[j] && text[i + j] &&
+			d_symbol_lower(query[j]) == d_symbol_lower(text[i + j]); j++);
+		if (!query[j]) return 1;
+	}
+	return 0;
+}
+
+static int d_symbol_in_filter(const UiCSymbol *s)
+{
+	if (g_d.symbolFilter.selected == 0) return s->kind == UI_CSYM_FUNCTION;
+	return s->kind == UI_CSYM_STRUCT || s->kind == UI_CSYM_UNION ||
+		s->kind == UI_CSYM_ENUM || s->kind == UI_CSYM_TYPEDEF;
+}
+
+static const char *d_symbol_type(int kind)
+{
+	switch (kind) {
+	case UI_CSYM_FUNCTION: return "函数";
+	case UI_CSYM_STRUCT: return "结构体";
+	case UI_CSYM_UNION: return "联合体";
+	case UI_CSYM_ENUM: return "枚举";
+	case UI_CSYM_TYPEDEF: return "typedef";
+	default: return "符号";
+	}
+}
+
+static void d_symbols_build(void)
+{
+	DCodeTab *tb = d_code_active_tab();
+	const wchar_t *query = g_d.symbolForm.fields[0].edit.text;
+	int i;
+	g_d.symbolCount = 0;
+	if (!tb) return;
+	if (g_d.symbolCount + tb->symbols.count > g_d.symbolMapCap) {
+		int *p = g_d.symbolMap
+			? (int *)HeapReAlloc(GetProcessHeap(), 0, g_d.symbolMap,
+				(SIZE_T)tb->symbols.count * sizeof(int))
+			: (int *)HeapAlloc(GetProcessHeap(), 0,
+				(SIZE_T)tb->symbols.count * sizeof(int));
+		if (!p) return;
+		g_d.symbolMap = p;
+		g_d.symbolMapCap = tb->symbols.count;
+	}
+	for (i = 0; i < tb->symbols.count; i++) {
+		const UiCSymbol *s = UiCSymbolIndex_At(&tb->symbols, i);
+		if (!s || !d_symbol_in_filter(s)) continue;
+		if (!d_symbol_contains(s->name, query) &&
+		    !d_symbol_contains(s->signature, query)) continue;
+		g_d.symbolMap[g_d.symbolCount++] = i;
+	}
+	if (g_d.symbolCount <= 0) g_d.symbolSelected = -1;
+	else if (g_d.symbolSelected < 0 || g_d.symbolSelected >= g_d.symbolCount)
+		g_d.symbolSelected = 0;
+}
+
+void d_symbols_blur(void)
+{
+	g_d.symbolForm.focus = -1;
+	g_d.symbolFocus = 0;
+	if (g_d.app && (g_d.app->ui.focusId == g_d.symbolListId ||
+	    g_d.app->ui.focusId == g_d.symbolForm.fields[0].id))
+		Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
+}
+
+void d_symbols_focus_list(void)
+{
+	DCodeTab *tb = d_code_active_tab();
+	if (!tb || !d_code_visible()) return;
+	g_d.symbolForm.focus = -1;
+	g_d.symbolFocus = 1;
+	Ui_SetFocusId(&g_d.app->ui, g_d.symbolListId);
+	UiApp_Invalidate(g_d.app);
+}
+
+void d_symbols_focus_search(void)
+{
+	if (!d_code_active_tab() || !d_code_visible()) return;
+	g_d.leftPage = 2;
+	g_d.symbolFocus = 0;
+	g_d.symbolForm.focus = 0;
+	UiInput_BeginFrame(&g_d.symbolForm);
+	UiApp_Invalidate(g_d.app);
+}
+
+static void d_symbols_ensure_visible(void)
+{
+	float y, h;
+	if (g_d.symbolSelected < 0) return;
+	y = (float)g_d.symbolSelected * 42.0f;
+	h = 42.0f;
+	UiScrollView_EnsureVisible(&g_d.symbolScroll, &g_d.app->ui, y, h);
+}
+
+int d_symbols_key(UINT vk)
+{
+	int page;
+	if (!d_code_visible() || g_d.leftPage != 2) return 0;
+	if (g_d.app->ui.focusId == g_d.symbolForm.fields[0].id) {
+		if (vk == VK_RETURN) { d_symbols_focus_list(); return 1; }
+		if (vk == VK_ESCAPE) {
+			d_symbols_blur();
+			if (d_code_edit()) Ui_SetFocusId(&g_d.app->ui, d_code_edit()->ta.id);
+			return 1;
+		}
+		if (UiInput_Key(&g_d.symbolForm, g_d.app->hwnd, vk)) {
+			g_d.symbolSelected = 0;
+			return 1;
+		}
+		return 0;
+	}
+	if (!g_d.symbolFocus) return 0;
+	if (vk == VK_ESCAPE) {
+		d_symbols_blur();
+		if (d_code_edit()) Ui_SetFocusId(&g_d.app->ui, d_code_edit()->ta.id);
+		return 1;
+	}
+	if (vk == VK_BACK) { d_symbols_focus_search(); return 1; }
+	if (vk == VK_RETURN || vk == VK_SPACE) {
+		if (g_d.symbolSelected >= 0 && g_d.symbolSelected < g_d.symbolCount)
+			d_code_jump_symbol(g_d.symbolMap[g_d.symbolSelected]);
+		return 1;
+	}
+	page = (int)(g_d.symbolViewport.h / 42.0f);
+	if (page < 1) page = 1;
+	if (vk == VK_DOWN && g_d.symbolSelected + 1 < g_d.symbolCount)
+		g_d.symbolSelected++;
+	else if (vk == VK_UP && g_d.symbolSelected > 0) g_d.symbolSelected--;
+	else if (vk == VK_NEXT && g_d.symbolSelected < g_d.symbolCount)
+		g_d.symbolSelected += page;
+	else if (vk == VK_PRIOR && g_d.symbolSelected >= 0)
+		g_d.symbolSelected -= page;
+	else if (vk == VK_HOME) g_d.symbolSelected = 0;
+	else if (vk == VK_END && g_d.symbolCount > 0)
+		g_d.symbolSelected = g_d.symbolCount - 1;
+	else return 0;
+	if (g_d.symbolSelected < 0) g_d.symbolSelected = 0;
+	if (g_d.symbolSelected >= g_d.symbolCount)
+		g_d.symbolSelected = g_d.symbolCount - 1;
+	d_symbols_ensure_visible();
+	UiApp_Invalidate(g_d.app);
+	return 1;
+}
+
+int d_symbols_char(wchar_t ch)
+{
+	if (g_d.leftPage != 2 || !d_code_visible()) return 0;
+	if (g_d.symbolFocus && ch == L'/') {
+		d_symbols_focus_search();
+		return 1;
+	}
+	if (g_d.app->ui.focusId != g_d.symbolForm.fields[0].id) return 0;
+	if (UiInput_Char(&g_d.symbolForm, ch)) {
+		g_d.symbolSelected = 0;
+		UiScrollView_ScrollTo(&g_d.symbolScroll, &g_d.app->ui, 0.0f, 0);
+		return 1;
+	}
+	return 0;
+}
+
+void d_symbols_ime(void)
+{
+	if (g_d.leftPage == 2 && g_d.app->ui.focusId == g_d.symbolForm.fields[0].id) {
+		UiInput_OnIme(&g_d.symbolForm);
+		g_d.symbolSelected = 0;
+	}
+}
+
+int d_symbols_mouse_down(float x, float y)
+{
+	UiId hit;
+	if (g_d.leftPage != 2 || !d_code_visible()) return 0;
+	if (x < 10.0f || x > 10.0f + g_d.leftW ||
+	    y < TOP_H + PALETTE_H + GAP + 30.0f ||
+	    y > g_d.app->h - STATUS_H - GAP) return 0;
+	hit = Ui_HitTest(&g_d.app->ui, x, y);
+	if (hit == g_d.symbolForm.fields[0].id) {
+		UiInput_MouseDown(&g_d.symbolForm, hit, x);
+		return 1;
+	}
+	if (Ui_RectContains(g_d.symbolViewport, x, y)) {
+		d_symbols_focus_list();
+		return 1;
+	}
+	d_symbols_blur();
+	return 1;
+}
+
+void d_symbols_mouse_up(void)
+{
+	UiInput_MouseUp(&g_d.symbolForm);
+}
+
+int d_symbols_wheel(float x, float y, float delta)
+{
+	if (g_d.leftPage != 2 || !Ui_RectContains(g_d.symbolViewport, x, y)) return 0;
+	return UiScrollView_Wheel(&g_d.symbolScroll, &g_d.app->ui, delta);
+}
+
+static void d_draw_symbols_page(UiContext *ui, UiRect panel)
+{
+	UiTheme *t = &g_d.app->theme;
+	Gfx *g = g_d.app->gfx;
+	DCodeTab *tb = d_code_active_tab();
+	UiRect search = Ui_Rect(panel.x + 10, panel.y + 34, panel.w - 20, 26);
+	UiRect filter = Ui_Rect(panel.x + 10, panel.y + 64, panel.w - 20, 24);
+	UiRect viewport = Ui_Rect(panel.x + 8, panel.y + 118,
+		panel.w - 16, panel.y + panel.h - 126.0f);
+	UiRect content;
+	const char *labels[2] = { "函数", "结构体" };
+	int first, last, i, clicked;
+	char name[256], sig[384], line[32];
+
+	d_symbols_build();
+	if (g_d.symbolForm.focus >= 0) UiInput_BeginFrame(&g_d.symbolForm);
+	else if (g_d.symbolFocus) Ui_SetFocusId(ui, g_d.symbolListId);
+	UiInput_SetRect(&g_d.symbolForm, 0, search);
+	UiInput_Draw(&g_d.symbolForm, 0);
+	clicked = UiButtonGroup_Draw(ui, &g_d.symbolFilter, filter,
+		labels, NULL, NULL, 0);
+	if (clicked >= 0) {
+		d_symbols_build();
+		g_d.symbolSelected = 0;
+		UiScrollView_ScrollTo(&g_d.symbolScroll, ui, 0.0f, 0);
+	}
+	Gfx_Text(g, t->fSmall, tb ? tb->title : "当前文件",
+		Ui_Rect(panel.x + 12, panel.y + 92, panel.w - 70, 20),
+		t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	snprintf(line, sizeof(line), "%d", g_d.symbolCount);
+	Gfx_Text(g, t->fSmall, line,
+		Ui_Rect(panel.x + panel.w - 54, panel.y + 92, 42, 20),
+		t->text3, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+	g_d.symbolViewport = viewport;
+	UiScrollLayout_SetFixed(&g_d.symbolLayout, g_d.symbolCount, 42.0f);
+	UiScrollLayout_SetWidth(&g_d.symbolLayout, UiScrollView_ContentWidth(&g_d.symbolScroll, viewport));
+	UiScrollLayout_Commit(&g_d.symbolLayout);
+	UiScrollView_Begin(&g_d.symbolScroll, ui, viewport,
+		UiScrollView_ContentWidth(&g_d.symbolScroll, viewport),
+		UiScrollLayout_ContentHeight(&g_d.symbolLayout));
+	d_symbols_ensure_visible();
+	content = UiScrollView_ContentRect(&g_d.symbolScroll);
+	UiScrollLayout_VisibleRange(&g_d.symbolLayout, g_d.symbolScroll.offset,
+		viewport.h, &first, &last);
+	for (i = first; i <= last && i < g_d.symbolCount; i++) {
+		const UiCSymbol *s = UiCSymbolIndex_At(&tb->symbols, g_d.symbolMap[i]);
+		UiRect rc = UiScrollLayout_ItemRect(&g_d.symbolLayout, i, content);
+		UiId id = Ui_IdIndex("dsn.symbol.row", g_d.symbolMap[i], 0, 0);
+		UiWidgetState st;
+		if (!s || UiScrollView_Cull(&g_d.symbolScroll, rc)) continue;
+		st = Ui_StateInstant(ui, id, rc, 1);
+		if (i == g_d.symbolSelected)
+			Gfx_FillRoundRect(g, rc, 4.0f, t->primary.soft);
+		else if (st.hovered)
+			Gfx_FillRoundRect(g, rc, 4.0f, t->rowOn);
+		if (WideCharToMultiByte(CP_UTF8, 0, s->name, -1, name,
+			(int)sizeof(name), NULL, NULL) <= 0) name[0] = 0;
+		snprintf(line, sizeof(line), "%d", s->line);
+		Gfx_Text(g, t->fSmall, name,
+			Ui_Rect(rc.x + 8, rc.y + 2, rc.w - 54, 18),
+			i == g_d.symbolSelected ? t->primary.base : t->text2,
+			GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		Gfx_Text(g, t->fMini, line,
+			Ui_Rect(rc.x + rc.w - 44, rc.y + 2, 36, 18),
+			t->text4, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+		if (s->signature && WideCharToMultiByte(CP_UTF8, 0, s->signature, -1,
+			sig, (int)sizeof(sig), NULL, NULL) > 0)
+			Gfx_Text(g, t->fMini, sig,
+				Ui_Rect(rc.x + 8, rc.y + 21, rc.w - 16, 16),
+				t->text3, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		else
+			Gfx_Text(g, t->fMini, d_symbol_type(s->kind),
+				Ui_Rect(rc.x + 8, rc.y + 21, rc.w - 16, 16),
+				t->text4, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		if (ui->clicked == id) d_code_jump_symbol(g_d.symbolMap[i]);
+	}
+	if (g_d.symbolCount == 0) {
+		Gfx_Text(g, t->fSmall, tb ? "没有匹配的 C 符号" : "打开 C 源文件后显示符号",
+			Ui_Rect(viewport.x + 10, viewport.y + 8, viewport.w - 20, 24),
+			t->text4, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	}
+	if (g_d.symbolFocus)
+		Gfx_StrokeRoundRect(g, viewport, 4.0f, t->primary.border, 1.0f);
+	UiScrollView_End(&g_d.symbolScroll, ui);
 }
 
 static void d_draw_files_page(UiContext *ui, UiRect panel)
@@ -253,6 +556,10 @@ void d_draw_left(void)
 	d_draw_left_tabs(ui, panel);
 	if (g_d.leftPage == 1) {
 		d_draw_files_page(ui, panel);
+		return;
+	}
+	if (g_d.leftPage == 2) {
+		d_draw_symbols_page(ui, panel);
 		return;
 	}
 	y = panel.y + 34;

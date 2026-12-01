@@ -1,6 +1,7 @@
 #include "ui/ui_code_edit.h"
 #include <windows.h>
 #include <string.h>
+#include <limits.h>
 
 #define CODE_PAD_MIN 40.0f
 #define CODE_GUTTER_L 8.0f
@@ -391,6 +392,474 @@ static UiColor code_color_for(const UiCodeEdit *ce, UiColor textColor, int kind)
 	}
 }
 
+/* ── 增量撤销历史 ───────────────────────────────────────────────────── */
+
+#define CODE_HIST_TEXT 1
+#define CODE_HIST_BACK 2
+#define CODE_HIST_DELETE 3
+#define CODE_HIST_SINGLE 4
+#define CODE_HIST_COMPLETE 5
+
+typedef struct UiCodeUndoRecord {
+	int start, oldLen, newLen;
+	int preCaret, preAnchor, postCaret, postAnchor;
+	wchar_t *oldText, *newText;
+	unsigned char kind;
+} UiCodeUndoRecord;
+
+typedef struct UiCodeCapture {
+	UiCodeEdit *ce;
+	UiCodeUndoRecord rec;
+	int oldDocLen;
+	int active;
+} UiCodeCapture;
+
+static void code_record_free(UiCodeUndoRecord *rec)
+{
+	if (!rec) return;
+	if (rec->oldText) HeapFree(GetProcessHeap(), 0, rec->oldText);
+	if (rec->newText) HeapFree(GetProcessHeap(), 0, rec->newText);
+	ZeroMemory(rec, sizeof(*rec));
+}
+
+static void code_history_clear(UiCodeEdit *ce)
+{
+	int i;
+	if (!ce) return;
+	for (i = 0; i < ce->undoCount; i++)
+		code_record_free(&((UiCodeUndoRecord *)ce->undoLog)[i]);
+	for (i = 0; i < ce->redoCount; i++)
+		code_record_free(&((UiCodeUndoRecord *)ce->redoLog)[i]);
+	ce->undoCount = ce->redoCount = 0;
+	ce->historyGroup = 0;
+	ce->historyWatchValid = 0;
+}
+
+static int code_history_reserve(UiCodeEdit *ce, int redo)
+{
+	void **log = redo ? (void **)&ce->redoLog : (void **)&ce->undoLog;
+	int *count = redo ? &ce->redoCount : &ce->undoCount;
+	int *cap = redo ? &ce->redoCap : &ce->undoCap;
+	int next;
+	UiCodeUndoRecord *p;
+	if (*cap > *count) return 1;
+	if (*count == INT_MAX) return 0;
+	next = *cap > 0 ? *cap : 32;
+	while (next <= *count) {
+		if (next > INT_MAX / 2) { next = *count + 1; break; }
+		next *= 2;
+	}
+	if ((SIZE_T)next > SIZE_MAX / sizeof(UiCodeUndoRecord)) return 0;
+	if (*log) {
+		p = (UiCodeUndoRecord *)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+			*log, (SIZE_T)next * sizeof(UiCodeUndoRecord));
+	} else {
+		p = (UiCodeUndoRecord *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+			(SIZE_T)next * sizeof(UiCodeUndoRecord));
+	}
+	if (!p) return 0;
+	*log = p;
+	*cap = next;
+	return 1;
+}
+
+static void code_history_break(UiCodeEdit *ce)
+{
+	if (ce) ce->historyGroup = 0;
+}
+
+static void code_history_watch(UiCodeEdit *ce)
+{
+	if (!ce) return;
+	ce->historyWatchCaret = ce->ta.caret;
+	ce->historyWatchAnchor = ce->ta.anchor;
+	ce->historyWatchValid = 1;
+}
+
+static wchar_t *code_wcsdup_n(const wchar_t *s, int n)
+{
+	wchar_t *p;
+	if (n <= 0) return NULL;
+	if ((SIZE_T)n > SIZE_MAX / sizeof(wchar_t)) return NULL;
+	p = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+		(SIZE_T)n * sizeof(wchar_t));
+	if (p && n > 0) memcpy(p, s, (SIZE_T)n * sizeof(wchar_t));
+	return p;
+}
+
+static int code_capture_begin_range(UiCodeCapture *cap, UiCodeEdit *ce,
+	unsigned char kind, int a, int b)
+{
+	UiTextArea *ta;
+	if (!cap || !ce) return 0;
+	ZeroMemory(cap, sizeof(*cap));
+	ta = &ce->ta;
+	if (a < 0) a = 0;
+	if (b > ta->len) b = ta->len;
+	if (b < a) b = a;
+	cap->rec.start = a;
+	cap->rec.oldLen = b - a;
+	cap->rec.preCaret = ta->caret;
+	cap->rec.preAnchor = ta->anchor;
+	cap->rec.kind = kind;
+	cap->oldDocLen = ta->len;
+	cap->ce = ce;
+	if (cap->rec.oldLen > 0) {
+		cap->rec.oldText = code_wcsdup_n(ta->text + a, cap->rec.oldLen);
+		if (!cap->rec.oldText) return 0;
+	}
+	if (!code_history_reserve(ce, 0)) {
+		code_record_free(&cap->rec);
+		return 0;
+	}
+	cap->active = 1;
+	return 1;
+}
+
+static int code_capture_begin(UiCodeCapture *cap, UiCodeEdit *ce,
+	unsigned char kind)
+{
+	UiTextArea *ta;
+	int a, b;
+	if (!cap || !ce) return 0;
+	ta = &ce->ta;
+	a = ta->caret < ta->anchor ? ta->caret : ta->anchor;
+	b = ta->caret > ta->anchor ? ta->caret : ta->anchor;
+	if (a == b && ta->caret == ta->anchor && ta->text) {
+		if (kind == CODE_HIST_BACK && a > 0) {
+			b = a;
+			a--;
+			if (a > 0 && ta->text[a] >= 0xDC00 && ta->text[a] <= 0xDFFF &&
+				ta->text[a - 1] >= 0xD800 && ta->text[a - 1] <= 0xDBFF)
+				a--;
+		} else if (kind == CODE_HIST_DELETE && a < ta->len) {
+			b = a + 1;
+			if (b < ta->len && ta->text[a] >= 0xD800 && ta->text[a] <= 0xDBFF &&
+				ta->text[b] >= 0xDC00 && ta->text[b] <= 0xDFFF)
+				b++;
+		}
+	}
+	return code_capture_begin_range(cap, ce, kind, a, b);
+}
+
+static void code_capture_abort(UiCodeCapture *cap)
+{
+	if (cap && cap->active) code_record_free(&cap->rec);
+	if (cap) cap->active = 0;
+}
+
+static void code_capture_rollback(UiCodeCapture *cap)
+{
+	UiCodeEdit *ce;
+	UiTextArea *ta;
+	UiCodeUndoRecord *r;
+	int tail;
+	if (!cap || !cap->active) return;
+	ce = cap->ce;
+	ta = &ce->ta;
+	r = &cap->rec;
+	if (r->start < 0 || r->start > ta->len ||
+	    r->newLen < 0 || r->start + r->newLen > ta->len) return;
+	tail = ta->len - r->start - r->newLen;
+	memmove(ta->text + r->start + r->oldLen,
+		ta->text + r->start + r->newLen,
+		(SIZE_T)(tail + 1) * sizeof(wchar_t));
+	if (r->oldLen > 0)
+		memcpy(ta->text + r->start, r->oldText,
+			(SIZE_T)r->oldLen * sizeof(wchar_t));
+	ta->len += r->oldLen - r->newLen;
+	ta->text[ta->len] = 0;
+	ta->caret = r->preCaret;
+	ta->anchor = r->preAnchor;
+	ta->layoutMode = 1; /* UiTextArea 的全文重排模式 */
+	ta->changed = 1;
+	ta->ensureCaret = 1;
+	ta->hasXPref = 0;
+	ce->tokDirty = 1;
+	ce->textRev++;
+	ce->caretGeomValid = 0;
+}
+
+static int code_history_merge(UiCodeEdit *ce, UiCodeCapture *cap)
+{
+	UiCodeUndoRecord *top, *r = &cap->rec;
+	if (ce->undoCount <= 0 ||
+	    (ce->historyGroup != r->kind &&
+	     !(r->kind == CODE_HIST_COMPLETE && ce->historyGroup == CODE_HIST_TEXT)))
+		return 0;
+	top = &((UiCodeUndoRecord *)ce->undoLog)[ce->undoCount - 1];
+	if (top->postCaret != r->preCaret || top->postAnchor != r->preAnchor)
+		return 0;
+	if (r->kind == CODE_HIST_TEXT) {
+		wchar_t *p;
+		int total;
+		if (r->oldLen != 0 || top->oldLen != 0 || r->newLen <= 0 ||
+		    top->start + top->newLen != r->start) return 0;
+		total = top->newLen + r->newLen;
+		if (total < top->newLen) return 0;
+		p = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)total * sizeof(wchar_t));
+		if (!p) return 0;
+		if (top->newLen > 0)
+			memcpy(p, top->newText, (SIZE_T)top->newLen * sizeof(wchar_t));
+		memcpy(p + top->newLen, r->newText,
+			(SIZE_T)r->newLen * sizeof(wchar_t));
+		if (top->newText) HeapFree(GetProcessHeap(), 0, top->newText);
+		top->newText = p;
+		top->newLen = total;
+	} else if (r->kind == CODE_HIST_BACK) {
+		wchar_t *p;
+		int total;
+		if (r->oldLen <= 0 || top->newLen != 0 ||
+		    top->start != r->start + r->oldLen) return 0;
+		total = top->oldLen + r->oldLen;
+		if (total < top->oldLen) return 0;
+		p = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)total * sizeof(wchar_t));
+		if (!p) return 0;
+		if (r->oldLen > 0)
+			memcpy(p, r->oldText, (SIZE_T)r->oldLen * sizeof(wchar_t));
+		if (top->oldLen > 0)
+			memcpy(p + r->oldLen, top->oldText,
+				(SIZE_T)top->oldLen * sizeof(wchar_t));
+		if (top->oldText) HeapFree(GetProcessHeap(), 0, top->oldText);
+		top->oldText = p;
+		top->oldLen = total;
+		top->start = r->start;
+	} else if (r->kind == CODE_HIST_DELETE) {
+		wchar_t *p;
+		int total;
+		if (r->oldLen <= 0 || top->newLen != 0 || top->start != r->start)
+			return 0;
+		total = top->oldLen + r->oldLen;
+		if (total < top->oldLen) return 0;
+		p = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+			(SIZE_T)total * sizeof(wchar_t));
+		if (!p) return 0;
+		if (top->oldLen > 0)
+			memcpy(p, top->oldText, (SIZE_T)top->oldLen * sizeof(wchar_t));
+		memcpy(p + top->oldLen, r->oldText,
+			(SIZE_T)r->oldLen * sizeof(wchar_t));
+		if (top->oldText) HeapFree(GetProcessHeap(), 0, top->oldText);
+		top->oldText = p;
+		top->oldLen = total;
+	} else if (r->kind == CODE_HIST_COMPLETE) {
+		wchar_t *oldText, *newText;
+		int extra, newLen;
+		if (top->oldLen != 0 || top->start != r->start ||
+		    top->newLen <= 0 || r->oldLen < top->newLen ||
+		    memcmp(top->newText, r->oldText,
+				(SIZE_T)top->newLen * sizeof(wchar_t)) != 0)
+			return 0;
+		extra = r->oldLen - top->newLen;
+		if (extra > 0) {
+			if (top->oldLen > INT_MAX - extra) return 0;
+			oldText = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+				(SIZE_T)(top->oldLen + extra) * sizeof(wchar_t));
+			if (!oldText) return 0;
+			if (top->oldLen > 0)
+				memcpy(oldText, top->oldText,
+					(SIZE_T)top->oldLen * sizeof(wchar_t));
+			memcpy(oldText + top->oldLen, r->oldText + top->newLen,
+				(SIZE_T)extra * sizeof(wchar_t));
+		} else {
+			oldText = top->oldText;
+			top->oldText = NULL;
+		}
+		newLen = r->newLen;
+		newText = newLen > 0 ? code_wcsdup_n(r->newText, newLen) : NULL;
+		if (newLen > 0 && !newText) {
+			if (oldText) HeapFree(GetProcessHeap(), 0, oldText);
+			return 0;
+		}
+		if (top->oldText) HeapFree(GetProcessHeap(), 0, top->oldText);
+		top->oldText = oldText;
+		top->oldLen += extra;
+		if (top->newText) HeapFree(GetProcessHeap(), 0, top->newText);
+		top->newText = newText;
+		top->newLen = newLen;
+	} else {
+		return 0;
+	}
+	top->postCaret = r->postCaret;
+	top->postAnchor = r->postAnchor;
+	return 1;
+}
+
+static void code_capture_commit(UiCodeCapture *cap)
+{
+	UiCodeEdit *ce;
+	UiTextArea *ta;
+	UiCodeUndoRecord *r;
+	int newLen, same;
+	if (!cap || !cap->active) return;
+	ce = cap->ce;
+	ta = &ce->ta;
+	r = &cap->rec;
+	newLen = ta->len - cap->oldDocLen + r->oldLen;
+	if (newLen < 0 || r->start > ta->len || newLen > ta->len - r->start) {
+		code_capture_rollback(cap);
+		code_capture_abort(cap);
+		return;
+	}
+	r->newLen = newLen;
+	r->postCaret = ta->caret;
+	r->postAnchor = ta->anchor;
+	if (newLen > 0) {
+		r->newText = code_wcsdup_n(ta->text + r->start, newLen);
+		if (!r->newText) {
+			code_capture_rollback(cap);
+			code_capture_abort(cap);
+			return;
+		}
+	}
+	same = r->oldLen == r->newLen &&
+		(!r->oldLen || memcmp(r->oldText, r->newText,
+			(SIZE_T)r->oldLen * sizeof(wchar_t)) == 0);
+	if (same) {
+		code_capture_abort(cap);
+		return;
+	}
+	if (!code_history_merge(ce, cap)) {
+		UiCodeUndoRecord *dst;
+		int i;
+		unsigned char kind = r->kind;
+		for (i = 0; i < ce->redoCount; i++)
+			code_record_free(&((UiCodeUndoRecord *)ce->redoLog)[i]);
+		ce->redoCount = 0;
+		dst = &((UiCodeUndoRecord *)ce->undoLog)[ce->undoCount++];
+		*dst = *r;
+		ZeroMemory(r, sizeof(*r));
+		ce->historyGroup = kind;
+	} else {
+		ce->historyGroup = r->kind;
+	}
+	code_history_watch(ce);
+	code_capture_abort(cap);
+}
+
+static int code_apply_patch(UiCodeEdit *ce, int start, int oldLen,
+	int newLen, const wchar_t *newText, int caret, int anchor)
+{
+	UiTextArea *ta = &ce->ta;
+	wchar_t *doc;
+	int total, prefix, suffix;
+	if (start < 0 || start > ta->len || oldLen < 0 || newLen < 0 ||
+	    oldLen > ta->len - start || newLen > INT_MAX - oldLen)
+		return 0;
+	total = ta->len - oldLen + newLen;
+	if (total < 0 || total == INT_MAX) return 0;
+	doc = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
+		(SIZE_T)(total + 1) * sizeof(wchar_t));
+	if (!doc) return 0;
+	prefix = start;
+	suffix = ta->len - start - oldLen;
+	if (prefix > 0)
+		memcpy(doc, ta->text, (SIZE_T)prefix * sizeof(wchar_t));
+	if (newLen > 0)
+		memcpy(doc + prefix, newText, (SIZE_T)newLen * sizeof(wchar_t));
+	if (suffix > 0)
+		memcpy(doc + prefix + newLen, ta->text + start + oldLen,
+			(SIZE_T)suffix * sizeof(wchar_t));
+	doc[total] = 0;
+	if (ta->text) HeapFree(GetProcessHeap(), 0, ta->text);
+	ta->text = doc;
+	ta->cap = total + 1;
+	ta->len = total;
+	ta->layoutMode = 1; /* UiTextArea 的全文重排模式 */
+	ta->changed = 1;
+	ta->ensureCaret = 1;
+	ta->hasXPref = 0;
+	if (caret < 0) caret = 0;
+	if (caret > ta->len) caret = ta->len;
+	if (anchor < 0) anchor = 0;
+	if (anchor > ta->len) anchor = ta->len;
+	ta->caret = caret;
+	ta->anchor = anchor;
+	ce->tokDirty = 1;
+	ce->textRev++;
+	ce->caretGeomValid = 0;
+	return 1;
+}
+
+static int code_history_step(UiCodeEdit *ce, int redo)
+{
+	UiCodeUndoRecord *srcLog, *dstLog, *rec;
+	int *srcCount, *dstCount;
+	if (!ce || ce->ta.readonly) return 0;
+	srcLog = redo ? (UiCodeUndoRecord *)ce->redoLog
+		: (UiCodeUndoRecord *)ce->undoLog;
+	srcCount = redo ? &ce->redoCount : &ce->undoCount;
+	dstCount = redo ? &ce->undoCount : &ce->redoCount;
+	if (*srcCount <= 0) return 0;
+	if (!code_history_reserve(ce, !redo)) return 0;
+	dstLog = redo ? (UiCodeUndoRecord *)ce->undoLog
+		: (UiCodeUndoRecord *)ce->redoLog;
+	rec = &srcLog[*srcCount - 1];
+	if (!code_apply_patch(ce, rec->start,
+		redo ? rec->oldLen : rec->newLen,
+		redo ? rec->newLen : rec->oldLen,
+		redo ? rec->newText : rec->oldText,
+		redo ? rec->postCaret : rec->preCaret,
+		redo ? rec->postAnchor : rec->preAnchor))
+		return 0;
+	dstLog[(*dstCount)++] = *rec;
+	ZeroMemory(rec, sizeof(*rec));
+	(*srcCount)--;
+	code_history_break(ce);
+	code_history_watch(ce);
+	return 1;
+}
+
+static int code_history_blocked(const UiCodeEdit *ce)
+{
+	return ce && (ce->ta.readonly || ce->ta.imeEdit.len > 0 ||
+		Edit_HasComposition(&ce->ta.imeEdit));
+}
+
+int UiCodeEdit_Undo(UiCodeEdit *ce)
+{
+	if (code_history_blocked(ce)) return 0;
+	return code_history_step(ce, 0);
+}
+
+int UiCodeEdit_Redo(UiCodeEdit *ce)
+{
+	if (code_history_blocked(ce)) return 0;
+	return code_history_step(ce, 1);
+}
+
+int UiCodeEdit_CanUndo(const UiCodeEdit *ce)
+{
+	return !code_history_blocked(ce) && ce->undoCount > 0;
+}
+
+int UiCodeEdit_CanRedo(const UiCodeEdit *ce)
+{
+	return !code_history_blocked(ce) && ce->redoCount > 0;
+}
+
+static void code_clear_ime(UiCodeEdit *ce)
+{
+	Edit_SetText(&ce->ta.imeEdit, L"");
+	Edit_ClearComposition(&ce->ta.imeEdit);
+}
+
+static int code_flush_ime(UiCodeEdit *ce, UiContext *ui)
+{
+	UiCodeCapture cap;
+	if (!ce) return 1;
+	if (ce->ta.readonly) {
+		code_clear_ime(ce);
+		return 1;
+	}
+	if (ce->ta.imeEdit.len <= 0) return 1;
+	if (!ui || !code_capture_begin(&cap, ce, CODE_HIST_SINGLE)) return 0;
+	UiTextArea_OnIme(&ce->ta, ui);
+	code_capture_commit(&cap);
+	return 1;
+}
+
 void UiCodeEdit_Init(UiCodeEdit *ce, UiId id)
 {
 	if (!ce) return;
@@ -405,6 +874,11 @@ void UiCodeEdit_Init(UiCodeEdit *ce, UiId id)
 void UiCodeEdit_Shutdown(UiCodeEdit *ce)
 {
 	if (!ce) return;
+	code_history_clear(ce);
+	if (ce->undoLog) HeapFree(GetProcessHeap(), 0, ce->undoLog);
+	if (ce->redoLog) HeapFree(GetProcessHeap(), 0, ce->redoLog);
+	ce->undoLog = ce->redoLog = NULL;
+	ce->undoCap = ce->redoCap = 0;
 	UiTextArea_Shutdown(&ce->ta);
 	if (ce->tok) HeapFree(GetProcessHeap(), 0, ce->tok);
 	if (ce->drawU8) HeapFree(GetProcessHeap(), 0, ce->drawU8);
@@ -446,15 +920,23 @@ void UiCodeEdit_SetTextUtf8(UiCodeEdit *ce, const char *s)
 {
 	char *expanded;
 	if (!ce) return;
+	code_history_clear(ce);
+	code_clear_ime(ce);
 	expanded = code_tabs_to_spaces(s);
 	UiTextArea_SetTextUtf8(&ce->ta, expanded ? expanded : s);
 	if (expanded) HeapFree(GetProcessHeap(), 0, expanded);
 	ce->tokDirty = 1;
+	ce->textRev++;
+	ce->caretGeomValid = 0;
+	code_history_watch(ce);
 }
 
 void UiCodeEdit_SetReadonly(UiCodeEdit *ce, int readonly)
 {
-	if (ce) UiTextArea_SetReadonly(&ce->ta, readonly);
+	if (!ce) return;
+	code_history_break(ce);
+	if (readonly) code_clear_ime(ce);
+	UiTextArea_SetReadonly(&ce->ta, readonly);
 }
 
 void UiCodeEdit_SetShowGutter(UiCodeEdit *ce, int show)
@@ -515,6 +997,7 @@ void UiCodeEdit_GotoLine(UiCodeEdit *ce, int line)
 {
 	int i, pos = 0, cur = 1;
 	if (!ce) return;
+	code_history_break(ce);
 	if (line < 1) line = 1;
 	for (i = 0; i < ce->ta.len && cur < line; i++) {
 		if (ce->ta.text[i] == L'\n') {
@@ -732,6 +1215,7 @@ void UiCodeEdit_SelectWordAtCaret(UiCodeEdit *ce)
 	UiTextArea *ta;
 	int p, s, e;
 	if (!ce) return;
+	code_history_break(ce);
 	ta = &ce->ta;
 	if (!ta->text || ta->len <= 0) return;
 	p = ta->caret;
@@ -747,6 +1231,108 @@ void UiCodeEdit_SelectWordAtCaret(UiCodeEdit *ce)
 	while (e < ta->len && code_ident_char(ta->text[e])) e++;
 	ta->anchor = s;
 	ta->caret = e;
+	ce->caretGeomValid = 0;
+}
+
+void UiCodeEdit_GotoOffset(UiCodeEdit *ce, int pos)
+{
+	if (!ce) return;
+	if (pos < 0) pos = 0;
+	if (pos > ce->ta.len) pos = ce->ta.len;
+	if (ce->ta.caret != pos || ce->ta.anchor != pos)
+		code_history_break(ce);
+	UiTextArea_SetCaret(&ce->ta, pos);
+	ce->caretGeomValid = 0;
+}
+
+static int code_replace_range(UiCodeEdit *ce, int start, int oldLen,
+	const wchar_t *newText, int caret, int anchor, unsigned char historyKind)
+{
+	UiTextArea *ta;
+	UiCodeCapture cap;
+	wchar_t *replacement = NULL;
+	int newLen, total, same = 0;
+	size_t textLen;
+	if (!ce) return 0;
+	ta = &ce->ta;
+	if (code_history_blocked(ce) || start < 0 || start > ta->len || oldLen < 0 ||
+		oldLen > ta->len - start)
+		return 0;
+	textLen = newText ? lstrlenW(newText) : 0;
+	if (textLen > INT_MAX || textLen > INT_MAX - ta->len + oldLen) return 0;
+	newLen = (int)textLen;
+	total = ta->len - oldLen + newLen;
+	if (total < 0 || total == INT_MAX ||
+		(ta->maxLen > 0 && total > ta->maxLen))
+		return 0;
+	if (oldLen == newLen && (!oldLen ||
+		memcmp(ta->text + start, newText, (SIZE_T)oldLen * sizeof(wchar_t)) == 0))
+		same = 1;
+	if (caret < 0) caret = start + newLen;
+	if (anchor < 0) anchor = caret;
+	if (caret < 0) caret = 0;
+	if (caret > total) caret = total;
+	if (anchor < 0) anchor = 0;
+	if (anchor > total) anchor = total;
+	if (same) {
+		code_history_break(ce);
+		UiTextArea_SetCaret(ta, caret);
+		ta->anchor = anchor;
+		ce->caretGeomValid = 0;
+		return 0;
+	}
+	if (historyKind == CODE_HIST_SINGLE) code_history_break(ce);
+	if (newLen > 0) {
+		replacement = code_wcsdup_n(newText, newLen);
+		if (!replacement) return 0;
+	}
+	if (!code_capture_begin_range(&cap, ce, historyKind, start, start + oldLen)) {
+		if (replacement) HeapFree(GetProcessHeap(), 0, replacement);
+		return 0;
+	}
+	if (!code_apply_patch(ce, start, oldLen, newLen, replacement, caret, anchor)) {
+		code_capture_abort(&cap);
+		if (replacement) HeapFree(GetProcessHeap(), 0, replacement);
+		return 0;
+	}
+	code_capture_commit(&cap);
+	if (replacement) HeapFree(GetProcessHeap(), 0, replacement);
+	return 1;
+}
+
+int UiCodeEdit_ReplaceRange(UiCodeEdit *ce, int start, int oldLen,
+	const wchar_t *newText, int caret, int anchor)
+{
+	return code_replace_range(ce, start, oldLen, newText, caret, anchor,
+		CODE_HIST_SINGLE);
+}
+
+int UiCodeEdit_ReplaceRangeCompletion(UiCodeEdit *ce, int start, int oldLen,
+	const wchar_t *newText, int caret)
+{
+	return code_replace_range(ce, start, oldLen, newText, caret, caret,
+		CODE_HIST_COMPLETE);
+}
+
+int UiCodeEdit_CaretRect(UiCodeEdit *ce, UiRect *out)
+{
+	UiTextArea *ta;
+	if (!out) return 0;
+	out->x = out->y = out->w = out->h = 0.0f;
+	if (!ce || !ce->caretGeomValid) return 0;
+	ta = &ce->ta;
+	if (ce->caretGeomCaret != ta->caret || ce->caretGeomRev != ce->textRev)
+		return 0;
+	out->x = ce->caretGeomX;
+	out->y = ce->caretGeomY;
+	out->w = 1.4f;
+	out->h = ce->caretGeomH;
+	return out->w > 0.0f && out->h > 0.0f;
+}
+
+unsigned UiCodeEdit_TextRevision(const UiCodeEdit *ce)
+{
+	return ce ? ce->textRev : 0;
 }
 
 int Ui_CodeEdit(UiCodeEdit *ce, UiContext *ui, UiRect rc, int enabled)
@@ -756,6 +1342,15 @@ int Ui_CodeEdit(UiCodeEdit *ce, UiContext *ui, UiRect rc, int enabled)
 	float gw = 0.0f;
 	if (!ce || !ui || !ui->theme || !ui->gfx) return 0;
 	if (rc.w <= 0.0f || rc.h <= 0.0f) return 0;
+	if (!code_flush_ime(ce, ui)) return 0;
+	if (ui->focusId != ce->ta.id) {
+		code_history_break(ce);
+		ce->historyWatchValid = 0;
+	} else if (ce->historyWatchValid &&
+		(ce->historyWatchCaret != ce->ta.caret ||
+		 ce->historyWatchAnchor != ce->ta.anchor)) {
+		code_history_break(ce);
+	}
 
 	pad = ce->ta.sv.pad;
 	pad.top = ce->basePadTop;
@@ -773,10 +1368,24 @@ int Ui_CodeEdit(UiCodeEdit *ce, UiContext *ui, UiRect rc, int enabled)
 	 * 结束本次拖选跟随: 否则按住键的后续帧里 UiTextArea 会把 caret 放回
 	 * 按下点, 刚选中的词被压成零宽. */
 	if (ui->dblDown == ce->ta.id) {
+		code_history_break(ce);
 		UiCodeEdit_SelectWordAtCaret(ce);
 		ce->ta.dragging = 0;
 	}
-	if (changed) ce->tokDirty = 1;
+	if (changed) {
+		ce->tokDirty = 1;
+		ce->textRev++;
+	}
+	ce->caretGeomValid = 0;
+	if (ce->ta.imeEdit.hasRect && ce->ta.lineCount > 0 && ce->ta.lineH > 0.0f) {
+		ce->caretGeomValid = 1;
+		ce->caretGeomCaret = ce->ta.caret;
+		ce->caretGeomRev = ce->textRev;
+		ce->caretGeomX = ce->ta.imeEdit.caretDipX;
+		ce->caretGeomY = ce->ta.imeEdit.textTopDip;
+		ce->caretGeomH = ce->ta.imeEdit.textHDip;
+	}
+	if (ui->focusId == ce->ta.id) code_history_watch(ce);
 	if (ce->syntax && enabled && ce->ta.len > 0 &&
 	    ce->ta.imeEdit.compLen == 0)
 		code_draw_colored(ce, ui);
@@ -817,13 +1426,39 @@ static void code_insert_spaces(UiTextArea *ta, UiContext *ui, int n)
 int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 {
 	UiTextArea *ta;
-	int shift, ctrl, ls, end, col, p;
+	UiCodeCapture cap;
+	int shift, ctrl, ls, end, col, p, editKind = 0, capture = 0, custom = 0;
 	if (!ce || !ui) return 0;
+	if (!code_flush_ime(ce, ui)) return 1;
 	ta = &ce->ta;
 	if (ui->focusId != ta->id) return UiTextArea_Key(ta, ui, vk);
 
 	shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 	ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+	if (ctrl && (vk == 'Z' || vk == 'Y')) {
+		int changed;
+		if (ta->readonly) return 1;
+		if (vk == 'Y' || shift) changed = UiCodeEdit_Redo(ce);
+		else changed = UiCodeEdit_Undo(ce);
+		if (changed) Ui_InvalidateRectPad(ui, ta->rc, 4.0f);
+		return 1;
+	}
+	if (ctrl) {
+		if (vk == 'X' || vk == 'V') {
+			if (!ta->readonly) editKind = CODE_HIST_SINGLE;
+			else code_history_break(ce);
+		} else {
+			code_history_break(ce);
+		}
+	} else if (vk == VK_BACK) {
+		if (!ta->readonly) editKind = CODE_HIST_BACK;
+	} else if (vk == VK_DELETE) {
+		if (!ta->readonly) editKind = CODE_HIST_DELETE;
+	} else if (vk == VK_RETURN) {
+		if (!ta->readonly) editKind = CODE_HIST_SINGLE;
+	} else if (vk != VK_TAB) {
+		code_history_break(ce);
+	}
 
 	switch (vk) {
 	case VK_TAB:
@@ -840,6 +1475,10 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 				else break;
 			}
 			if (rm == 0) return 1;
+			if (!code_capture_begin_range(&cap, ce, CODE_HIST_SINGLE,
+				ls, ls + rm)) return 1;
+			capture = 1;
+			custom = 1;
 			oldCaret = ta->caret;
 			UiTextArea_SetCaret(ta, ls + rm);
 			for (p = 0; p < rm; p++)
@@ -847,24 +1486,30 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 			nc = oldCaret - rm;
 			if (nc < ls) nc = ls;
 			UiTextArea_SetCaret(ta, nc);
-			return 1;
+			break;
 		}
 		if (ta->readonly) return 1;
 		/* Tab: 补到下一个 4 字符宽的制表位, 而不是固定插 4 个 */
+		if (!code_capture_begin(&cap, ce, CODE_HIST_SINGLE)) return 1;
+		capture = 1;
+		custom = 1;
 		ls = code_line_start(ta, ta->caret);
 		col = ta->caret - ls;
 		code_insert_spaces(ta, ui, 4 - col % 4);
-		return 1;
+		break;
 	case VK_RETURN:
 		if (ta->readonly || Edit_HasComposition(&ta->imeEdit))
 			return UiTextArea_Key(ta, ui, vk);
 		/* 回车保留当前行缩进 */
+		if (!code_capture_begin(&cap, ce, CODE_HIST_SINGLE)) return 1;
+		capture = 1;
+		custom = 1;
 		ls = code_line_start(ta, ta->caret);
 		end = code_indent_end(ta, ls);
 		col = code_indent_cols(ta, ls, end);
 		UiTextArea_Key(ta, ui, VK_RETURN);
 		code_insert_spaces(ta, ui, col);
-		return 1;
+		break;
 	case VK_LEFT:
 		if (!shift && !ctrl && ta->caret == ta->anchor) {
 			ls = code_line_start(ta, ta->caret);
@@ -873,6 +1518,7 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 				p = ta->caret - 4;
 				if (p < ls) p = ls;
 				UiTextArea_SetCaret(ta, p);
+				code_history_watch(ce);
 				return 1;
 			}
 		}
@@ -885,6 +1531,7 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 				p = ta->caret + 4;
 				if (p > end) p = end;
 				UiTextArea_SetCaret(ta, p);
+				code_history_watch(ce);
 				return 1;
 			}
 		}
@@ -895,6 +1542,7 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 			end = code_indent_end(ta, ls);
 			if (end > ls) {
 				UiTextArea_SetCaret(ta, ta->caret == end ? ls : end);
+				code_history_watch(ce);
 				return 1;
 			}
 		}
@@ -902,17 +1550,36 @@ int UiCodeEdit_Key(UiCodeEdit *ce, UiContext *ui, UINT vk)
 	default:
 		break;
 	}
+	if (editKind && !capture) {
+		if (!code_capture_begin(&cap, ce, (unsigned char)editKind)) return 1;
+		capture = 1;
+	}
+	if (capture) {
+		if (!custom) UiTextArea_Key(ta, ui, vk);
+		code_capture_commit(&cap);
+		return 1;
+	}
 	return UiTextArea_Key(ta, ui, vk);
 }
 
 int UiCodeEdit_Char(UiCodeEdit *ce, UiContext *ui, wchar_t ch)
 {
-	return ce ? UiTextArea_Char(&ce->ta, ui, ch) : 0;
+	UiCodeCapture cap;
+	if (!ce || !ui) return 0;
+	if (!code_flush_ime(ce, ui)) return 1;
+	if (ui->focusId != ce->ta.id || ce->ta.readonly ||
+	    Edit_HasComposition(&ce->ta.imeEdit) || ch == L'\r' || ch == L'\n' ||
+	    ch == L'\t' || ch < 32)
+		return UiTextArea_Char(&ce->ta, ui, ch);
+	if (!code_capture_begin(&cap, ce, CODE_HIST_TEXT)) return 1;
+	UiTextArea_Char(&ce->ta, ui, ch);
+	code_capture_commit(&cap);
+	return 1;
 }
 
 void UiCodeEdit_OnIme(UiCodeEdit *ce, UiContext *ui)
 {
-	if (ce) UiTextArea_OnIme(&ce->ta, ui);
+	if (ce) code_flush_ime(ce, ui);
 }
 
 void UiCodeEdit_Blink(UiCodeEdit *ce, UiContext *ui)

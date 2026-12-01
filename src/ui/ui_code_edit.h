@@ -9,7 +9,8 @@
  * 编辑习惯对齐代码编辑器: Tab 补到 4 字符制表位, Shift+Tab 反缩进,
  * Enter 保留当前行缩进, 行首缩进内左右键按 4 字符跳, Home 在
  * "首个非空白 / 行首"间切换. 载入文本中的 '\t' 按 4 空格展开.
- * enabled=0 时不绘制行号 (UiTextArea 的禁用路径不读取滚动 padding).
+ * Ctrl+Z/Ctrl+Y/Ctrl+Shift+Z 提供不限次数的撤销/重做; 连续输入合并,
+ * 重新载入文本会清空历史. enabled=0 时不绘制行号 (UiTextArea 的禁用路径不读取滚动 padding).
  */
 #ifndef CUI_UI_CODE_EDIT_H
 #define CUI_UI_CODE_EDIT_H
@@ -56,6 +57,20 @@ typedef struct UiCodeEdit {
 	int tokLen;
 	int tokDirty;
 
+	void *undoLog;
+	void *redoLog;
+	int undoCount, undoCap;
+	int redoCount, redoCap;
+	int historyGroup;
+	int historyWatchValid;
+	int historyWatchCaret, historyWatchAnchor;
+
+	unsigned textRev;
+	int caretGeomValid;
+	int caretGeomCaret;
+	unsigned caretGeomRev;
+	float caretGeomX, caretGeomY, caretGeomH;
+
 	char *drawU8;         /* 着色重绘的 UTF-8 临时缓冲 */
 	int drawCap;
 
@@ -79,8 +94,26 @@ void UiCodeEdit_SetSyntaxColors(UiCodeEdit *ce,
 /* 文本位置上的 token 类别; 编辑后缓存按需重建. -1 = 越界. */
 int  UiCodeEdit_TokenAt(UiCodeEdit *ce, int pos);
 
+/* 不限条数的撤销/重做; 返回 1 = 实际改变了文本. 只读模式不执行. */
+int  UiCodeEdit_Undo(UiCodeEdit *ce);
+int  UiCodeEdit_Redo(UiCodeEdit *ce);
+int  UiCodeEdit_CanUndo(const UiCodeEdit *ce);
+int  UiCodeEdit_CanRedo(const UiCodeEdit *ce);
+
 /* 把光标处的标识符扩成选区 (双击选词; 光标在空白处时脱字符不动). */
 void UiCodeEdit_SelectWordAtCaret(UiCodeEdit *ce);
+
+void UiCodeEdit_GotoOffset(UiCodeEdit *ce, int pos);
+/* 原子范围替换并记入撤销历史; 返回 1 = 文本改变. caret/anchor < 0 时置于新文本末尾. */
+int UiCodeEdit_ReplaceRange(UiCodeEdit *ce, int start, int oldLen,
+	const wchar_t *newText, int caret, int anchor);
+/* 接受自动完成: 与紧邻的连续前缀输入合并为同一条撤销记录. */
+int UiCodeEdit_ReplaceRangeCompletion(UiCodeEdit *ce, int start, int oldLen,
+	const wchar_t *newText, int caret);
+/* 最近一次绘制缓存的光标几何; 文本或光标变化后返回 0, 需先绘制一帧. */
+int UiCodeEdit_CaretRect(UiCodeEdit *ce, UiRect *out);
+/* 单调文本版本, 用于符号索引与补全缓存失效. 光标移动不改变版本. */
+unsigned UiCodeEdit_TextRevision(const UiCodeEdit *ce);
 
 /* 逻辑行数 (按 '\n' 计; 空文本为 1). */
 int  UiCodeEdit_LineCount(const UiCodeEdit *ce);

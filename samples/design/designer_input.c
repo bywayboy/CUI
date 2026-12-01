@@ -206,10 +206,21 @@ static void d_tree_drag_finish(void)
 void d_mouse_down(float x, float y)
 {
 	UiFormNode *n;
+	DCodeTab *tb;
 	int hitNode, handle;
 	float dx, dy;
 	if (g_d.genPreview) return;
+	if (!g_d.preview && d_code_visible()) {
+		tb = d_code_active_tab();
+		if (tb && UiCodeCompletion_Open(&tb->completion)) {
+			if (UiCodeCompletion_MouseDown(&tb->completion, &g_d.app->ui)) return;
+			UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
+			return;
+		}
+	}
 	if (UiPopupManager_AnyOpen(&g_d.pm)) return;
+	if (d_symbols_mouse_down(x, y)) return;
+	if (g_d.symbolForm.focus >= 0 || g_d.symbolFocus) d_symbols_blur();
 	g_d.dragClickNode = -1;
 	if (g_d.preview) {
 		if (g_d.instReady) UiDesign_MouseDown(&g_d.inst, x, y);
@@ -517,11 +528,19 @@ static void d_reorder_drag(UiFormNode *n, float dx, float dy)
 void d_mouse_move(float x, float y)
 {
 	if (g_d.genPreview) return;
+	if (!g_d.preview && d_code_visible()) {
+		DCodeTab *ct = d_code_active_tab();
+		if (ct) UiCodeCompletion_Hover(&ct->completion, &g_d.app->ui);
+	}
 	if (g_d.preview) {
 		if (g_d.instReady) UiDesign_MouseMove(&g_d.inst, x, y);
 		return;
 	}
 	if (g_d.codeFocusedMove) return;
+	if (g_d.leftPage == 2 && g_d.symbolForm.drag >= 0) {
+		UiInput_MouseMove(&g_d.symbolForm, x);
+		return;
+	}
 	if (g_d.panelDrag) {
 		float d = x - g_d.panelDragX;
 		if (g_d.panelDrag == 1) {
@@ -644,7 +663,11 @@ void d_mouse_move(float x, float y)
 
 void d_mouse_up(void)
 {
+	DCodeTab *tb = d_code_active_tab();
 	if (g_d.genPreview) return;
+	if (!g_d.preview && tb && d_code_visible() &&
+	    UiCodeCompletion_MouseUp(&tb->completion, &g_d.app->ui, &tb->ce)) return;
+	d_symbols_mouse_up();
 	if (g_d.preview) {
 		if (g_d.instReady) UiDesign_MouseUp(&g_d.inst);
 		return;
@@ -750,6 +773,24 @@ int d_key(UINT vk)
 		if (g_d.instReady && UiDesign_Key(&g_d.inst, vk)) return 1;
 		return 0;
 	}
+	if (d_code_focused()) {
+		DCodeTab *tb = d_code_active_tab();
+		if (tb) {
+			if (ctrl && vk == VK_SPACE)
+				d_code_refresh_symbols(tb, UiFrame_Now(), 1);
+			if (UiCodeCompletion_Key(&tb->completion, &g_d.app->ui,
+			    &tb->ce, vk, (GetKeyState(VK_SHIFT) & 0x8000) != 0,
+			    UiFrame_Now())) return 1;
+		}
+	}
+	if (vk == VK_F6 && d_code_visible()) {
+		if (g_d.symbolFocus || g_d.symbolForm.focus >= 0) {
+			d_symbols_blur();
+			if (d_code_edit()) Ui_SetFocusId(&g_d.app->ui, d_code_edit()->ta.id);
+		} else d_symbols_focus_list();
+		return 1;
+	}
+	if (d_symbols_key(vk)) return 1;
 	if (!g_d.editActive && g_d.propColorReady &&
 	    UiColorSelect_Key(&g_d.propColor, &g_d.pm, &g_d.app->ui, vk))
 		return 1;
@@ -781,7 +822,7 @@ int d_key(UINT vk)
 	if (d_code_focused()) {
 		UiCodeEdit *ce = d_code_edit();
 		int passthru = vk == VK_F5 || (ctrl && (vk == 'O' || vk == 'N' ||
-			vk == 'G' || vk == 'Y' || vk == 'Z'));
+			vk == 'G'));
 		if (vk == VK_ESCAPE || vk == VK_F7) {
 			d_code_close();
 			return 1;
@@ -826,8 +867,11 @@ int d_key(UINT vk)
 	}
 	if (ctrl && vk == 'O') { d_open_file(); return 1; }
 	if (ctrl && vk == 'N') { d_new_doc(); return 1; }
-	if (ctrl && vk == 'Z') { d_undo_step(0); return 1; }
-	if (ctrl && vk == 'Y') { d_undo_step(1); return 1; }
+	if (ctrl && vk == 'Z') {
+		d_undo_command((GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
+		return 1;
+	}
+	if (ctrl && vk == 'Y') { d_undo_command(1); return 1; }
 	if (ctrl && vk == 'D') { d_dup_node(); return 1; }
 	if (ctrl && vk == 'C') { d_copy_selection(); return 1; }
 	if (ctrl && vk == 'X') { d_cut_selection(); return 1; }
@@ -895,6 +939,7 @@ int d_chr(wchar_t ch)
 {
 	if (g_d.genPreview) return 0;
 	if (g_d.preview) return g_d.instReady ? UiDesign_Char(&g_d.inst, ch) : 0;
+	if (d_symbols_char(ch)) return 1;
 	if (!g_d.editActive && g_d.propColorReady &&
 	    UiColorSelect_Char(&g_d.propColor, &g_d.app->ui, ch))
 		return 1;
@@ -906,8 +951,13 @@ int d_chr(wchar_t ch)
 		return UiInput_Char(&g_d.propForm, ch);
 	}
 	if (d_code_focused()) {
+		DCodeTab *tb = d_code_active_tab();
 		UiCodeEdit *ce = d_code_edit();
-		return ce ? UiCodeEdit_Char(ce, &g_d.app->ui, ch) : 0;
+		if (!ce) return 0;
+		if (!UiCodeEdit_Char(ce, &g_d.app->ui, ch)) return 0;
+		if (tb) UiCodeCompletion_Char(&tb->completion, &g_d.app->ui,
+			ce, ch, UiFrame_Now());
+		return 1;
 	}
 	return 0;
 }
@@ -920,9 +970,12 @@ void d_ime(void)
 		else UiInput_OnIme(&g_d.propForm);
 	}
 	else if (d_code_focused()) {
+		DCodeTab *tb = d_code_active_tab();
 		UiCodeEdit *ce = d_code_edit();
+		if (tb) UiCodeCompletion_Ime(&tb->completion);
 		if (ce) UiCodeEdit_OnIme(ce, &g_d.app->ui);
 	}
+	else if (g_d.leftPage == 2 && g_d.symbolForm.focus >= 0) d_symbols_ime();
 	else {
 		if (g_d.propColorReady) UiColorSelect_OnIme(&g_d.propColor, &g_d.app->ui);
 		if (g_d.propColorBgReady) UiColorSelect_OnIme(&g_d.propColorBg, &g_d.app->ui);
@@ -945,6 +998,8 @@ void d_blink(void)
 		    g_d.app->ui.focusId == g_d.codeOut.ta.id) {
 			UiCodeEdit_Blink(&g_d.codeOut, &g_d.app->ui);
 		}
+		else if (g_d.leftPage == 2 && g_d.symbolForm.focus >= 0)
+			UiInput_Blink(&g_d.symbolForm);
 		else {
 			if (g_d.propColorReady) UiColorSelect_Blink(&g_d.propColor, &g_d.app->ui);
 			if (g_d.propColorBgReady) UiColorSelect_Blink(&g_d.propColorBg, &g_d.app->ui);
@@ -955,6 +1010,7 @@ void d_blink(void)
 int d_animating(UiApp *app, void *user)
 {
 	UiCodeEdit *ce;
+	DCodeTab *tb;
 	(void)app; (void)user;
 	if (g_d.buildRunning) {
 		d_code_build_poll();
@@ -962,7 +1018,12 @@ int d_animating(UiApp *app, void *user)
 	}
 	if (g_d.preview && g_d.instReady) return UiDesign_Busy(&g_d.inst);
 	ce = d_code_edit();
+	tb = d_code_active_tab();
 	if (d_code_focused() && ce && UiCodeEdit_Busy(ce)) return 1;
+	if (tb && d_code_visible() && (tb->completion.pending ||
+	    tb->indexDeadline > UiFrame_Now())) return 1;
+	if (g_d.leftPage == 2 && d_code_visible() &&
+	    UiScrollView_Busy(&g_d.symbolScroll)) return 1;
 	if (g_d.editActive && g_d.editMultiline && UiTextArea_Busy(&g_d.propOptionsForm)) return 1;
 	if (UiTooltip_Pending(&g_d.toolbarTip)) return 1;
 	if (UiPopupManager_IsOpen(&g_d.pm, g_d.toolbarMenu.id)) return 1;

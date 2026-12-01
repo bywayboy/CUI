@@ -481,6 +481,8 @@ static const char DOC_CODEEDIT[] =
 	"- [x] 代码编辑习惯: Tab 对齐 4 字符制表位, Shift+Tab 反缩进,\n"
 	"  Enter 继承当前行缩进, 行首缩进内左右键按 4 字符跳,\n"
 	"  Home 在首个非空白/行首间切换; 载入文本的 `\\t` 展开为 4 空格;\n"
+	"- [x] 不限次数撤销/重做: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z,\n"
+	"  连续输入合并, 恢复文本/光标/选区; 重新载入文本会清空历史;\n"
 	"- [x] `GotoLine` 跳转: 绘制时自动滚动到目标行。\n";
 
 static const char API_CODEEDIT[] =
@@ -500,6 +502,8 @@ static const char API_CODEEDIT[] =
 	"| `UiCodeEdit_SetSyntax(ce, on)` | C/C++ 着色开关 |\n"
 	"| `UiCodeEdit_SetSyntaxColors(ce, c)` | 自定义语义色, NULL 恢复主题 |\n"
 	"| `UiCodeEdit_TokenAt(ce, pos)` | 位置上的 token 类别 |\n"
+	"| `UiCodeEdit_Undo(ce)` / `UiCodeEdit_Redo(ce)` | 撤销/重做; 返回是否实际修改 |\n"
+	"| `UiCodeEdit_CanUndo(ce)` / `UiCodeEdit_CanRedo(ce)` | 当前是否可撤销/重做 |\n"
 	"| `UiCodeEdit_LineCount(ce)` | 逻辑行数 |\n"
 	"| `UiCodeEdit_CaretLine(ce)` | 光标所在逻辑行 (1 基) |\n"
 	"| `UiCodeEdit_GotoLine(ce, n)` | 跳到行首并滚动到可见区 |\n"
@@ -515,6 +519,7 @@ static const char BEST_CODEEDIT[] =
 	"\n"
 	"- [x] 查看生成代码用 `SetReadonly(1)`, 跳到事件桩用 `GotoLine`;\n"
 	"- [x] 编辑体验已对齐代码编辑器: Tab/Shift+Tab/Enter/Home/左右键;\n"
+	"- [x] 撤销历史只保存修改区间, 不保存整篇快照; 不要另建固定容量栈;\n"
 	"- [x] 源码来自文件时先转 UTF-8, 再 `SetTextUtf8`;\n"
 	"- [x] 重新生成代码后先记录 `CaretLine`, 替换文本后再 `GotoLine`;\n"
 	"- [x] 大文件按需加载, 组件定位不是超长日志检索器;\n"

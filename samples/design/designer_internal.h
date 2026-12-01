@@ -25,6 +25,9 @@
 #include "ui/ui_menu.h"
 #include "ui/ui_tooltip.h"
 #include "ui/ui_code_edit.h"
+#include "ui/ui_code_completion.h"
+#include "ui/ui_c_symbols.h"
+#include "ui/ui_scroll.h"
 
 int snprintf(char *buf, size_t cap, const char *fmt, ...);
 int sprintf(char *buf, const char *fmt, ...);
@@ -148,10 +151,15 @@ typedef struct DPreviewRadio {
 #define D_CODE_TAB_MAX 8
 typedef struct DCodeTab {
 	UiCodeEdit ce;
+	UiCSymbolIndex symbols;
+	UiCodeCompletion completion;
+	UiCodeCandidate candidates[UI_CODE_COMPLETION_MAX];
 	WCHAR *path;
 	char title[160];
 	int dirty;
 	int editable;
+	unsigned indexedRevision;
+	double indexDeadline;
 } DCodeTab;
 
 #define D_FILE_MAX 24
@@ -310,10 +318,19 @@ typedef struct Designer {
 	int codeFocusedMove;
 	float codeH;
 
-	/* 左侧文件页 */
-	int leftPage;         /* 0=设计 1=文件 */
+	/* 左侧文件/符号页 */
+	int leftPage;         /* 0=设计 1=文件 2=符号 */
 	DFileItem files[D_FILE_MAX];
 	int fileN;
+	UiInput symbolForm;
+	UiButtonGroup symbolFilter;
+	UiScrollView symbolScroll;
+	UiScrollLayout symbolLayout;
+	int *symbolMap;
+	int symbolMapCap, symbolCount, symbolSelected;
+	int symbolFocus;
+	UiId symbolListId;
+	UiRect symbolViewport;
 
 	/* 构建 */
 	HANDLE buildProc;
@@ -371,6 +388,7 @@ void d_undo_free(void);
 void d_undo_push(void);
 void d_undo_reset(void);
 void d_undo_step(int redo);
+void d_undo_command(int redo);
 int d_view_root(void);
 
 /* designer_file.c */
@@ -514,6 +532,12 @@ int  d_output_visible(void);
 int  d_output_hit(float x, float y);
 int  d_output_focused(void);
 UiCodeEdit *d_code_edit(void);
+DCodeTab *d_code_active_tab(void);
+void d_code_refresh_symbols(DCodeTab *tb, double nowMs, int force);
+void d_code_jump_symbol(int ordinal);
+void d_code_frame(double nowMs);
+void d_code_completion_draw(void);
+int  d_code_undo(int redo);
 int  d_code_project_dir(WCHAR *out, int cap);
 void d_code_open_path(const WCHAR *path);
 void d_code_jump_action(const char *action, int propKey);
@@ -523,6 +547,15 @@ void d_draw_code(void);
 void d_draw_output(void);
 
 /* designer_panels.c */
+void d_symbols_blur(void);
+void d_symbols_focus_list(void);
+void d_symbols_focus_search(void);
+int d_symbols_key(UINT vk);
+int d_symbols_char(wchar_t ch);
+void d_symbols_ime(void);
+int d_symbols_mouse_down(float x, float y);
+void d_symbols_mouse_up(void);
+int d_symbols_wheel(float x, float y, float delta);
 void d_draw_gen_preview(void);
 void d_draw_left(void);
 void d_draw_props(void);

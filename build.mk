@@ -61,6 +61,9 @@ WEBVIEW_OBJS = $(OBJ)\ui_webview.obj
 # Theme token tooling: linked only into the editor and its headless test.
 THEME_EDIT_OBJS = $(OBJ)\ui_theme_edit.obj
 
+# Optional current-file C language services: Designer and focused tests only.
+CODE_INTEL_OBJS = $(OBJ)\ui_code_completion.obj $(OBJ)\ui_c_symbols.obj
+
 SAMPLE_OBJS = $(OBJ)\demo.obj $(OBJ)\minimal.obj $(OBJ)\advanced.obj \
     $(OBJ)\multiwindow.obj $(OBJ)\mvvm.obj $(OBJ)\scrollview.obj \
     $(OBJ)\tabs.obj $(OBJ)\icons.obj $(OBJ)\controls.obj \
@@ -88,7 +91,7 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\svg_edit_test.obj \
     $(OBJ)\ui_color_test.obj $(OBJ)\feecard_test.obj \
     $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj \
-    $(OBJ)\code_edit_test.obj $(OBJ)\scaffold_test.obj \
+    $(OBJ)\code_edit_test.obj $(OBJ)\code_intel_test.obj $(OBJ)\scaffold_test.obj \
     $(OBJ)\design_runtime_test.obj $(OBJ)\form_test.obj
 
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
@@ -109,7 +112,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_svg_edit_test.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
-    $(BIN)\cui_code_edit_test.exe $(BIN)\cui_scaffold_test.exe \
+    $(BIN)\cui_code_edit_test.exe $(BIN)\cui_code_intel_test.exe $(BIN)\cui_scaffold_test.exe \
     $(BIN)\cui_design_runtime_test.exe $(BIN)\cui_form_test.exe \
     $(BIN)\cui_gallery.exe $(BIN)\cui_webview.exe $(BIN)\cui_svgedit.exe \
     $(BIN)\cui_designer.exe
@@ -132,8 +135,8 @@ all: pcompile
 link: $(TARGETS)
 
 # Rebuild every object when any header or this makefile changes.
-COMPILED_OBJS = $(CORE_OBJS) $(OPT_OBJS) $(THEME_EDIT_OBJS) \
-    $(WEBVIEW_OBJS) $(SAMPLE_OBJS) $(TEST_OBJS) $(OBJ)\ui_design_heavy.obj
+COMPILED_OBJS = $(CORE_OBJS) $(OPT_OBJS) $(THEME_EDIT_OBJS) $(CODE_INTEL_OBJS) \
+    $(WEBVIEW_OBJS) $(SAMPLE_OBJS) $(TEST_OBJS) $(DESIGNER_OBJS) $(OBJ)\ui_design_heavy.obj
 $(COMPILED_OBJS): $(HEADERS) build.mk
 
 # Custom D2D effect shader: compiled offline into a byte array.
@@ -292,7 +295,7 @@ $(BIN)\cui_svgedit.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\svgedit.obj
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
 $(BIN)\cui_designer.exe: $(CORE_OBJS) $(OPT_OBJS) $(WEBVIEW_OBJS) \
-    $(OBJ)\ui_design_heavy.obj $(OBJ)\cui_app.res $(DESIGNER_OBJS)
+    $(CODE_INTEL_OBJS) $(OBJ)\ui_design_heavy.obj $(OBJ)\cui_app.res $(DESIGNER_OBJS)
 	@echo [cui] link designer
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) comdlg32.lib
 
@@ -388,6 +391,10 @@ $(BIN)\cui_designer_test.exe: $(CORE_OBJS) $(OBJ)\designer_test.obj
 
 $(BIN)\cui_code_edit_test.exe: $(CORE_OBJS) $(OBJ)\code_edit_test.obj
 	@echo [cui] link code_edit_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_code_intel_test.exe: $(CORE_OBJS) $(CODE_INTEL_OBJS) $(OBJ)\code_intel_test.obj
+	@echo [cui] link code_intel_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_scaffold_test.exe: $(CORE_OBJS) $(OBJ)\designer_scaffold.obj $(OBJ)\scaffold_test.obj

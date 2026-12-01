@@ -220,3 +220,9 @@ void d_undo_step(int redo)
 	d_status(redo ? "重做" : "撤销");
 }
 
+void d_undo_command(int redo)
+{
+	if (d_code_visible()) d_code_undo(redo);
+	else d_undo_step(redo);
+}
+

@@ -6,6 +6,7 @@
 #include "ui/ui_code_edit.h"
 
 static int g_pass, g_fail;
+static UiTheme g_theme;
 
 static void out_(const char *s)
 {
@@ -344,6 +345,309 @@ static void test_edit_habits(void)
 	UiCodeEdit_Shutdown(&ce);
 }
 
+static void expect_text(UiCodeEdit *ce, const char *s)
+{
+	char buf[256];
+	UiTextArea_TextUtf8(&ce->ta, buf, sizeof(buf));
+	if (strcmp(buf, s) != 0) {
+		char msg[320];
+		sprintf(msg, "  text mismatch: got [%s] want [%s]\n", buf, s);
+		out_(msg);
+	}
+	CHECK(strcmp(buf, s) == 0);
+}
+
+static void test_undo_text(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.undo", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	UiCodeEdit_SetTextUtf8(&ce, "XY");
+	UiTextArea_SetCaret(&ce.ta, 0);
+
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'a') == 1);
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'b') == 1);
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'c') == 1);
+	expect_text(&ce, "abcXY");
+	CHECK(UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "XY");
+	CHECK(ce.ta.caret == 0 && ce.ta.anchor == 0);
+	CHECK(ce.ta.changed == 1);
+	CHECK(UiCodeEdit_CanRedo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 0);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "abcXY");
+	CHECK(ce.ta.caret == 3 && ce.ta.anchor == 3);
+
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'z') == 1);
+	expect_text(&ce, "zXY");
+	CHECK(!UiCodeEdit_CanRedo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "XY");
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_selection(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.uselection", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	UiCodeEdit_SetTextUtf8(&ce, "abcdef");
+	ce.ta.anchor = 1;
+	ce.ta.caret = 5;
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'X') == 1);
+	expect_text(&ce, "aXf");
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "abcdef");
+	CHECK(ce.ta.caret == 5 && ce.ta.anchor == 1);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "aXf");
+	CHECK(ce.ta.caret == 2 && ce.ta.anchor == 2);
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_delete(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.udelete", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	ui.theme = &g_theme;
+
+	UiCodeEdit_SetTextUtf8(&ce, "abcdef");
+	UiTextArea_SetCaret(&ce.ta, 3);
+	CHECK(ce.ta.caret == 3);
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_BACK) == 1);
+	CHECK(ce.ta.caret == 2);
+	expect_text(&ce, "abdef");
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_BACK) == 1);
+	expect_text(&ce, "adef");
+	CHECK(UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "abcdef");
+	CHECK(ce.ta.caret == 3);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "adef");
+	CHECK(ce.ta.caret == 1);
+
+	UiCodeEdit_SetTextUtf8(&ce, "abcdef");
+	UiTextArea_SetCaret(&ce.ta, 1);
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_DELETE) == 1);
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_DELETE) == 1);
+	expect_text(&ce, "adef");
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "abcdef");
+	CHECK(ce.ta.caret == 1);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "adef");
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_code_keys(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.ukeys", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	ui.theme = &g_theme;
+
+	UiCodeEdit_SetTextUtf8(&ce, "a");
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_TAB) == 1);
+	expect_text(&ce, "a   ");
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "a");
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "a   ");
+
+	UiCodeEdit_SetTextUtf8(&ce, "  ab");
+	CHECK(UiCodeEdit_Key(&ce, &ui, VK_RETURN) == 1);
+	expect_text(&ce, "  ab\n  ");
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "  ab");
+	CHECK(ce.ta.caret == 4);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "  ab\n  ");
+	CHECK(ce.ta.caret == 7);
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_readonly_reload(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.uro", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	UiCodeEdit_SetTextUtf8(&ce, "a");
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'b') == 1);
+	UiCodeEdit_SetReadonly(&ce, 1);
+	CHECK(!UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 0);
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'c') == 1);
+	expect_text(&ce, "ab");
+	UiCodeEdit_SetReadonly(&ce, 0);
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "a");
+
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'z') == 1);
+	expect_text(&ce, "az");
+	UiCodeEdit_SetTextUtf8(&ce, "loaded");
+	CHECK(!UiCodeEdit_CanUndo(&ce));
+	CHECK(!UiCodeEdit_CanRedo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 0);
+	expect_text(&ce, "loaded");
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_ime(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	UiCodeEdit_Init(&ce, Ui_Id("t.uime", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	UiCodeEdit_SetTextUtf8(&ce, "a");
+	CHECK(UiCodeEdit_Char(&ce, &ui, L'b') == 1);
+
+	/* 组合串未上屏时, 撤销/重做不能改写其下方文档. */
+	Edit_SetComposition(&ce.ta.imeEdit, L"ni", 2);
+	CHECK(!UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce) == 0);
+	expect_text(&ce, "ab");
+	Edit_ClearComposition(&ce.ta.imeEdit);
+	CHECK(UiCodeEdit_Undo(&ce) == 1);
+	expect_text(&ce, "a");
+	Edit_SetComposition(&ce.ta.imeEdit, L"ni", 2);
+	CHECK(!UiCodeEdit_CanRedo(&ce));
+	CHECK(UiCodeEdit_Redo(&ce) == 0);
+	Edit_ClearComposition(&ce.ta.imeEdit);
+	CHECK(UiCodeEdit_Redo(&ce) == 1);
+	expect_text(&ce, "ab");
+
+	/* 只读切换丢弃待上屏文本, 恢复编辑后也不能补插. */
+	Edit_SetText(&ce.ta.imeEdit, L"x");
+	Edit_SetComposition(&ce.ta.imeEdit, L"x", 1);
+	UiCodeEdit_SetReadonly(&ce, 1);
+	CHECK(ce.ta.imeEdit.len == 0);
+	CHECK(!Edit_HasComposition(&ce.ta.imeEdit));
+	UiCodeEdit_OnIme(&ce, &ui);
+	UiCodeEdit_SetReadonly(&ce, 0);
+	UiCodeEdit_OnIme(&ce, &ui);
+	expect_text(&ce, "ab");
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_undo_unbounded(void)
+{
+	UiCodeEdit ce;
+	UiContext ui;
+	int i;
+	const int count = 10005;
+	UiCodeEdit_Init(&ce, Ui_Id("t.ubig", 0, 0));
+	ZeroMemory(&ui, sizeof(ui));
+	ui.focusId = ce.ta.id;
+	for (i = 0; i < count; i++) {
+		UiCodeEdit_GotoLine(&ce, 1);
+		CHECK(UiCodeEdit_Char(&ce, &ui, L'x') == 1);
+	}
+	CHECK(ce.ta.len == count);
+	CHECK(UiCodeEdit_CanUndo(&ce));
+	for (i = 0; i < count; i++) {
+		CHECK(UiCodeEdit_Undo(&ce) == 1);
+		CHECK(ce.ta.len == count - i - 1);
+	}
+	CHECK(!UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_CanRedo(&ce));
+	for (i = 0; i < count; i++) {
+		CHECK(UiCodeEdit_Redo(&ce) == 1);
+		CHECK(ce.ta.len == i + 1);
+	}
+	CHECK(!UiCodeEdit_CanRedo(&ce));
+	UiCodeEdit_Shutdown(&ce);
+}
+
+static void test_range_api(void)
+{
+	UiCodeEdit ce;
+	UiRect rc;
+	unsigned rev;
+	UiCodeEdit_Init(&ce, Ui_Id("t.range", 0, 0));
+	UiCodeEdit_SetTextUtf8(&ce, "abcdef");
+	rev = UiCodeEdit_TextRevision(&ce);
+	UiCodeEdit_GotoOffset(&ce, -10);
+	CHECK(ce.ta.caret == 0 && ce.ta.anchor == 0);
+	UiCodeEdit_GotoOffset(&ce, 99);
+	CHECK(ce.ta.caret == 6 && ce.ta.anchor == 6);
+	CHECK(UiCodeEdit_TextRevision(&ce) == rev);
+	CHECK(!UiCodeEdit_CaretRect(&ce, &rc));
+
+	UiCodeEdit_GotoOffset(&ce, 2);
+	CHECK(UiCodeEdit_ReplaceRange(&ce, 1, 3, L"XYZ", -1, -1));
+	expect_text(&ce, "aXYZef");
+	CHECK(ce.ta.caret == 4 && ce.ta.anchor == 4);
+	CHECK(UiCodeEdit_TextRevision(&ce) > rev);
+	CHECK(UiCodeEdit_CanUndo(&ce));
+	CHECK(UiCodeEdit_Undo(&ce));
+	expect_text(&ce, "abcdef");
+	CHECK(ce.ta.caret == 2 && ce.ta.anchor == 2);
+	CHECK(UiCodeEdit_Redo(&ce));
+	expect_text(&ce, "aXYZef");
+	CHECK(ce.ta.caret == 4 && ce.ta.anchor == 4);
+
+	rev = UiCodeEdit_TextRevision(&ce);
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, -1, 1, L"x", -1, -1));
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, 5, 3, L"x", -1, -1));
+	CHECK(UiCodeEdit_ReplaceRange(&ce, 0, 2, NULL, -1, -1));
+	expect_text(&ce, "YZef");
+	CHECK(UiCodeEdit_TextRevision(&ce) > rev);
+	CHECK(UiCodeEdit_ReplaceRange(&ce, 0, 1, ce.ta.text + 1, -1, -1));
+	expect_text(&ce, "ZefZef");
+	rev = UiCodeEdit_TextRevision(&ce);
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, 0, 1, L"Z", 3, 1));
+	expect_text(&ce, "ZefZef");
+	CHECK(ce.ta.caret == 3 && ce.ta.anchor == 1);
+	CHECK(UiCodeEdit_TextRevision(&ce) == rev);
+
+	UiCodeEdit_SetTextUtf8(&ce, "abc");
+	ce.ta.maxLen = 3;
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, 3, 0, L"d", -1, -1));
+	CHECK(UiCodeEdit_ReplaceRange(&ce, 1, 1, L"", -1, -1));
+	expect_text(&ce, "ac");
+	UiCodeEdit_SetReadonly(&ce, 1);
+	rev = UiCodeEdit_TextRevision(&ce);
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, 0, 1, L"z", -1, -1));
+	CHECK(UiCodeEdit_TextRevision(&ce) == rev);
+	UiCodeEdit_SetReadonly(&ce, 0);
+	Edit_SetText(&ce.ta.imeEdit, L"x");
+	CHECK(!UiCodeEdit_ReplaceRange(&ce, 0, 1, L"z", -1, -1));
+	Edit_SetText(&ce.ta.imeEdit, L"");
+	ce.ta.maxLen = 0;
+	UiCodeEdit_SetTextUtf8(&ce, "X");
+	UiCodeEdit_GotoOffset(&ce, 0);
+	{
+		UiContext ui;
+		ZeroMemory(&ui, sizeof(ui));
+		ui.focusId = ce.ta.id;
+		CHECK(UiCodeEdit_Char(&ce, &ui, L'a'));
+		CHECK(UiCodeEdit_Char(&ce, &ui, L'l'));
+	}
+	CHECK(UiCodeEdit_ReplaceRangeCompletion(&ce, 0, 3, L"alpha", 5));
+	expect_text(&ce, "alpha");
+	CHECK(UiCodeEdit_Undo(&ce));
+	expect_text(&ce, "X");
+	CHECK(UiCodeEdit_Redo(&ce));
+	expect_text(&ce, "alpha");
+	UiCodeEdit_Shutdown(&ce);
+}
+
 void __stdcall startup(void)
 {
 	char line[128];
@@ -352,7 +656,16 @@ void __stdcall startup(void)
 	test_custom_types();
 	test_select_word();
 	test_tabs();
+	test_tabs();
 	test_edit_habits();
+	test_undo_text();
+	test_undo_selection();
+	test_undo_delete();
+	test_undo_code_keys();
+	test_undo_readonly_reload();
+	test_undo_ime();
+	test_undo_unbounded();
+	test_range_api();
 	sprintf(line, "code_edit_test: %d passed, %d failed\n", g_pass, g_fail);
 	out_(line);
 	ExitProcess(g_fail ? 1u : 0u);

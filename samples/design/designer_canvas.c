@@ -546,6 +546,8 @@ void d_nav_init(void)
 	d_recent_nav_refresh();
 	g_d.navEdit[0] = d_nav_leaf("dsn.nav.undo", DNA_UNDO, "撤销");
 	g_d.navEdit[1] = d_nav_leaf("dsn.nav.redo", DNA_REDO, "重做");
+	g_d.navEdit[0].shortcut = "Ctrl+Z";
+	g_d.navEdit[1].shortcut = "Ctrl+Y / Ctrl+Shift+Z";
 	g_d.navEdit[2] = d_nav_leaf("dsn.nav.dup", DNA_DUP, "复制组件");
 	g_d.navEdit[3] = d_nav_leaf("dsn.nav.del", DNA_DEL, "删除组件");
 	g_d.navEdit[4] = d_nav_leaf("dsn.nav.up", DNA_UP, "上移");
@@ -605,8 +607,8 @@ static void d_nav_do(int kind)
 	case DNA_GENERATE:
 	case DNA_GENALL: d_generate(); break;
 	case DNA_GENWIN: d_generate_window(); break;
-	case DNA_UNDO: d_undo_step(0); break;
-	case DNA_REDO: d_undo_step(1); break;
+	case DNA_UNDO: d_undo_command(0); break;
+	case DNA_REDO: d_undo_command(1); break;
 	case DNA_DUP: d_dup_node(); break;
 	case DNA_DEL: d_del_selected(); break;
 	case DNA_UP: d_move_node(0); break;
@@ -876,5 +878,6 @@ void d_draw_all(void)
 	Gfx_StrokeRoundRect(g, Ui_Rect(0.5f, 0.5f, g_d.app->w - 1.0f,
 		g_d.app->h - 1.0f), t->windowRadius - 0.5f, t->border, 1.0f);
 	d_draw_gen_preview();
+	d_code_completion_draw();
 }
 

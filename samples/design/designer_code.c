@@ -114,6 +114,147 @@ UiCodeEdit *d_code_edit(void)
 	return tb ? &tb->ce : NULL;
 }
 
+DCodeTab *d_code_active_tab(void)
+{
+	return d_tab_active();
+}
+
+static int d_code_c_source(const WCHAR *path)
+{
+	int n = path ? lstrlenW(path) : 0;
+	if (n < 3) return 0;
+	return lstrcmpiW(path + n - 2, L".c") == 0 ||
+		lstrcmpiW(path + n - 2, L".h") == 0;
+}
+
+static const UiCodeCandidate kCWords[] = {
+	{ L"auto", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"break", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"case", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"char", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"const", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"continue", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"default", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"do", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"double", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"else", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"enum", NULL, UI_CSYM_STRUCT, 0 },
+	{ L"extern", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"float", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"for", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"goto", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"if", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"inline", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"int", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"long", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"register", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"restrict", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"return", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"short", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"signed", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"sizeof", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"static", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"struct", NULL, UI_CSYM_STRUCT, 0 },
+	{ L"switch", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"typedef", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"union", NULL, UI_CSYM_UNION, 0 },
+	{ L"unsigned", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"void", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"volatile", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"while", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Alignas", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Alignof", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Atomic", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Bool", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Complex", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Generic", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Imaginary", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Noreturn", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Static_assert", NULL, UI_CSYM_TYPEDEF, 0 },
+	{ L"_Thread_local", NULL, UI_CSYM_TYPEDEF, 0 }
+};
+
+static int d_code_provider(void *user, UiCodeEdit *ce,
+	const wchar_t *prefix, int caret, const UiCodeCandidate **out, int cap)
+{
+	DCodeTab *tb = d_tab_active();
+	const UiCSymbol *symbols[UI_CODE_COMPLETION_MAX];
+	int i, n = 0, sn, wordN;
+	(void)user; (void)ce;
+	if (!tb || !d_code_c_source(tb->path) || cap <= 0) return 0;
+	wordN = (int)(sizeof(kCWords) / sizeof(kCWords[0]));
+	if (wordN > cap) wordN = cap;
+	sn = UiCSymbolIndex_Query(&tb->symbols, prefix, caret,
+		UI_CSYM_KIND_ALL, symbols, cap - wordN);
+	for (i = 0; i < sn && n < cap; i++) {
+		const UiCSymbol *s = symbols[i];
+		tb->candidates[n].name = s->name;
+		tb->candidates[n].signature = s->signature;
+		tb->candidates[n].kind = s->kind;
+		tb->candidates[n].flags = s->flags;
+		out[n] = &tb->candidates[n];
+		n++;
+	}
+	for (i = 0; n < cap && i < (int)(sizeof(kCWords) / sizeof(kCWords[0])); i++)
+		out[n++] = &kCWords[i];
+	return n;
+}
+
+void d_code_refresh_symbols(DCodeTab *tb, double nowMs, int force)
+{
+	unsigned rev;
+	if (!tb || !d_code_c_source(tb->path)) return;
+	rev = UiCodeEdit_TextRevision(&tb->ce);
+	if (!force && rev == tb->indexedRevision) return;
+	if (!force) {
+		if (tb->indexDeadline == 0.0) tb->indexDeadline = nowMs + 120.0;
+		if (tb->indexDeadline < 0.0 || nowMs < tb->indexDeadline) return;
+	}
+	if (UiCSymbolIndex_ParseWide(&tb->symbols, tb->ce.ta.text, tb->ce.ta.len)) {
+		tb->indexedRevision = rev;
+		tb->indexDeadline = 0.0;
+	} else {
+		tb->indexDeadline = -1.0;
+		d_status("C 符号索引刷新失败，保留上次结果");
+	}
+}
+
+void d_code_jump_symbol(int ordinal)
+{
+	DCodeTab *tb = d_tab_active();
+	const UiCSymbol *s;
+	int end;
+	if (!tb) return;
+	d_code_refresh_symbols(tb, UiFrame_Now(), 1);
+	s = UiCSymbolIndex_At(&tb->symbols, ordinal);
+	if (!s) return;
+	end = s->nameOffset + (int)lstrlenW(s->name);
+	UiCodeEdit_GotoOffset(&tb->ce, end);
+	tb->ce.ta.anchor = s->nameOffset;
+	tb->ce.caretGeomValid = 0;
+	g_d.symbolFocus = 0;
+	Ui_SetFocusId(&g_d.app->ui, tb->ce.ta.id);
+	UiApp_Invalidate(g_d.app);
+}
+
+static void d_tab_sync_dirty(DCodeTab *tb);
+
+void d_code_frame(double nowMs)
+{
+	DCodeTab *tb = d_tab_active();
+	if (!tb || !d_code_visible()) return;
+	d_tab_sync_dirty(tb);
+	d_code_refresh_symbols(tb, nowMs, 0);
+	UiCodeCompletion_Frame(&tb->completion, &g_d.app->ui, &tb->ce, nowMs);
+}
+
+void d_code_completion_draw(void)
+{
+	DCodeTab *tb = d_tab_active();
+	if (tb && d_code_visible())
+		UiCodeCompletion_Draw(&tb->completion, &g_d.app->ui);
+}
+
 static int d_tab_find(const WCHAR *path)
 {
 	int i;
@@ -128,9 +269,16 @@ static void d_tab_activate(int i)
 {
 	DCodeTab *tb;
 	if (i < 0 || i >= g_d.codeTabN) return;
+	if (g_d.codeTabSel != i) {
+		tb = d_tab_active();
+		if (tb) UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
+	}
 	g_d.codeTabSel = i;
 	g_d.codeOpen = 1;
 	tb = &g_d.codeTab[i];
+	d_code_refresh_symbols(tb, UiFrame_Now(), 1);
+	d_symbols_blur();
+	g_d.symbolSelected = 0;
 	Ui_SetFocusId(&g_d.app->ui, tb->ce.ta.id);
 	UiApp_Invalidate(g_d.app);
 }
@@ -141,6 +289,23 @@ static void d_tab_sync_dirty(DCodeTab *tb)
 		tb->ce.ta.changed = 0;
 		tb->dirty = 1;
 	}
+}
+
+int d_code_undo(int redo)
+{
+	DCodeTab *tb = d_tab_active();
+	UiCodeEdit *ce = tb ? &tb->ce : NULL;
+	int changed;
+	if (!ce) return 0;
+	UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
+	changed = redo ? UiCodeEdit_Redo(ce) : UiCodeEdit_Undo(ce);
+	if (changed) {
+		d_tab_sync_dirty(tb);
+		d_code_refresh_symbols(tb, UiFrame_Now(), 1);
+		d_status(redo ? "代码重做" : "代码撤销");
+		UiApp_Invalidate(g_d.app);
+	}
+	return changed;
 }
 
 static int d_tab_save(DCodeTab *tb)
@@ -175,6 +340,7 @@ static int d_tab_save(DCodeTab *tb)
 		return 0;
 	}
 	tb->dirty = 0;
+	d_code_refresh_symbols(tb, UiFrame_Now(), 1);
 	return 1;
 }
 
@@ -229,6 +395,8 @@ static int d_tab_confirm_close(DCodeTab *tb)
 
 static void d_tab_free(DCodeTab *tb)
 {
+	UiCodeCompletion_Shutdown(&tb->completion);
+	UiCSymbolIndex_Shutdown(&tb->symbols);
 	UiCodeEdit_Shutdown(&tb->ce);
 	HeapFree(GetProcessHeap(), 0, tb->path);
 	ZeroMemory(tb, sizeof(*tb));
@@ -298,7 +466,11 @@ static void d_code_open_ex(const WCHAR *path, int line, const char *title,
 		return;
 	}
 	tb = &g_d.codeTab[g_d.codeTabN];
-	UiCodeEdit_Init(&tb->ce, Ui_IdIndex("dsn.code", g_d.codeIdSeq++, 0, 0));
+	UiCodeEdit_Init(&tb->ce, Ui_IdIndex("dsn.code", g_d.codeIdSeq, 0, 0));
+	UiCSymbolIndex_Init(&tb->symbols);
+	UiCodeCompletion_Init(&tb->completion,
+		Ui_IdIndex("dsn.completion", g_d.codeIdSeq, 0, 0));
+	g_d.codeIdSeq++;
 	UiCodeEdit_AttachIme(&tb->ce, &g_d.app->ime);
 	UiCodeEdit_SetShowGutter(&tb->ce, 1);
 	UiCodeEdit_SetSyntax(&tb->ce, 1);
@@ -308,10 +480,13 @@ static void d_code_open_ex(const WCHAR *path, int line, const char *title,
 	if (line > 0) UiCodeEdit_GotoLine(&tb->ce, line);
 	tb->path = d_wstrdup(path);
 	if (!tb->path) {
+		UiCodeCompletion_Shutdown(&tb->completion);
+		UiCSymbolIndex_Shutdown(&tb->symbols);
 		UiCodeEdit_Shutdown(&tb->ce);
 		d_error("内存不足");
 		return;
 	}
+	UiCodeCompletion_Attach(&tb->completion, &g_d.pm, d_code_provider, NULL);
 	if (title && title[0])
 		snprintf(tb->title, sizeof(tb->title), "%s%s", title,
 			editable ? "" : " (生成)");
@@ -322,9 +497,13 @@ static void d_code_open_ex(const WCHAR *path, int line, const char *title,
 	}
 	tb->dirty = 0;
 	tb->editable = editable;
+	d_code_refresh_symbols(tb, UiFrame_Now(), 1);
 	g_d.codeTabN++;
 	g_d.codeTabSel = g_d.codeTabN - 1;
 	g_d.codeOpen = 1;
+	g_d.leftPage = 2;
+	d_symbols_blur();
+	g_d.symbolSelected = 0;
 	ce = &tb->ce;
 	Ui_SetFocusId(&g_d.app->ui, ce->ta.id);
 	UiApp_Invalidate(g_d.app);
@@ -402,6 +581,19 @@ void d_code_init(void)
 	UiCodeEdit_SetShowGutter(&g_d.codeOut, 1);
 	g_d.codeOutReady = 1;
 	g_d.codeReady = 1;
+	UiInput_Init(&g_d.symbolForm, &g_d.app->ui, &g_d.app->ime);
+	UiInput_Add(&g_d.symbolForm, Ui_Id("dsn.symbol.search", 0, 0),
+		0, 0, NULL, L"搜索名称或签名");
+	UiButtonGroup_Init(&g_d.symbolFilter, Ui_Id("dsn.symbol.filter", 0, 0),
+		UI_BG_SINGLE, 2);
+	UiButtonGroup_SetSelected(&g_d.symbolFilter, 0);
+	UiScrollView_Init(&g_d.symbolScroll, Ui_Id("dsn.symbol.scroll", 0, 0),
+		&(UiScrollConfig){ 54.0f, 0.0f, 0.0f, 0.0f, 0, 0.55f, 40.0f, 0, 800.0f, 150.0f },
+		&(UiScrollbarStyle){ 0 });
+	UiScrollLayout_Init(&g_d.symbolLayout, NULL, 0);
+	g_d.symbolListId = Ui_Id("dsn.symbol.list", 0, 0);
+	g_d.symbolSelected = -1;
+	g_d.symbolFocus = 0;
 }
 
 void d_code_shutdown(void)
@@ -425,15 +617,27 @@ void d_code_shutdown(void)
 	g_d.buildLogLen = g_d.buildLogCap = 0;
 	g_d.codeOpen = 0;
 	g_d.codeReady = 0;
+	UiInput_Shutdown(&g_d.symbolForm);
+	HeapFree(GetProcessHeap(), 0, g_d.symbolMap);
+	g_d.symbolMap = NULL;
+	g_d.symbolMapCap = g_d.symbolCount = 0;
 }
 
 void d_code_close(void)
 {
 	UiCodeEdit *ce;
+	DCodeTab *tb;
 	if (!g_d.codeReady) return;
 	ce = d_code_edit();
+	tb = d_tab_active();
+	if (tb) UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
 	if (ce && g_d.app->ui.focusId == ce->ta.id)
 		Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
+	if (g_d.app->ui.focusId == g_d.symbolListId ||
+	    g_d.app->ui.focusId == g_d.symbolForm.fields[0].id) {
+		g_d.symbolForm.focus = -1;
+		Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
+	}
 	g_d.codeOpen = 0;  /* 只关编辑区; 输出栏独立开关 */
 	if (g_d.app) UiApp_Invalidate(g_d.app);
 }
@@ -476,7 +680,10 @@ void d_code_reload(void)
 	int i, skipped = 0;
 	char *text;
 	int len;
+	DCodeTab *tb;
 	if (!g_d.codeReady) return;
+	tb = d_tab_active();
+	if (tb) UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
 	for (i = 0; i < g_d.codeTabN; i++) {
 		DCodeTab *tb = &g_d.codeTab[i];
 		int line;
@@ -487,9 +694,11 @@ void d_code_reload(void)
 		line = UiCodeEdit_CaretLine(&tb->ce);
 		text = d_read_utf8(tb->path, &len);
 		if (!text) continue;
+		UiCodeCompletion_Dismiss(&tb->completion, &g_d.app->ui);
 		UiCodeEdit_SetTextUtf8(&tb->ce, text);
 		HeapFree(GetProcessHeap(), 0, text);
 		UiCodeEdit_GotoLine(&tb->ce, line);
+		d_code_refresh_symbols(tb, UiFrame_Now(), 1);
 	}
 	if (skipped) d_status("有未保存的代码标签，未刷新");
 	UiApp_Invalidate(g_d.app);
@@ -503,6 +712,7 @@ void d_code_toggle(void)
 		d_code_close();
 		return;
 	}
+	g_d.leftPage = 2;
 	if (g_d.codeTabN > 0) {
 		if (g_d.codeTabSel < 0) g_d.codeTabSel = 0;
 		d_tab_activate(g_d.codeTabSel);
@@ -1198,6 +1408,7 @@ void d_draw_code(void)
 		DCodeTab *tb = d_tab_active();
 		if (tb) tb->dirty = 1;
 	}
+	d_code_frame(UiFrame_Now());
 }
 
 void d_draw_output(void)
