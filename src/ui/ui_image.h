@@ -26,7 +26,8 @@ enum {
 	UI_IMG_FIT_CONTAIN = 0,   /* 留白缩放: 等比完整显示 (默认) */
 	UI_IMG_FIT_COVER,         /* 剪裁缩放: 等比填满, 超出部分裁掉 */
 	UI_IMG_FIT_STRETCH,       /* 拉伸到矩形 (不保持比例) */
-	UI_IMG_FIT_NONE           /* 原始像素: 1 图素 = 1 物理像素, 超出部分裁剪 */
+	UI_IMG_FIT_NONE,          /* 原始像素: 1 图素 = 1 物理像素, 超出部分裁剪 */
+	UI_IMG_FIT_TILE           /* 平铺: 原点为组件左上角, 超出部分裁剪 */
 };
 
 /* 对齐锚点: 留白/裁剪的取景位置 (3x3) */
@@ -48,7 +49,8 @@ enum {
 	UI_IMG_E_DECODE = -1,
 	UI_IMG_E_FILE = -2,
 	UI_IMG_E_OOM = -3,
-	UI_IMG_E_PARAM = -4
+	UI_IMG_E_PARAM = -4,
+	UI_IMG_E_SVG = -5
 };
 
 /* 返回 1: 已同步给出字节 (组件 free() 释放); 0: 异步, 稍后 UiImage_SetBytes;
@@ -69,6 +71,10 @@ void UiImage_SetFit(UiImage *img, int fit);
 void UiImage_SetAnchor(UiImage *img, int anchor);
 /* 留白底色 (0xAARRGGBB, alpha=0 表示不铺底), 默认透明 */
 void UiImage_SetBackground(UiImage *img, GfxColor color);
+/* 圆角裁剪 (DIP), 0 = 不裁剪 */
+void UiImage_SetRadius(UiImage *img, float radius);
+/* 1=绘制 loading/空/错误占位 (默认), 0=只画图片本体 */
+void UiImage_SetChrome(UiImage *img, int on);
 void UiImage_SetProvider(UiImage *img, UiImageFetchFn fn, void *user);
 
 int  UiImage_LoadUrl(UiImage *img, const char *url);
@@ -82,6 +88,11 @@ int UiImage_Busy(const UiImage *img);
 /* 解码后的像素尺寸 (READY 前为 0) */
 int UiImage_PixelWidth(const UiImage *img);
 int UiImage_PixelHeight(const UiImage *img);
+/* SVG 矢量: 1 = 当前内容是矢量, 0 = 位图/未就绪 */
+int UiImage_IsVector(const UiImage *img);
+/* 内在尺寸 (位图为像素, SVG 为 viewBox 单位; 未就绪为 0) */
+float UiImage_IntrinsicWidth(const UiImage *img);
+float UiImage_IntrinsicHeight(const UiImage *img);
 /* 解码后的位图 (READY 前为 NULL; 借用, 归 UiImage 所有) */
 GfxBitmap *UiImage_Bitmap(const UiImage *img);
 const char *UiImage_StrError(int err);

@@ -32,16 +32,44 @@ static int icon_utf8(uint32_t cp, char out[5])
 	return 0;
 }
 
+int UiIcon_Ready(const UiIcon *icon)
+{
+	if (!icon) return 0;
+	if (icon->kind == UI_ICON_GLYPH) return icon->font != NULL;
+	if (icon->kind == UI_ICON_SVG) return Gfx_SvgReady(icon->svg);
+	return 0;
+}
+
 void UiIcon_Draw(UiContext *ui, const UiIcon *icon, UiRect rc,
 	UiColor tint, int enabled)
 {
 	char utf8[5];
 	UiTheme *t;
-	if (!ui || !ui->gfx || !icon || icon->kind != UI_ICON_GLYPH || !icon->font)
-		return;
+	if (!ui || !ui->gfx || !icon) return;
 	if (rc.w <= 0.0f || rc.h <= 0.0f) return;
-	if (!icon_utf8(icon->codepoint, utf8)) return;
 	t = ui->theme;
+	if (icon->kind == UI_ICON_SVG) {
+		GfxRect dst = rc;
+		float sw = 0.0f, sh = 0.0f;
+		if (!icon->svg || !Gfx_SvgReady(icon->svg)) return;
+		Gfx_SvgSize(icon->svg, &sw, &sh);
+		if (sw > 0.0f && sh > 0.0f) {
+			float s = rc.w / sw;
+			float sy = rc.h / sh;
+			if (sy < s) s = sy;
+			dst.w = sw * s;
+			dst.h = sh * s;
+			dst.x = rc.x + (rc.w - dst.w) * 0.5f;
+			dst.y = rc.y + (rc.h - dst.h) * 0.5f;
+		}
+		if (!enabled && t) tint = t->btnDisabledText;
+		else if (!tint && t) tint = t->text;
+		if (tint) Gfx_SvgSetTint(ui->gfx, icon->svg, tint);
+		Gfx_SvgDraw(ui->gfx, icon->svg, dst);
+		return;
+	}
+	if (icon->kind != UI_ICON_GLYPH || !icon->font) return;
+	if (!icon_utf8(icon->codepoint, utf8)) return;
 	if (!enabled && t) tint = t->btnDisabledText;
 	else if (!tint && t) tint = t->text;
 	Gfx_Text(ui->gfx, icon->font, utf8, rc, tint,

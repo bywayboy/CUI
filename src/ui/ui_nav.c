@@ -381,7 +381,7 @@ static float nav_root_item_w(const UiNavBar *nav, UiContext *ui,
 	float w;
 	if (nav_is_divider(it)) return NAV_DIV_H;
 	w = nav->style.padX * 2.0f;
-	if (it->icon.codepoint)
+	if (UiIcon_Ready(&it->icon))
 		w += nav->style.iconSize + nav->style.iconGap;
 	w += Gfx_TextWidth(ui->gfx, ui->theme->fBody,
 		it->label ? it->label : "");
@@ -405,7 +405,7 @@ static float nav_panel_w(const UiNavBar *nav, UiContext *ui,
 		float need;
 		if (nav_is_divider(it)) continue;
 		need = nav->style.panelPadX * 2.0f + 10.0f;
-		if (it->icon.codepoint)
+		if (UiIcon_Ready(&it->icon))
 			need += nav->style.iconSize + nav->style.iconGap;
 		need += Gfx_TextWidth(ui->gfx, ui->theme->fBody,
 			it->label ? it->label : "");
@@ -462,9 +462,9 @@ static void nav_icon_draw(UiContext *ui, const UiNavItem *it, UiRect rc,
 	UiColor tint, int enabled)
 {
 	UiIcon icon;
-	if (!it || !it->icon.codepoint || !ui->theme) return;
+	if (!it || !ui->theme || !UiIcon_Ready(&it->icon)) return;
 	icon = it->icon;
-	if (!icon.font) icon.font = ui->theme->fIcon;
+	if (icon.kind == UI_ICON_GLYPH && !icon.font) icon.font = ui->theme->fIcon;
 	UiIcon_Draw(ui, &icon, rc, tint, enabled);
 }
 
@@ -565,7 +565,7 @@ static void nav_draw_root_item(UiNavBar *nav, UiPopupManager *pm, UiContext *ui,
 		}
 	}
 
-	if (it->icon.codepoint) {
+	if (UiIcon_Ready(&it->icon)) {
 		iconW = s->iconSize;
 		gapW = s->iconGap;
 	}
@@ -951,7 +951,7 @@ static int nav_draw_panel(UiNavBar *nav, UiPopupManager *pm, UiContext *ui,
 
 			lw = 0.0f;
 			ir = nav_empty();
-			if (it->icon.codepoint) {
+			if (UiIcon_Ready(&it->icon)) {
 				ir = Ui_Rect(row.x + s->panelPadX,
 					row.y + (row.h - s->iconSize) * 0.5f,
 					s->iconSize, s->iconSize);

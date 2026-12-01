@@ -157,7 +157,7 @@ static int tab_find_last(const UiTabBar *tb, int enabled)
 
 static float tab_icon_size(const UiIcon *icon)
 {
-	return (icon && icon->kind == UI_ICON_GLYPH && icon->font) ? 16.0f : 0.0f;
+	return UiIcon_Ready(icon) ? 16.0f : 0.0f;
 }
 
 /* textW < 0 = 自行测量; 有缓存时传宽度, 避免每帧重复 DWrite 测量. */

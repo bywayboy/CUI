@@ -31,6 +31,8 @@ struct UiImage {
 
 	GfxBitmap *bmp;
 	int bw, bh;
+	GfxSvg *svg;             /* SVG 矢量: 与 bmp 二选一 */
+	float svgW, svgH;
 	int gfxGen;              /* 设备级代际 (surface resize 不触发重建) */
 
 	unsigned char *src;      /* 编码字节 (设备丢失时重建) */
@@ -44,6 +46,8 @@ struct UiImage {
 	IWICImagingFactory *wic;
 	UiContext *ui;
 	int needDecode;          /* 首帧前 Gfx 未就绪: 等绘制时再解码 */
+	float radius;
+	int chrome;              /* 1=绘制 loading/空/错误占位 */
 };
 
 static char *dupstr_(const char *s)
@@ -79,6 +83,25 @@ static int starts_with_i_(const char *s, const char *prefix)
 	return 1;
 }
 
+static int img_is_svg_(const unsigned char *p, int n)
+{
+	int i, lim;
+	if (!p || n < 5) return 0;
+	lim = n < 1024 ? n : 1024;
+	for (i = 0; i + 4 <= lim; i++) {
+		if (p[i] != '<') continue;
+		if ((p[i + 1] == 's' || p[i + 1] == 'S') &&
+			(p[i + 2] == 'v' || p[i + 2] == 'V') &&
+			(p[i + 3] == 'g' || p[i + 3] == 'G')) {
+			unsigned char c = p[i + 4];
+			if (c == '>' || c == '/' || c == ' ' || c == '\t' ||
+				c == '\r' || c == '\n')
+				return 1;
+		}
+	}
+	return 0;
+}
+
 static void img_invalidate_(UiImage *img)
 {
 	if (img && img->ui) Ui_ContextInvalidate(img->ui, img->rc);
@@ -101,6 +124,11 @@ static void img_reset_(UiImage *img)
 		Gfx_DestroyBitmap(img->gfx, img->bmp);
 		img->bmp = NULL;
 	}
+	if (img->svg) {
+		Gfx_SvgDestroy(img->gfx, img->svg);
+		img->svg = NULL;
+	}
+	img->svgW = img->svgH = 0.0f;
 	if (img->src) { free(img->src); img->src = NULL; }
 	img->srcLen = 0;
 	if (img->source) { free(img->source); img->source = NULL; }
@@ -118,6 +146,7 @@ const char *UiImage_StrError(int err)
 	case UI_IMG_E_FILE: return "file read failed";
 	case UI_IMG_E_OOM: return "out of memory";
 	case UI_IMG_E_PARAM: return "bad parameter";
+	case UI_IMG_E_SVG: return "svg unavailable";
 	default: return UiNet_StrError(err);
 	}
 }
@@ -125,6 +154,43 @@ const char *UiImage_StrError(int err)
 /* ── WIC 解码 ───────────────────────────────────────────────────────── */
 
 #define REL_(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)
+
+static int img_decode_svg_(UiImage *img, int rebuild)
+{
+	GfxSvg *svg;
+	float w = 0.0f, h = 0.0f;
+	if (!Gfx_SvgAvailable(img->gfx)) {
+		img->state = UI_IMG_ERROR;
+		img->error = UI_IMG_E_SVG;
+		return 0;
+	}
+	svg = Gfx_SvgCreate(img->gfx, img->src, img->srcLen, 0);
+	if (!svg) {
+		img->state = UI_IMG_ERROR;
+		img->error = UI_IMG_E_SVG;
+		img->needDecode = 0;
+		Log_Write("[img] svg parse failed (%d bytes)", img->srcLen);
+		img_invalidate_(img);
+		return 0;
+	}
+	if (img->svg) Gfx_SvgDestroy(img->gfx, img->svg);
+	if (img->bmp) {
+		Gfx_DestroyBitmap(img->gfx, img->bmp);
+		img->bmp = NULL;
+	}
+	img->bw = img->bh = 0;
+	img->svg = svg;
+	Gfx_SvgSize(svg, &w, &h);
+	img->svgW = w;
+	img->svgH = h;
+	img->gfxGen = Gfx_DeviceGeneration(img->gfx);
+	img->state = UI_IMG_READY;
+	img->error = 0;
+	img->needDecode = 0;
+	if (!rebuild) img->readyAt = (uint64_t)UiFrame_Now();
+	img_invalidate_(img);
+	return 1;
+}
 
 static int img_decode_(UiImage *img, int rebuild)
 {
@@ -138,12 +204,14 @@ static int img_decode_(UiImage *img, int rebuild)
 	HRESULT hr;
 	int ok = 0;
 
-	if (!img || !img->wic || !img->src || img->srcLen <= 0) return 0;
+	if (!img || !img->src || img->srcLen <= 0) return 0;
 	if (!Gfx_Ready(img->gfx)) {
 		img->state = UI_IMG_LOADING;
 		img->needDecode = 1;
 		return 0;
 	}
+	if (img_is_svg_(img->src, img->srcLen)) return img_decode_svg_(img, rebuild);
+	if (!img->wic) return 0;
 
 	hr = img->wic->lpVtbl->CreateStream(img->wic, &stream);
 	if (FAILED(hr) || !stream) goto done;
@@ -348,6 +416,8 @@ int UiImage_SetBytes(UiImage *img, const void *bytes, int len)
 	if (!img || !bytes || len <= 0) return 0;
 	if (img->reqId && img->net) { UiHttp_Cancel(img->net, img->reqId); img->reqId = 0; }
 	if (img->bmp) { Gfx_DestroyBitmap(img->gfx, img->bmp); img->bmp = NULL; }
+	if (img->svg) { Gfx_SvgDestroy(img->gfx, img->svg); img->svg = NULL; }
+	img->svgW = img->svgH = 0.0f;
 	if (img->src) free(img->src);
 	img->src = (unsigned char *)malloc((size_t)len);
 	if (!img->src) { img->srcLen = 0; img_set_error_(img, UI_IMG_E_OOM); return 0; }
@@ -378,6 +448,7 @@ UiImage *UiImage_Create(Gfx *gfx, UiNet *net)
 	img->fit = UI_IMG_FIT_CONTAIN;
 	img->anchor = UI_IMG_ANCHOR_MC;
 	img->bg = 0;
+	img->chrome = 1;
 	img->state = UI_IMG_IDLE;
 	hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
 		&IID_IWICImagingFactory, (void **)&img->wic);
@@ -420,6 +491,17 @@ void UiImage_SetBackground(UiImage *img, GfxColor color)
 	if (img) img->bg = color;
 }
 
+void UiImage_SetRadius(UiImage *img, float radius)
+{
+	if (!img) return;
+	img->radius = radius > 0.0f ? radius : 0.0f;
+}
+
+void UiImage_SetChrome(UiImage *img, int on)
+{
+	if (img) img->chrome = on ? 1 : 0;
+}
+
 void UiImage_SetProvider(UiImage *img, UiImageFetchFn fn, void *user)
 {
 	if (!img) return;
@@ -444,12 +526,33 @@ int UiImage_LastError(const UiImage *img)
 
 int UiImage_PixelWidth(const UiImage *img)
 {
-	return (img && img->state == UI_IMG_READY) ? img->bw : 0;
+	if (!img || img->state != UI_IMG_READY) return 0;
+	if (img->svg) return (int)(img->svgW + 0.5f);
+	return img->bw;
 }
 
 int UiImage_PixelHeight(const UiImage *img)
 {
-	return (img && img->state == UI_IMG_READY) ? img->bh : 0;
+	if (!img || img->state != UI_IMG_READY) return 0;
+	if (img->svg) return (int)(img->svgH + 0.5f);
+	return img->bh;
+}
+
+int UiImage_IsVector(const UiImage *img)
+{
+	return img && img->state == UI_IMG_READY && img->svg ? 1 : 0;
+}
+
+float UiImage_IntrinsicWidth(const UiImage *img)
+{
+	if (!img || img->state != UI_IMG_READY) return 0.0f;
+	return img->svg ? img->svgW : (float)img->bw;
+}
+
+float UiImage_IntrinsicHeight(const UiImage *img)
+{
+	if (!img || img->state != UI_IMG_READY) return 0.0f;
+	return img->svg ? img->svgH : (float)img->bh;
 }
 
 GfxBitmap *UiImage_Bitmap(const UiImage *img)
@@ -475,26 +578,33 @@ static GfxRect fit_rect_(UiImage *img, GfxRect box)
 	float w, h;
 	float ex, ey;
 	int ax, ay;
-	int iw, ih, fit, anchor;
+	float iw, ih;
+	int fit, anchor;
 	GfxRect r;
 
-	iw = img->bw;
-	ih = img->bh;
+	if (img->svg) {
+		iw = img->svgW;
+		ih = img->svgH;
+	} else {
+		iw = (float)img->bw;
+		ih = (float)img->bh;
+	}
 	fit = img->fit;
 	anchor = img->anchor;
-	if (iw <= 0 || ih <= 0) return box;
-	if (fit == UI_IMG_FIT_STRETCH) return box;
+	if (iw <= 0.0f || ih <= 0.0f) return box;
+	if (fit == UI_IMG_FIT_STRETCH || fit == UI_IMG_FIT_TILE) return box;
 	if (fit == UI_IMG_FIT_CONTAIN) {
-		float sx = box.w / (float)iw;
-		float sy = box.h / (float)ih;
+		float sx = box.w / iw;
+		float sy = box.h / ih;
 		s = sx < sy ? sx : sy;
 	} else if (fit == UI_IMG_FIT_COVER) {
-		float sx = box.w / (float)iw;
-		float sy = box.h / (float)ih;
+		float sx = box.w / iw;
+		float sy = box.h / ih;
 		s = sx > sy ? sx : sy;
 	} else {
-		/* NONE: 1 图素 = 1 物理像素 (有 Context 时按 DPI 折算成 DIP) */
-		s = (img->ui && img->ui->scale > 0.0f) ? 1.0f / img->ui->scale : 1.0f;
+		/* NONE: 位图 1 图素 = 1 物理像素; SVG 1 单位 = 1 DIP. */
+		if (img->svg) s = 1.0f;
+		else s = (img->ui && img->ui->scale > 0.0f) ? 1.0f / img->ui->scale : 1.0f;
 	}
 	w = iw * s;
 	h = ih * s;
@@ -509,6 +619,28 @@ static GfxRect fit_rect_(UiImage *img, GfxRect box)
 	r.w = w;
 	r.h = h;
 	return r;
+}
+
+static void img_tile_(UiImage *img, GfxRect box, float tw, float th)
+{
+	int nx, ny, x, y, drawn = 0;
+	if (tw <= 0.0f || th <= 0.0f) return;
+	nx = (int)((box.w + tw - 0.01f) / tw);
+	ny = (int)((box.h + th - 0.01f) / th);
+	if (nx < 1) nx = 1;
+	if (ny < 1) ny = 1;
+	for (y = 0; y < ny; y++) {
+		for (x = 0; x < nx; x++) {
+			GfxRect dst;
+			if (drawn++ >= 512) return;   /* 异常尺寸兜底 */
+			dst.x = box.x + (float)x * tw;
+			dst.y = box.y + (float)y * th;
+			dst.w = tw;
+			dst.h = th;
+			if (img->svg) Gfx_SvgDraw(img->gfx, img->svg, dst);
+			else Gfx_DrawBitmap(img->gfx, img->bmp, dst);
+		}
+	}
 }
 
 void UiImage_Draw(UiImage *img, const UiTheme *t)
@@ -530,37 +662,77 @@ void UiImage_Draw(UiImage *img, const UiTheme *t)
 	if (img->state == UI_IMG_READY) {
 		/* 设备丢失: 用保留的编码字节就地重建 */
 		if (img->gfxGen != Gfx_DeviceGeneration(img->gfx)) {
+			if (img->svg) {
+				Gfx_SvgDestroy(img->gfx, img->svg);
+				img->svg = NULL;
+				img->svgW = img->svgH = 0.0f;
+			}
 			if (img->bmp) {
 				Gfx_DestroyBitmap(img->gfx, img->bmp);
 				img->bmp = NULL;
 			}
 			if (!img_decode_(img, 1) && img->state != UI_IMG_READY)
-				img_set_error_(img, UI_IMG_E_DECODE);
+				img->state = UI_IMG_ERROR;
 		}
-		if (img->state == UI_IMG_READY && img->bmp) {
+		if (img->state == UI_IMG_READY && (img->bmp || img->svg)) {
 			GfxRect dst = fit_rect_(img, rc);
-			int clip;
+			float tw = 0.0f, th = 0.0f;
+			int clip, round;
 			now = UiFrame_Now();
 			alpha = (float)((now - (double)img->readyAt) / IMG_FADE_MS);
 			if (alpha < 0.0f) alpha = 0.0f;
 			if (alpha > 1.0f) alpha = 1.0f;
-			/* 留白底色: CONTAIN/NONE 时填充未覆盖区域 */
-			if ((img->bg >> 24) != 0)
-				Gfx_FillRect(img->gfx, rc, img->bg);
-			if (alpha < 0.999f) Gfx_PushAlpha(img->gfx, alpha);
-			/* 任何超出组件矩形的模式 (COVER/NONE) 都裁剪, 不允许画出边界 */
-			clip = dst.x < rc.x - 0.5f || dst.y < rc.y - 0.5f ||
+			if (img->fit == UI_IMG_FIT_TILE) {
+				if (img->svg) {
+					tw = img->svgW;
+					th = img->svgH;
+				} else {
+					float s = (img->ui && img->ui->scale > 0.0f)
+						? 1.0f / img->ui->scale : 1.0f;
+					tw = (float)img->bw * s;
+					th = (float)img->bh * s;
+				}
+				if (tw < 1.0f) tw = 1.0f;
+				if (th < 1.0f) th = 1.0f;
+			}
+			/* 任何超出组件矩形的模式 (COVER/NONE/TILE) 都裁剪, 不允许画出边界 */
+			clip = img->fit == UI_IMG_FIT_TILE ||
+				dst.x < rc.x - 0.5f || dst.y < rc.y - 0.5f ||
 				dst.x + dst.w > rc.x + rc.w + 0.5f ||
 				dst.y + dst.h > rc.y + rc.h + 0.5f;
-			if (clip) Gfx_PushClip(img->gfx, rc);
-			Gfx_DrawBitmap(img->gfx, img->bmp, dst);
-			if (clip) Gfx_PopClip(img->gfx);
+			round = img->radius > 0.0f;
+			if (alpha < 0.999f) Gfx_PushAlpha(img->gfx, alpha);
+			if (round) Gfx_PushRoundClip(img->gfx, rc, img->radius);
+			else if (clip) Gfx_PushClip(img->gfx, rc);
+			/* 留白底色: CONTAIN/NONE 时填充未覆盖区域 */
+			if ((img->bg >> 24) != 0) {
+				if (round) Gfx_FillRoundRect(img->gfx, rc, img->radius, img->bg);
+				else Gfx_FillRect(img->gfx, rc, img->bg);
+			}
+			if (img->fit == UI_IMG_FIT_TILE)
+				img_tile_(img, rc, tw, th);
+			else if (img->svg)
+				Gfx_SvgDraw(img->gfx, img->svg, dst);
+			else
+				Gfx_DrawBitmap(img->gfx, img->bmp, dst);
+			if (round) Gfx_PopRoundClip(img->gfx);
+			else if (clip) Gfx_PopClip(img->gfx);
 			if (alpha < 0.999f) {
 				Gfx_PopAlpha(img->gfx);
 				img_dirty_(img);        /* 淡入继续出帧 */
 			}
 			return;
 		}
+	}
+
+	if (!img->chrome) {
+		if ((img->bg >> 24) != 0) {
+			if (img->radius > 0.0f)
+				Gfx_FillRoundRect(img->gfx, rc, img->radius, img->bg);
+			else
+				Gfx_FillRect(img->gfx, rc, img->bg);
+		}
+		return;
 	}
 
 	if (img->state == UI_IMG_LOADING) {

@@ -167,6 +167,9 @@ typedef struct Gallery {
 		int sel;                /* 选中 glyph (kMdl2Icons 下标), -1 = 无 */
 		char lastQuery[48];
 		int lastZone;
+		GfxSvg *svgIc[3];
+		int svgTried;
+		UiTabBar svgTabs;
 	} icon;
 
 	/* Input */
@@ -356,7 +359,8 @@ typedef struct Gallery {
 	/* Image */
 	struct {
 		UiImage *img;
-		UiButtonGroup fit;
+		UiButtonGroup fit, src;
+		UiSlider size, radius;
 		int anchor;
 		UiCheckbox bg;
 	} img;
@@ -1515,6 +1519,20 @@ static void icon_refilter(Gallery *g, const char *q)
 	lstrcpynA(g->icon.lastQuery, q, (int)sizeof(g->icon.lastQuery));
 }
 
+static const char kSvgIconHeart[] =
+	"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">"
+	"<path fill=\"#000000\" d=\"M12 21C8 17 3 14 3 9A4.5 4.5 0 0 1 12 7"
+	"A4.5 4.5 0 0 1 21 9C21 14 16 17 12 21Z\"/></svg>";
+static const char kSvgIconStar[] =
+	"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">"
+	"<path fill=\"#000000\" d=\"M12 2 15 9 22 9 16.5 13.5 18.5 21"
+	" 12 16.5 5.5 21 7.5 13.5 2 9 9 9Z\"/></svg>";
+static const char kSvgIconBell[] =
+	"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">"
+	"<path fill=\"#000000\" d=\"M12 2C8.7 2 6 4.7 6 8V13L4 16H20L18 13V8"
+	"C18 4.7 15.3 2 12 2Z\"/>"
+	"<path fill=\"#000000\" d=\"M9.5 18A2.5 2.5 0 0 0 14.5 18Z\"/></svg>";
+
 static void icon_init(Gallery *g)
 {
 	UiScrollConfig icfg = UiScrollConfig_Desktop();
@@ -1532,9 +1550,32 @@ static void icon_init(Gallery *g)
 	UiInput_Init(&g->icon.form, &g->app->ui, &g->app->ime);
 	g->icon.search = UiInput_Add(&g->icon.form, Ui_Id("gl.icon.q", 0, 0),
 		40, 0, NULL, L"搜索名称 / 码点 (camera / e713)");
+	UiTabBar_Init(&g->icon.svgTabs, Ui_Id("gl.icon.svgtab", 0, 0), 3);
+	UiTabBar_SetSelected(&g->icon.svgTabs, 0);
 	g->icon.sel = -1;
 	g->icon.lastZone = -1;            /* 首帧必重过滤 (与初始 0 不同) */
 	icon_refilter(g, "");
+}
+
+static void icon_svg_ensure(Gallery *g)
+{
+	if (g->icon.svgTried) return;
+	g->icon.svgTried = 1;
+	g->icon.svgIc[0] = Gfx_SvgCreate(g->app->gfx, kSvgIconHeart,
+		(int)sizeof(kSvgIconHeart) - 1, 1);
+	g->icon.svgIc[1] = Gfx_SvgCreate(g->app->gfx, kSvgIconStar,
+		(int)sizeof(kSvgIconStar) - 1, 1);
+	g->icon.svgIc[2] = Gfx_SvgCreate(g->app->gfx, kSvgIconBell,
+		(int)sizeof(kSvgIconBell) - 1, 1);
+}
+
+static void icon_shutdown(Gallery *g)
+{
+	int i;
+	for (i = 0; i < 3; i++) {
+		Gfx_SvgDestroy(g->app->gfx, g->icon.svgIc[i]);
+		g->icon.svgIc[i] = NULL;
+	}
 }
 
 static UiColor icon_tint(Gallery *g)
@@ -1561,6 +1602,8 @@ static void icon_demo(Gallery *g, UiRect rc)
 	int i, cols, rows, tipMatched = 0;
 	float tileW, tileH = 72.0f, rowGap = 8.0f, contentH;
 
+	icon_svg_ensure(g);
+
 	/* 搜索文本 / 分区变化时重过滤, 并把滚动复位到顶部 */
 	Edit_TextUtf8(UiInput_Edit(&g->icon.form, g->icon.search), q,
 		(int)sizeof(q));
@@ -1586,6 +1629,45 @@ static void icon_demo(Gallery *g, UiRect rc)
 	UiButtonGroup_Draw(ui, &g->icon.zone, Ui_StackTakeFill(&bar),
 		kIconZoneLabels, NULL, NULL, 1);
 	if (g->icon.zone.changed) UiApp_Invalidate(app);
+	Ui_StackSkip(&col, 8.0f);
+
+	/* SVG 矢量图标: 按钮 + TabBar 共用同一套 GfxSvg 文档 */
+	{
+		static const char *const kSvgTabLabels[3] = {
+			"收藏", "评分", "提醒"
+		};
+		UiButtonStyle bs = UiButtonStyle_Make(UI_BTYPE_DEFAULT,
+			UI_BAPPEAR_SOLID, UI_BSHAPE_RECT, 0);
+		UiIcon svgIcons[3];
+		UiRect row = Ui_StackTake(&col, 58.0f);
+		int k;
+		Gfx_FillRoundRect(gfx, row, 10.0f,
+			Ui_ColorAlpha(t->primary.base, 10));
+		Gfx_StrokeRoundRect(gfx, row, 10.0f,
+			Ui_ColorAlpha(t->primary.base, 40), 1.0f);
+		Gfx_Text(gfx, t->fSmall, "SVG 矢量图标 (24x24, 单色 tint)",
+			Ui_Rect(row.x + 14.0f, row.y, 210.0f, row.h),
+			t->text2, GFX_TEXT_VCENTER);
+		for (k = 0; k < 3; k++) {
+			UiRect br = Ui_Rect(row.x + 226.0f + (float)k * 42.0f,
+				row.y + 11.0f, 36.0f, 36.0f);
+			svgIcons[k] = UiIcon_Svg(g->icon.svgIc[k]);
+			if (Ui_IconButton(ui, Ui_IdIndex("gl.icon.svgbtn", k, 0, 0),
+				br, &svgIcons[k], &bs, !g->icon.disabled.checked)) {
+				wsprintfA(buf, "SVG 图标按钮 #%d 点击", k + 1);
+				set_status(g, buf);
+			}
+		}
+		UiTabBar_DrawEx(&g->icon.svgTabs, ui,
+			Ui_Rect(row.x + row.w - 246.0f, row.y + 12.0f, 234.0f, 34.0f),
+			kSvgTabLabels, svgIcons, NULL, !g->icon.disabled.checked);
+		if (g->icon.svgTabs.changed) {
+			wsprintfA(buf, "SVG TabBar 选中: %s",
+				kSvgTabLabels[g->icon.svgTabs.selected]);
+			set_status(g, buf);
+			UiApp_Invalidate(app);
+		}
+	}
 	Ui_StackSkip(&col, 8.0f);
 
 	/* 点击选中详情卡 (未选中时显示引导, 即时反馈而非只写状态栏) */
@@ -6461,12 +6543,32 @@ static int ring_key(Gallery *g, UINT vk)
 
 /* ── Image ─────────────────────────────────────────────────────────── */
 
-static const char *const kImgFitLabels[4] = {
-	"留白", "剪裁", "拉伸", "原始"
+static const char *const kImgFitLabels[5] = {
+	"留白", "剪裁", "拉伸", "原始", "平铺"
 };
-static const int kImgFits[4] = {
-	UI_IMG_FIT_CONTAIN, UI_IMG_FIT_COVER, UI_IMG_FIT_STRETCH, UI_IMG_FIT_NONE
+static const int kImgFits[5] = {
+	UI_IMG_FIT_CONTAIN, UI_IMG_FIT_COVER, UI_IMG_FIT_STRETCH,
+	UI_IMG_FIT_NONE, UI_IMG_FIT_TILE
 };
+static const char *const kImgSrcLabels[2] = { "位图", "SVG" };
+
+/* 矢量样例: 锐利斜线 + 圆 + 细线, 拉伸/窗口缩放时可直接观察是否保持清晰 */
+static const char kImgSvg[] =
+	"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"160\""
+	" viewBox=\"0 0 240 160\">"
+	"<rect width=\"240\" height=\"160\" fill=\"#0B1220\"/>"
+	"<circle cx=\"198\" cy=\"34\" r=\"54\" fill=\"#1E3A8A\"/>"
+	"<circle cx=\"198\" cy=\"34\" r=\"31\" fill=\"#2563EB\"/>"
+	"<circle cx=\"198\" cy=\"34\" r=\"12\" fill=\"#DBEAFE\"/>"
+	"<path d=\"M0 160 64 74 112 120 156 68 240 160Z\" fill=\"#0284C7\"/>"
+	"<path d=\"M0 160 64 94 120 140 168 90 240 160Z\" fill=\"#38BDF8\"/>"
+	"<rect x=\"16\" y=\"16\" width=\"96\" height=\"8\" rx=\"4\" fill=\"#F8FAFC\"/>"
+	"<rect x=\"16\" y=\"32\" width=\"62\" height=\"8\" rx=\"4\" fill=\"#94A3B8\"/>"
+	"<path d=\"M16 104H100M16 116H76\" stroke=\"#E2E8F0\" stroke-width=\"2\"/>"
+	"<circle cx=\"26\" cy=\"138\" r=\"7\" fill=\"#F59E0B\"/>"
+	"<circle cx=\"46\" cy=\"138\" r=\"7\" fill=\"#22C55E\"/>"
+	"<circle cx=\"66\" cy=\"138\" r=\"7\" fill=\"#EF4444\"/>"
+	"</svg>";
 
 static int make_bmp_mem(unsigned char **out, int W, int H)
 {
@@ -6505,22 +6607,39 @@ static int make_bmp_mem(unsigned char **out, int W, int H)
 	return size;
 }
 
-static void img_init(Gallery *g)
+static void img_apply_source(Gallery *g, int src)
 {
 	unsigned char *bmp = NULL;
-	int size = make_bmp_mem(&bmp, 480, 300);
-	g->img.img = UiImage_Create(g->app->gfx, g->net);
-	if (g->img.img) {
-		UiImage_SetContext(g->img.img, &g->app->ui);
+	int size;
+
+	if (!g->img.img) return;
+	if (src == 1) {
+		UiImage_SetBytes(g->img.img, kImgSvg, (int)sizeof(kImgSvg) - 1);
+	} else {
+		size = make_bmp_mem(&bmp, 480, 300);
 		if (bmp && size > 0)
 			UiImage_SetBytes(g->img.img, bmp, size);
+		if (bmp) HeapFree(GetProcessHeap(), 0, bmp);
 	}
-	if (bmp) HeapFree(GetProcessHeap(), 0, bmp);
+	UiApp_Invalidate(g->app);
+}
+
+static void img_init(Gallery *g)
+{
+	g->img.img = UiImage_Create(g->app->gfx, g->net);
+	if (g->img.img)
+		UiImage_SetContext(g->img.img, &g->app->ui);
 	UiButtonGroup_Init(&g->img.fit, Ui_Id("gl.img.fit", 0, 0),
-		UI_BG_SINGLE, 4);
+		UI_BG_SINGLE, 5);
 	UiButtonGroup_SetSelected(&g->img.fit, 0);
+	UiButtonGroup_Init(&g->img.src, Ui_Id("gl.img.src", 0, 0),
+		UI_BG_SINGLE, 2);
+	UiButtonGroup_SetSelected(&g->img.src, 0);
+	UiSlider_Init(&g->img.size, Ui_Id("gl.img.size", 0, 0), 0.72f);
+	UiSlider_Init(&g->img.radius, Ui_Id("gl.img.rad", 0, 0), 0.0f);
 	UiCheckbox_Init(&g->img.bg, Ui_Id("gl.img.bg", 0, 0), 0);
 	g->img.anchor = UI_IMG_ANCHOR_MC;
+	img_apply_source(g, 0);
 }
 
 static void img_shutdown(Gallery *g)
@@ -6556,17 +6675,28 @@ static void img_demo(Gallery *g, UiRect rc)
 	meta = Ui_StackTake(&col, 20.0f);
 	Ui_StackSkip(&col, 10.0f);
 	box = Ui_StackTakeFill(&col);
+	{
+		/* 组件尺寸随滑块变化: 拉伸/平铺下观察 SVG 是否按新视区重栅格化 */
+		float k = 0.25f + 0.75f * g->img.size.value;
+		float w = box.w * k;
+		float h = box.h * (0.45f + 0.55f * k);
+		box = Ui_Rect(box.x + (box.w - w) * 0.5f,
+			box.y + (box.h - h) * 0.5f, w, h);
+	}
 
 	st = UiImage_State(g->img.img);
 	UiImage_SetRect(g->img.img, box);
 	UiImage_SetFit(g->img.img, kImgFits[g->img.fit.selected]);
 	UiImage_SetAnchor(g->img.img, g->img.anchor);
+	UiImage_SetRadius(g->img.img, g->img.radius.value * 32.0f);
 	UiImage_SetBackground(g->img.img,
 		g->img.bg.checked ? 0xFFF3F5F9 : 0x00000000);
 	UiImage_Draw(g->img.img, t);
 
-	wsprintfA(buf, "状态: %s · 像素 %d x %d · fit=%d · anchor=%d",
-		img_state_name(st), UiImage_PixelWidth(g->img.img),
+	wsprintfA(buf, "状态: %s · %s %d x %d · fit=%d · anchor=%d",
+		img_state_name(st),
+		UiImage_IsVector(g->img.img) ? "矢量" : "位图",
+		UiImage_PixelWidth(g->img.img),
 		UiImage_PixelHeight(g->img.img),
 		g->img.fit.selected, g->img.anchor);
 	small_txt(gfx, t, meta, buf);
@@ -6583,9 +6713,9 @@ static void img_props(Gallery *g, UiRect rc)
 
 	/* 实时代码 */
 	{
-		static const char *const kImgFitNames[4] = {
+		static const char *const kImgFitNames[5] = {
 			"UI_IMG_FIT_CONTAIN", "UI_IMG_FIT_COVER",
-			"UI_IMG_FIT_STRETCH", "UI_IMG_FIT_NONE"
+			"UI_IMG_FIT_STRETCH", "UI_IMG_FIT_NONE", "UI_IMG_FIT_TILE"
 		};
 		static const char *const kImgAnchorNames[9] = {
 			"UI_IMG_ANCHOR_TL", "UI_IMG_ANCHOR_TC", "UI_IMG_ANCHOR_TR",
@@ -6594,20 +6724,21 @@ static void img_props(Gallery *g, UiRect rc)
 		};
 		snprintf(g->codeText, sizeof(g->codeText),
 			"UiImage *img = UiImage_Create(gfx, net);\n"
-			"UiImage_SetUrl(img, \"https://.../a.png\");\n"
+			"%s"
 			"UiImage_SetRect(img, rc);\n"
 			"UiImage_SetFit(img, %s);\n"
 			"UiImage_SetAnchor(img, %s);\n"
+			"UiImage_SetRadius(img, %.0ff);\n"
 			"UiImage_SetBackground(img, 0x%08X);   /* 0 = 透明 */\n"
 			"UiImage_Draw(img, t);\n"
 			"\n"
-			"/* 状态机轮询 (无回调): */\n"
-			"switch (UiImage_State(img)) {\n"
-			"case UI_IMG_READY:   break;\n"
-			"case UI_IMG_ERROR:   draw_placeholder(rc); break;\n"
-			"}\n",
+			"/* 矢量图按目标视区重栅格化, 拉伸不变糊; 位图则等比缩放 */\n",
+			g->img.src.selected == 1
+				? "UiImage_SetBytes(img, svg, sizeof(svg) - 1);\n"
+				: "UiImage_SetUrl(img, \"https://.../a.png\");\n",
 			kImgFitNames[g->img.fit.selected],
 			kImgAnchorNames[g->img.anchor],
+			g->img.radius.value * 32.0f,
 			g->img.bg.checked ? 0xFFF3F5F9u : 0x00000000u);
 	}
 	int i, j;
@@ -6615,6 +6746,27 @@ static void img_props(Gallery *g, UiRect rc)
 	props_split(g, ui, rc, &ed, &pv);
 	Ui_StackBeginPad(&col, pane_in(ed, 16.0f), UI_COLUMN, 0.0f,
 		16.0f, 14.0f, 16.0f, 14.0f);
+
+	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "图像来源");
+	Ui_StackSkip(&col, 4.0f);
+	UiButtonGroup_Draw(ui, &g->img.src, Ui_StackTake(&col, 34.0f),
+		kImgSrcLabels, NULL, NULL, 1);
+	if (g->img.src.changed) img_apply_source(g, g->img.src.selected);
+	Ui_StackSkip(&col, 12.0f);
+
+	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "组件尺寸 (验证视区重栅格化)");
+	Ui_StackSkip(&col, 4.0f);
+	Ui_Slider(&g->img.size, ui, Ui_StackTake(&col, 30.0f), NULL, 1);
+	if (g->img.size.changed || g->img.size.committed)
+		UiApp_Invalidate(app);
+	Ui_StackSkip(&col, 12.0f);
+
+	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "圆角半径");
+	Ui_StackSkip(&col, 4.0f);
+	Ui_Slider(&g->img.radius, ui, Ui_StackTake(&col, 30.0f), NULL, 1);
+	if (g->img.radius.changed || g->img.radius.committed)
+		UiApp_Invalidate(app);
+	Ui_StackSkip(&col, 12.0f);
 
 	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "适配模式 (fit)");
 	Ui_StackSkip(&col, 4.0f);
@@ -9188,6 +9340,7 @@ static void on_shutdown(UiApp *app, void *user)
 		else if (i == PG_DATEPICKER) dp_shutdown(g);
 		else if (i == PG_NAV) nav_shutdown(g);
 		else if (i == PG_DIALOG) dlg_shutdown(g);
+		else if (i == PG_ICON) icon_shutdown(g);
 		else if (i == PG_IMAGE) img_shutdown(g);
 		else if (i == PG_QRCODE) qrc_shutdown(g);
 		else if (i == PG_MARKDOWN) mdp_shutdown(g);

@@ -18,9 +18,14 @@
  *  - 文本抗锯齿必须 GRAYSCALE：ClearType 会写不透明像素，破坏透明 alpha。
  */
 #define INITGUID
+#ifndef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A000003   /* Win10 RS2: d2d1svg.h */
+#endif
 #include <windows.h>
 #include <d2d1_1.h>
 #include <d2d1_1helper.h>
+#include <d2d1_3.h>
+#include <d2d1svg.h>
 #include <d2d1effects.h>
 #include <d2d1effectauthor.h>
 #include <d2d1effecthelpers.h>
@@ -54,6 +59,26 @@ struct GfxBitmap {
 	ID2D1Bitmap *bmp;
 	int w, h;
 };
+
+typedef struct {
+	ID2D1SvgElement *el;
+	UINT32 attr;              /* 0 = fill, 1 = stroke */
+} GfxSvgTintRef;
+
+struct GfxSvg {
+	ID2D1SvgDocument *doc;
+	ID2D1SvgElement *root;
+	float w, h;               /* 内在尺寸 (SVG 单位) */
+	float vpW, vpH;           /* 当前 viewport */
+	int tintable;
+	int hasTint;
+	GfxColor tint;
+	GfxSvgTintRef *tints;
+	int tintCount;
+	int tintCap;
+};
+
+#define GFX_ROUNDCLIP_MAX 16
 
 #define GFX_TEXT_CACHE_MAX 128
 #define GFX_TEXT_CACHE_CHARS 160
@@ -142,6 +167,7 @@ struct Gfx {
 	IDXGISwapChain1 *swap;
 	ID2D1Device *d2dDevice;
 	ID2D1DeviceContext *dc;
+	ID2D1DeviceContext5 *dc5;     /* DComp 路径的 SVG 能力 (可空) */
 	ID2D1Bitmap1 *swapTarget;
 	ID2D1Bitmap1 *uiTarget;
 	ID3D11Texture2D *uiTex;      /* uiTarget 的底层纹理: 快照从这里取 */
@@ -159,6 +185,7 @@ struct Gfx {
 	int clipDepth;
 	int xformDepth;
 	D2D1_MATRIX_3X2_F xformStack[16];
+	int xformOverflow;         /* 超深 Push 为 no-op, 由 Pop 成对消费 */
 	int dirtyFull;
 	int dirtyClip;
 	int forceFull;
@@ -168,6 +195,10 @@ struct Gfx {
 	ID2D1StrokeStyle *dashStroke;
 	ID2D1Layer *alphaLayer;
 	int alphaDepth;
+	ID2D1Layer *roundClipLayers[GFX_ROUNDCLIP_MAX];
+	unsigned char roundClipKinds[GFX_ROUNDCLIP_MAX];
+	int roundClipDepth;
+	int roundClipOverflow;     /* 超深部分用轴对齐裁剪兜底, 仅计数供成对 Pop */
 	IDWriteInlineObject *ellipsis;
 	IDWriteTextFormat *ellipsisFmt;
 
@@ -223,6 +254,31 @@ struct Gfx {
 		int dirtyFull, forceFull, inFrame;
 	} inlineSave;
 };
+
+/* 成对 API 被调用方漏掉 Pop 时的兜底: 弹出所有仍压着的圆角裁剪层。 */
+static void DropRoundClips(Gfx *g)
+{
+	if (!g || !g->rt) {
+		if (g) {
+			g->roundClipDepth = 0;
+			g->roundClipOverflow = 0;
+		}
+		return;
+	}
+	while (g->roundClipOverflow > 0) {
+		g->roundClipOverflow--;
+		g->rt->PopAxisAlignedClip();
+		if (g->clipDepth > 0) g->clipDepth--;
+	}
+	while (g->roundClipDepth > 0) {
+		g->roundClipDepth--;
+		if (g->roundClipKinds[g->roundClipDepth]) g->rt->PopLayer();
+		else {
+			g->rt->PopAxisAlignedClip();
+			if (g->clipDepth > 0) g->clipDepth--;
+		}
+	}
+}
 
 /* 合成器动画 overlay: 独立小 swapchain + 子 visual + 可动画矩形裁剪。
  * 只在创建/改尺寸/设置比例时 Commit, 主窗口不必每帧 Present。 */
@@ -504,6 +560,12 @@ static int CreateSurface(Gfx *g)
 	/* 图层属于旧 RT, 不能挂到新 RT 上; 下次 PushAlpha 会按需重建 */
 	SAFE_RELEASE(g->alphaLayer);
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
+	for (int i = 0; i < GFX_ROUNDCLIP_MAX; i++)
+		SAFE_RELEASE(g->roundClipLayers[i]);
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 
 	ZeroMemory(&props, sizeof(props));
 	props.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
@@ -590,6 +652,12 @@ static void ReleaseDcomp(Gfx *g)
 	if (!g) return;
 	SAFE_RELEASE(g->alphaLayer);
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
+	for (int i = 0; i < GFX_ROUNDCLIP_MAX; i++)
+		SAFE_RELEASE(g->roundClipLayers[i]);
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	ReleaseBrushes(g);
 	ReleaseGradients(g);
 	ReleasePathCaches(g);
@@ -621,6 +689,7 @@ static void ReleaseDcomp(Gfx *g)
 	SAFE_RELEASE(g->compVisual);
 	SAFE_RELEASE(g->compTarget);
 	SAFE_RELEASE(g->compDevice);
+	SAFE_RELEASE(g->dc5);
 	SAFE_RELEASE(g->dc);
 	SAFE_RELEASE(g->d2dDevice);
 	SAFE_RELEASE(g->d3dctx);
@@ -712,6 +781,8 @@ static int InitDcomp(Gfx *g)
 		ReleaseDcomp(g);
 		return 0;
 	}
+	if (FAILED(g->dc->QueryInterface(IID_PPV_ARGS(&g->dc5))))
+		g->dc5 = NULL;   /* 老系统: SVG 安全降级为不可用 */
 	g->dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 	g->dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
@@ -900,6 +971,8 @@ void Gfx_Shutdown(Gfx *g)
 	SAFE_RELEASE(g->buttStroke);
 	SAFE_RELEASE(g->dashStroke);
 	SAFE_RELEASE(g->alphaLayer);
+	for (int i = 0; i < GFX_ROUNDCLIP_MAX; i++)
+		SAFE_RELEASE(g->roundClipLayers[i]);
 	for (int i = 0; i < GFX_CORNER_CACHE_MAX; i++)
 		SAFE_RELEASE(g->corners[i].geo);
 	for (int i = 0; i < GFX_GLOW_CACHE_MAX; i++) {
@@ -1362,7 +1435,10 @@ int Gfx_LayerDraw(GfxLayer *l, GfxLayerDrawFn fn, void *user)
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->dirtyFull = 1;          /* 回调内所有绘制都可见 */
 	g->forceFull = 0;
@@ -1370,6 +1446,7 @@ int Gfx_LayerDraw(GfxLayer *l, GfxLayerDrawFn fn, void *user)
 
 	fn(g, user);
 
+	DropRoundClips(g);
 	while (g->alphaDepth > 0) { g->rt->PopLayer(); g->alphaDepth--; }
 	while (g->clipDepth > 0) { g->rt->PopAxisAlignedClip(); g->clipDepth--; }
 	if (g->dirtyClip) { g->rt->PopAxisAlignedClip(); g->dirtyClip = 0; }
@@ -1611,7 +1688,10 @@ int Gfx_LayerBeginInline(Gfx *g, GfxLayer *l)
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->dirtyFull = 1;
 	g->forceFull = 0;
@@ -1641,6 +1721,7 @@ int Gfx_LayerEndInline(Gfx *g)
 
 	if (!g || !g->inlineActive) return 0;
 	l = g->inlineSave.layer;
+	DropRoundClips(g);
 	while (g->alphaDepth > 0) { g->rt->PopLayer(); g->alphaDepth--; }
 	while (g->clipDepth > 0) { g->rt->PopAxisAlignedClip(); g->clipDepth--; }
 	if (g->dirtyClip) { g->rt->PopAxisAlignedClip(); g->dirtyClip = 0; }
@@ -1662,7 +1743,10 @@ int Gfx_LayerEndInline(Gfx *g)
 	g->inFrame = g->inlineSave.inFrame;
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->inlineSave.layer = NULL;
 	g->inlineActive = 0;
@@ -3243,12 +3327,16 @@ static void PartDrawContent(Gfx *g, GfxPart *p)
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->dirtyFull = 1;
 	g->forceFull = 0;
 	g->inFrame = 1;
 	p->fn(g, p->user);
+	DropRoundClips(g);
 	while (g->alphaDepth > 0) { g->rt->PopLayer(); g->alphaDepth--; }
 	while (g->clipDepth > 0) { g->rt->PopAxisAlignedClip(); g->clipDepth--; }
 	if (g->dirtyClip) { g->rt->PopAxisAlignedClip(); g->dirtyClip = 0; }
@@ -4096,7 +4184,10 @@ int Gfx_DrawWithEffects(Gfx *g, GfxEffect *const *effects, int count,
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->dirtyFull = 1;
 	g->forceFull = 0;
@@ -4104,6 +4195,7 @@ int Gfx_DrawWithEffects(Gfx *g, GfxEffect *const *effects, int count,
 	g->fxDepth++;
 	fn(g, user);
 	g->fxDepth--;
+	DropRoundClips(g);
 	while (g->alphaDepth > 0) { g->rt->PopLayer(); g->alphaDepth--; }
 	while (g->clipDepth > 0) { g->rt->PopAxisAlignedClip(); g->clipDepth--; }
 	hr = g->rt->EndDraw();
@@ -4118,7 +4210,10 @@ int Gfx_DrawWithEffects(Gfx *g, GfxEffect *const *effects, int count,
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	g->dirty = savedDirty;
 	g->dirtyFull = savedDirtyFull;
@@ -4336,7 +4431,10 @@ void Gfx_Begin(Gfx *g)
 	g->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 	g->clipDepth = 0;
 	g->xformDepth = 0;
+	g->xformOverflow = 0;
 	g->alphaDepth = 0;
+	g->roundClipDepth = 0;
+	g->roundClipOverflow = 0;
 	g->dirtyClip = 0;
 	if (!g->dirtyFull) {
 		D2D1_RECT_F rc = { g->dirty.x, g->dirty.y,
@@ -4351,6 +4449,7 @@ void Gfx_Begin(Gfx *g)
 int Gfx_End(Gfx *g)
 {
 	if (!g || !g->rt || !g->inFrame) return 0;
+	DropRoundClips(g);
 	while (g->alphaDepth > 0) { g->rt->PopLayer(); g->alphaDepth--; }
 	while (g->clipDepth > 0) { g->rt->PopAxisAlignedClip(); g->clipDepth--; }
 	if (g->dirtyClip) { g->rt->PopAxisAlignedClip(); g->dirtyClip = 0; }
@@ -5582,12 +5681,95 @@ void Gfx_PopClip(Gfx *g)
 	g->clipDepth--;
 }
 
+void Gfx_PushRoundClip(Gfx *g, GfxRect r, float radius)
+{
+	ID2D1PathGeometry *geo;
+	ID2D1Layer *layer;
+	GfxCorners c;
+	int d;
+	float maxR;
+
+	if (!g || !g->rt) return;
+	d = g->roundClipDepth;
+	if (d >= GFX_ROUNDCLIP_MAX) {
+		/* 圆角层配额用尽: 退化为轴对齐裁剪, 但仍要记账保证 Pop 成对. */
+		Gfx_PushClip(g, r);
+		g->roundClipOverflow++;
+		return;
+	}
+	if (radius <= 0.0f || r.w <= 0.0f || r.h <= 0.0f) {
+		Gfx_PushClip(g, r);
+		g->roundClipKinds[d] = 0;
+		g->roundClipDepth = d + 1;
+		return;
+	}
+	maxR = (r.w < r.h ? r.w : r.h) * 0.5f;
+	if (radius > maxR) radius = maxR;
+	c = Gfx_CornersAll(radius);
+	geo = corner_geometry(g, r, c);
+	if (!geo) {
+		Gfx_PushClip(g, r);
+		g->roundClipKinds[d] = 0;
+		g->roundClipDepth = d + 1;
+		return;
+	}
+	layer = g->roundClipLayers[d];
+	if (!layer) {
+		if (FAILED(g->rt->CreateLayer(NULL, &layer)) || !layer) {
+			Gfx_PushClip(g, r);
+			g->roundClipKinds[d] = 0;
+			g->roundClipDepth = d + 1;
+			return;
+		}
+		g->roundClipLayers[d] = layer;
+	}
+	if (g->dc && g->rt == (ID2D1RenderTarget *)g->dc) {
+		D2D1_LAYER_PARAMETERS1 p;
+		ZeroMemory(&p, sizeof(p));
+		p.contentBounds = D2D1::InfiniteRect();
+		p.geometricMask = geo;
+		p.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+		p.maskTransform = D2D1::Matrix3x2F::Translation(r.x, r.y);
+		p.opacity = 1.0f;
+		p.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
+		g->dc->PushLayer(p, layer);
+	} else {
+		D2D1_LAYER_PARAMETERS p;
+		ZeroMemory(&p, sizeof(p));
+		p.contentBounds = D2D1::InfiniteRect();
+		p.geometricMask = geo;
+		p.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+		p.maskTransform = D2D1::Matrix3x2F::Translation(r.x, r.y);
+		p.opacity = 1.0f;
+		p.layerOptions = D2D1_LAYER_OPTIONS_NONE;
+		g->rt->PushLayer(&p, layer);
+	}
+	g->roundClipKinds[d] = 1;
+	g->roundClipDepth = d + 1;
+}
+
+void Gfx_PopRoundClip(Gfx *g)
+{
+	if (!g || !g->rt) return;
+	if (g->roundClipOverflow > 0) {
+		g->roundClipOverflow--;
+		Gfx_PopClip(g);
+		return;
+	}
+	if (g->roundClipDepth <= 0) return;
+	g->roundClipDepth--;
+	if (g->roundClipKinds[g->roundClipDepth]) g->rt->PopLayer();
+	else Gfx_PopClip(g);
+}
+
 void Gfx_PushRotate(Gfx *g, float cx, float cy, float deg)
 {
 	D2D1_MATRIX_3X2_F cur, rot, m;
 	if (!g || !g->rt) return;
-	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0])))
+	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0]))) {
+		g->xformOverflow++;
 		return;
+	}
 	g->rt->GetTransform(&cur);
 	g->xformStack[g->xformDepth++] = cur;
 	/* 行向量: 先旋转(DIP) 再乘当前变换(含 DPI 缩放). */
@@ -5602,8 +5784,10 @@ void Gfx_PushMatrix(Gfx *g, const float m[6])
 {
 	D2D1_MATRIX_3X2_F cur, tm, out;
 	if (!g || !g->rt || !m) return;
-	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0])))
+	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0]))) {
+		g->xformOverflow++;
 		return;
+	}
 	g->rt->GetTransform(&cur);
 	g->xformStack[g->xformDepth++] = cur;
 	tm._11 = m[0]; tm._12 = m[1];
@@ -5615,7 +5799,12 @@ void Gfx_PushMatrix(Gfx *g, const float m[6])
 
 void Gfx_PopTransform(Gfx *g)
 {
-	if (!g || !g->rt || g->xformDepth <= 0) return;
+	if (!g || !g->rt) return;
+	if (g->xformOverflow > 0) {
+		g->xformOverflow--;
+		return;
+	}
+	if (g->xformDepth <= 0) return;
 	g->rt->SetTransform(&g->xformStack[--g->xformDepth]);
 }
 
@@ -5623,8 +5812,10 @@ void Gfx_PushScaleTranslate(Gfx *g, float scale, float tx, float ty)
 {
 	D2D1_MATRIX_3X2_F cur, st, m;
 	if (!g || !g->rt) return;
-	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0])))
+	if (g->xformDepth >= (int)(sizeof(g->xformStack) / sizeof(g->xformStack[0]))) {
+		g->xformOverflow++;
 		return;
+	}
 	g->rt->GetTransform(&cur);
 	g->xformStack[g->xformDepth++] = cur;
 	/* 行向量: 先 Scale*Translate (世界 -> DIP) 再乘当前变换 (含 DPI 缩放). */
@@ -5988,6 +6179,234 @@ void Gfx_DrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst)
 	if (!g || !g->rt || !b || !b->bmp || !IsVisible(g, dst)) return;
 	D2D1_RECT_F rc = { dst.x, dst.y, dst.x + dst.w, dst.y + dst.h };
 	g->rt->DrawBitmap(b->bmp, &rc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+}
+
+/* ── SVG (D2D 矢量, 不缓存固定分辨率位图) ──────────────────────────── */
+
+int Gfx_SvgAvailable(Gfx *g)
+{
+	return g && g->dc5 && g->dc ? 1 : 0;
+}
+
+static int svg_tint_add(GfxSvg *s, ID2D1SvgElement *el, UINT32 attr)
+{
+	if (!s || !el) return 0;
+	if (s->tintCount >= s->tintCap) {
+		int ncap = s->tintCap ? s->tintCap * 2 : 64;
+		GfxSvgTintRef *nt = (GfxSvgTintRef *)HeapAlloc(GetProcessHeap(),
+			HEAP_ZERO_MEMORY, sizeof(GfxSvgTintRef) * (SIZE_T)ncap);
+		if (!nt) return 0;
+		if (s->tints && s->tintCount)
+			memcpy(nt, s->tints, sizeof(GfxSvgTintRef) * (SIZE_T)s->tintCount);
+		if (s->tints) HeapFree(GetProcessHeap(), 0, s->tints);
+		s->tints = nt;
+		s->tintCap = ncap;
+	}
+	el->AddRef();
+	s->tints[s->tintCount].el = el;
+	s->tints[s->tintCount].attr = attr;
+	s->tintCount++;
+	return 1;
+}
+
+static void svg_collect_tint(GfxSvg *s, ID2D1SvgElement *el, int depth)
+{
+	ID2D1SvgElement *child = NULL;
+	D2D1_COLOR_F col;
+	if (!s || !el || depth > 64) return;
+	if (SUCCEEDED(el->GetAttributeValue(L"fill",
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_COLOR, &col, sizeof(col))))
+		svg_tint_add(s, el, 0);
+	if (SUCCEEDED(el->GetAttributeValue(L"stroke",
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_COLOR, &col, sizeof(col))))
+		svg_tint_add(s, el, 1);
+	el->GetFirstChild(&child);
+	while (child) {
+		ID2D1SvgElement *next = NULL;
+		svg_collect_tint(s, child, depth + 1);
+		el->GetNextChild(child, &next);
+		child->Release();
+		child = next;
+	}
+}
+
+static int svg_len_number(ID2D1SvgElement *root, PCWSTR name, float *out)
+{
+	D2D1_SVG_LENGTH len;
+	if (!root || !out) return 0;
+	if (FAILED(root->GetAttributeValue(name,
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &len, sizeof(len))))
+		return 0;
+	if (len.units != D2D1_SVG_LENGTH_UNITS_NUMBER || !(len.value > 0.0f))
+		return 0;
+	*out = len.value;
+	return 1;
+}
+
+static int svg_set_len(ID2D1SvgElement *el, PCWSTR name, float v)
+{
+	D2D1_SVG_LENGTH len;
+	if (!el) return 0;
+	len.value = v;
+	len.units = D2D1_SVG_LENGTH_UNITS_NUMBER;
+	return SUCCEEDED(el->SetAttributeValue(name,
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &len, sizeof(len)));
+}
+
+static void svg_set_viewport(GfxSvg *s, float w, float h)
+{
+	D2D1_SVG_PRESERVE_ASPECT_RATIO pa;
+	if (!s || !s->doc || !s->root) return;
+	if (w <= 0.0f) w = 1.0f;
+	if (h <= 0.0f) h = 1.0f;
+	if (s->vpW == w && s->vpH == h) return;
+	s->doc->SetViewportSize(D2D1::SizeF(w, h));
+	svg_set_len(s->root, L"width", w);
+	svg_set_len(s->root, L"height", h);
+	pa.defer = FALSE;
+	pa.align = D2D1_SVG_ASPECT_ALIGN_NONE;
+	pa.meetOrSlice = D2D1_SVG_ASPECT_SCALING_MEET;
+	s->root->SetAttributeValue(L"preserveAspectRatio",
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_PRESERVE_ASPECT_RATIO, &pa, sizeof(pa));
+	s->vpW = w;
+	s->vpH = h;
+}
+
+GfxSvg *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable)
+{
+	IStream *stream = NULL;
+	ID2D1SvgDocument *doc = NULL;
+	ID2D1SvgElement *root = NULL;
+	GfxSvg *s = NULL;
+	D2D1_SVG_VIEWBOX vb;
+	float w = 0.0f, h = 0.0f;
+	int hasVB = 0;
+	ULONG written = 0;
+	LARGE_INTEGER zero;
+	HRESULT hr;
+
+	if (!g || !g->dc5 || !xml || len <= 0) return NULL;
+	hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	if (FAILED(hr) || !stream) return NULL;
+	hr = stream->Write(xml, (ULONG)len, &written);
+	zero.QuadPart = 0;
+	stream->Seek(zero, STREAM_SEEK_SET, NULL);
+	if (FAILED(hr) || written != (ULONG)len) {
+		stream->Release();
+		return NULL;
+	}
+	hr = g->dc5->CreateSvgDocument(stream, D2D1::SizeF(256.0f, 256.0f), &doc);
+	stream->Release();
+	if (FAILED(hr) || !doc) return NULL;
+	doc->GetRoot(&root);
+	if (!root) { doc->Release(); return NULL; }
+
+	if (SUCCEEDED(root->GetAttributeValue(L"viewBox",
+		D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb, sizeof(vb))) &&
+		vb.width > 0.0f && vb.height > 0.0f) {
+		w = vb.width;
+		h = vb.height;
+		hasVB = 1;
+	}
+	if (!hasVB) {
+		float lw = 0.0f, lh = 0.0f;
+		if (svg_len_number(root, L"width", &lw) &&
+			svg_len_number(root, L"height", &lh)) {
+			w = lw;
+			h = lh;
+		} else {
+			w = 256.0f;
+			h = 256.0f;
+		}
+		D2D1_SVG_VIEWBOX nvb;
+		nvb.x = 0.0f;
+		nvb.y = 0.0f;
+		nvb.width = w;
+		nvb.height = h;
+		root->SetAttributeValue(L"viewBox",
+			D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &nvb, sizeof(nvb));
+	}
+
+	s = (GfxSvg *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(GfxSvg));
+	if (!s) {
+		root->Release();
+		doc->Release();
+		return NULL;
+	}
+	s->doc = doc;
+	s->root = root;
+	s->w = w;
+	s->h = h;
+	s->tintable = tintable ? 1 : 0;
+	/* 初始 viewport 用内在尺寸; 首帧 Gfx_SvgDraw 会按实际目标尺寸再更新。 */
+	s->vpW = 0.0f;
+	s->vpH = 0.0f;
+	svg_set_viewport(s, w, h);
+	if (s->tintable) {
+		svg_collect_tint(s, root, 0);
+		if (s->tintCount == 0) svg_tint_add(s, root, 0);
+	}
+	return s;
+}
+
+void Gfx_SvgDestroy(Gfx *g, GfxSvg *svg)
+{
+	(void)g;
+	if (!svg) return;
+	if (svg->tints) {
+		for (int i = 0; i < svg->tintCount; i++)
+			SAFE_RELEASE(svg->tints[i].el);
+		HeapFree(GetProcessHeap(), 0, svg->tints);
+	}
+	SAFE_RELEASE(svg->root);
+	SAFE_RELEASE(svg->doc);
+	HeapFree(GetProcessHeap(), 0, svg);
+}
+
+int Gfx_SvgReady(const GfxSvg *svg)
+{
+	return svg && svg->doc && svg->root ? 1 : 0;
+}
+
+void Gfx_SvgSize(const GfxSvg *svg, float *w, float *h)
+{
+	if (w) *w = svg ? svg->w : 0.0f;
+	if (h) *h = svg ? svg->h : 0.0f;
+}
+
+int Gfx_SvgSetTint(Gfx *g, GfxSvg *svg, GfxColor color)
+{
+	D2D1_COLOR_F col;
+	if (!g || !svg || !svg->tintable || !svg->root) return 0;
+	if (svg->hasTint && svg->tint == color) return 1;
+	col = ToColor(color);
+	for (int i = 0; i < svg->tintCount; i++) {
+		PCWSTR name = svg->tints[i].attr ? L"stroke" : L"fill";
+		svg->tints[i].el->SetAttributeValue(name,
+			D2D1_SVG_ATTRIBUTE_POD_TYPE_COLOR, &col, sizeof(col));
+	}
+	svg->tint = color;
+	svg->hasTint = 1;
+	return 1;
+}
+
+int Gfx_SvgDraw(Gfx *g, GfxSvg *svg, GfxRect dst)
+{
+	D2D1_MATRIX_3X2_F saved, tr, m;
+	if (!g || !g->rt || !g->dc5 || !svg || !svg->doc || !svg->root)
+		return 0;
+	if (dst.w <= 0.0f || dst.h <= 0.0f || !IsVisible(g, dst)) return 0;
+	/* 视口变化即更新 root 尺寸: D2D 会按新尺寸重新栅格化矢量,
+	 * 而不是缩放上一尺寸的位图。 */
+	svg_set_viewport(svg, dst.w, dst.h);
+	g->rt->GetTransform(&saved);
+	tr = D2D1::Matrix3x2F::Translation(dst.x, dst.y);
+	m = tr * D2D1::Matrix3x2F(saved._11, saved._12, saved._21, saved._22,
+		saved._31, saved._32);
+	g->rt->SetTransform(&m);
+	g->dc5->DrawSvgDocument(svg->doc);
+	g->rt->SetTransform(&saved);
+	return 1;
 }
 
 /* ── 预烘焙柔光 ─────────────────────────────────────────────────────── */

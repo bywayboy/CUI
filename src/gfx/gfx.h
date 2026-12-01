@@ -20,6 +20,7 @@ typedef struct GfxLayer GfxLayer;
 typedef struct GfxEffect GfxEffect;
 typedef struct GfxPath GfxPath;
 typedef struct GfxBrush GfxBrush;
+typedef struct GfxSvg GfxSvg;
 
 /* 描边样式; dashes 以 DIP(世界单位) 给出, 空 = 实线.
  * cap/join 用 GFX_CAP_* / GFX_JOIN_*, miterLimit<=0 取 4. */
@@ -202,6 +203,10 @@ void Gfx_StrokePath(Gfx *g, GfxPath *p, GfxBrush *brush, float width,
 void Gfx_PushClip(Gfx *g, GfxRect r);
 void Gfx_PopClip(Gfx *g);
 
+/* 圆角裁剪（必须成对; 最多 8 层）。radius<=0 退化为矩形裁剪。 */
+void Gfx_PushRoundClip(Gfx *g, GfxRect r, float radius);
+void Gfx_PopRoundClip(Gfx *g);
+
 /* 旋转变换（必须成对; 最多 8 层）。deg 为角度, 正方向在屏幕坐标系顺时针;
  * (cx,cy) 是 DIP 旋转中心. 仅影响之后的绘制, 不影响已压入的裁剪/脏区. */
 void Gfx_PushRotate(Gfx *g, float cx, float cy, float deg);
@@ -226,6 +231,18 @@ void Gfx_Text(Gfx *g, GfxFont *f, const char *utf8, GfxRect rc, GfxColor color, 
 GfxBitmap *Gfx_CreateBitmap(Gfx *g, int w, int h, const uint8_t *bgra);
 void Gfx_DestroyBitmap(Gfx *g, GfxBitmap *b);
 void Gfx_DrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst);
+
+/* SVG (Direct2D 矢量; Windows 10 1703+ / DComp 路径可用, ULW 回退不可用)。
+ * GfxSvg 只保存解析结果与内在尺寸, 不做固定分辨率位图缓存: Gfx_SvgDraw
+ * 会按目标矩形尺寸更新 viewport/root 尺寸后重新矢量栅格化。
+ * tintable=1 时, Gfx_SvgSetTint 改写文档中显式 fill/stroke 纯色。 */
+int      Gfx_SvgAvailable(Gfx *g);
+GfxSvg  *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable);
+void     Gfx_SvgDestroy(Gfx *g, GfxSvg *svg);
+int      Gfx_SvgReady(const GfxSvg *svg);
+void     Gfx_SvgSize(const GfxSvg *svg, float *w, float *h);
+int      Gfx_SvgSetTint(Gfx *g, GfxSvg *svg, GfxColor color);
+int      Gfx_SvgDraw(Gfx *g, GfxSvg *svg, GfxRect dst);
 
 /* 预烘焙柔光: 内部按 (尺寸/圆角/glowW/颜色/DPI) 缓存一张 9-slice 不可见,
  * 直接拉伸的 RGBA 柔光纹理, 一次 DrawBitmap 完成; 纹理在小/中按钮尺寸下

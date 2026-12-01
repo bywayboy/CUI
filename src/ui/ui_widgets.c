@@ -147,7 +147,7 @@ static int button_draw(UiContext *ui, UiId id, UiRect rc,
 		float k = st.hover > st.press ? st.hover : st.press;
 		text = Ui_ColorMix(role_text, btn_on(role->base), k);
 	}
-	if (icon && icon->kind == UI_ICON_GLYPH && icon->font) {
+	if (UiIcon_Ready(icon)) {
 		float iw = 16.0f;
 		float tw = (label && label[0]) ? Gfx_TextWidth(ui->gfx, t->fBtn, label) : 0.0f;
 		float gap = tw > 0.0f ? 6.0f : 0.0f;
