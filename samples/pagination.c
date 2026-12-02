@@ -7,6 +7,7 @@
 #include <windows.h>
 #include "ui/ui_app.h"
 #include "ui/ui_icon.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_pagination.h"
 #include "ui/ui_popup.h"
 #include "ui/ui_select.h"
@@ -108,7 +109,10 @@ static void on_frame(UiApp *app, void *user)
 		UI_BAPPEAR_SOLID, UI_BSHAPE_RECT, 0);
 	UiIcon sun = UiIcon_Glyph(t->fIcon, 0xE706u);
 	UiPaginationStyle full, compact;
-	UiRect listRc, barY, sizeRc, rangeRc;
+	UiRect listRc, sizeRc, rangeRc, topRow, cells[3];
+	UiRect barRc, barLabelRc, noteRc, statusRc;
+	UiFixedSize tfx[3];
+	UiMeasureItem tit[3];
 	int end, n, i, changed = -1;
 	char line[160];
 
@@ -129,8 +133,51 @@ static void on_frame(UiApp *app, void *user)
 		UiApp_Invalidate(app);
 	}
 
+	/* 内容区: 顶部范围行 / 列表(grow) / 分页条 / 说明 / 状态 */
+	{
+		UiRect inner = Ui_Rect(24, 78, app->w - 48, app->h - 98);
+		UiRect vc[6];
+		UiFixedSize vf[6];
+		UiMeasureItem vit[6];
+		vf[0].w = 0.0f; vf[0].h = 36.0f;
+		vf[1].w = 0.0f; vf[1].h = 0.0f;
+		vf[2].w = 0.0f; vf[2].h = 18.0f;
+		vf[3].w = 0.0f; vf[3].h = 36.0f;
+		vf[4].w = 0.0f; vf[4].h = 40.0f;
+		vf[5].w = 0.0f; vf[5].h = 18.0f;
+		for (i = 0; i < 6; i++) vit[i] = Ui_FixedItem(&vf[i], 0.0f);
+		vit[1] = Ui_FixedItem(&vf[1], 1.0f);
+		vit[1].minSize = 120.0f;
+		if (!Ui_FlexLayout(inner, UI_COLUMN, 4.0f, vit, 6, vc)) {
+			float yy = inner.y;
+			for (i = 0; i < 6; i++) {
+				vc[i] = Ui_Rect(inner.x, yy, inner.w, vf[i].h);
+				yy += vf[i].h + 4.0f;
+			}
+			vc[1].h = inner.y + inner.h - vc[1].y;
+		}
+		listRc = vc[1];
+		noteRc = vc[4];
+		statusRc = vc[5];
+		barLabelRc = vc[2];
+		barRc = vc[3];
+		rangeRc = vc[0];
+	}
+
 	n = UiPagination_PageCount(&d->pag[0]);
-	rangeRc = Ui_Rect(24, 78, app->w - 260, 24);
+	topRow = rangeRc;
+	tfx[0].w = 0.0f; tfx[1].w = 66.0f; tfx[2].w = 140.0f;
+	for (i = 0; i < 3; i++) tfx[i].h = topRow.h;
+	tit[0] = Ui_FixedItem(&tfx[0], 1.0f);
+	tit[1] = Ui_FixedItem(&tfx[1], 0.0f);
+	tit[2] = Ui_FixedItem(&tfx[2], 0.0f);
+	if (!Ui_FlexLayout(topRow, UI_ROW, 6.0f, tit, 3, cells)) {
+		cells[0] = Ui_Rect(topRow.x, topRow.y, topRow.w - 212, topRow.h);
+		cells[1] = Ui_Rect(topRow.x + topRow.w - 206, topRow.y, 66, topRow.h);
+		cells[2] = Ui_Rect(topRow.x + topRow.w - 140, topRow.y, 140, topRow.h);
+	}
+	rangeRc = cells[0];
+	sizeRc = cells[2];
 	wsprintfA(line, "第 %d–%d 条 · 共 %d 条 · 第 %d/%d 页",
 		d->pag[0].total ? UiPagination_Offset(&d->pag[0]) + 1 : 0,
 		UiPagination_Offset(&d->pag[0]) + d->pag[0].pageSize < d->pag[0].total
@@ -138,10 +185,8 @@ static void on_frame(UiApp *app, void *user)
 			: d->pag[0].total,
 		d->pag[0].total, d->pag[0].page + 1, n);
 	Gfx_Text(g, t->fBody, line, rangeRc, t->text2, GFX_TEXT_VCENTER);
-
-	sizeRc = Ui_Rect(app->w - 220, 74, 140, 32);
-	Gfx_Text(g, t->fSmall, "每页条数", Ui_Rect(sizeRc.x - 70, sizeRc.y,
-		66, sizeRc.h), t->text3, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+	Gfx_Text(g, t->fSmall, "每页条数", cells[1], t->text3,
+		GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
 	if (Ui_Select(&d->sizeSel, &d->pm, ui, sizeRc, NULL, 1)) {
 		int idx = d->sizeSel.selected;
 		if (idx >= 0 && idx < 3) {
@@ -156,7 +201,6 @@ static void on_frame(UiApp *app, void *user)
 		}
 	}
 
-	listRc = Ui_Rect(24, 112, app->w - 48, 330);
 	draw_rows(d, ui, listRc);
 
 	ZeroMemory(&full, sizeof(full));
@@ -165,26 +209,50 @@ static void on_frame(UiApp *app, void *user)
 	compact = full;
 	compact.firstLast = 0;
 
-	barY = Ui_Rect(24, 458, app->w - 48, 20);
-	Gfx_Text(g, t->fSmall, "数字模式（« ‹ 页码 › »，maxSlots=9）",
-		Ui_Rect(barY.x, barY.y, 460, 18), t->text3, GFX_TEXT_VCENTER);
-	UiPagination_Draw(&d->pag[0], ui, Ui_Rect(24, 480, 560, 36), &full);
-
-	Gfx_Text(g, t->fSmall, "紧凑：‹ 6 / 20 ›",
-		Ui_Rect(608, 458, 150, 18), t->text3, GFX_TEXT_VCENTER);
-	UiPagination_Draw(&d->pag[1], ui, Ui_Rect(608, 480, 150, 36), &compact);
-
-	Gfx_Text(g, t->fSmall, "极简：‹ ›",
-		Ui_Rect(776, 458, 76, 18), t->text3, GFX_TEXT_VCENTER);
-	UiPagination_Draw(&d->pag[2], ui, Ui_Rect(776, 480, 76, 36), &compact);
-
+	/* 三组分页条: 固定宽度的三块并排 */
+	{
+		UiRect row = barLabelRc;
+		UiRect lab[3];
+		UiFixedSize f[3];
+		UiMeasureItem it[3];
+		f[0].w = 560.0f; f[1].w = 150.0f; f[2].w = 76.0f;
+		for (i = 0; i < 3; i++) f[i].h = row.h;
+		for (i = 0; i < 3; i++) it[i] = Ui_FixedItem(&f[i], 0.0f);
+		if (!Ui_FlexLayout(row, UI_ROW, 16.0f, it, 3, lab)) {
+			lab[0] = Ui_Rect(row.x, row.y, 560, row.h);
+			lab[1] = Ui_Rect(row.x + 576, row.y, 150, row.h);
+			lab[2] = Ui_Rect(row.x + 742, row.y, 76, row.h);
+		}
+		Gfx_Text(g, t->fSmall, "数字模式（« ‹ 页码 › »，maxSlots=9）",
+			Ui_Rect(lab[0].x, lab[0].y, 460, 18), t->text3, GFX_TEXT_VCENTER);
+		Gfx_Text(g, t->fSmall, "紧凑：‹ 6 / 20 ›",
+			Ui_Rect(lab[1].x, lab[1].y, 150, 18), t->text3, GFX_TEXT_VCENTER);
+		Gfx_Text(g, t->fSmall, "极简：‹ ›",
+			Ui_Rect(lab[2].x, lab[2].y, 76, 18), t->text3, GFX_TEXT_VCENTER);
+	}
+	{
+		UiRect row = barRc;
+		UiRect bar[3];
+		UiFixedSize f[3];
+		UiMeasureItem it[3];
+		f[0].w = 560.0f; f[1].w = 150.0f; f[2].w = 76.0f;
+		for (i = 0; i < 3; i++) f[i].h = row.h;
+		for (i = 0; i < 3; i++) it[i] = Ui_FixedItem(&f[i], 0.0f);
+		if (!Ui_FlexLayout(row, UI_ROW, 16.0f, it, 3, bar)) {
+			bar[0] = Ui_Rect(row.x, row.y, 560, row.h);
+			bar[1] = Ui_Rect(row.x + 576, row.y, 150, row.h);
+			bar[2] = Ui_Rect(row.x + 742, row.y, 76, row.h);
+		}
+		UiPagination_Draw(&d->pag[0], ui, bar[0], &full);
+		UiPagination_Draw(&d->pag[1], ui, bar[1], &compact);
+		UiPagination_Draw(&d->pag[2], ui, bar[2], &compact);
+	}
 	Gfx_Text(g, t->fBody,
 		"状态由 total/pageSize 派生；宽度不足时自动退化为「‹ 6 / 20 ›」"
 		"→「‹ ›」→ 不绘制，不会溢出容器。",
-		Ui_Rect(24, 530, app->w - 48, 40), t->text3, GFX_TEXT_WRAP);
+		noteRc, t->text3, GFX_TEXT_WRAP);
 
-	Gfx_Text(g, t->fSmall, d->status,
-		Ui_Rect(24, app->h - 34, app->w - 48, 18), t->text3,
+	Gfx_Text(g, t->fSmall, d->status, statusRc, t->text3,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 
 	UiSelect_DrawPopup(&d->sizeSel, &d->pm, ui);

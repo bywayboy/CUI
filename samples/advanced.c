@@ -21,6 +21,7 @@
 #include "ui/ui_paint.h"
 #include "ui/ui_frame.h"
 #include "ui/ui_ime.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "ui/ui_toast.h"
 #include "edit.h"
@@ -339,7 +340,7 @@ static void demo_render(HWND hwnd, const RECT *dirtyPx)
 {
 	RECT rc;
 	UiRect card, r;
-	float x, y, w;
+	float x, w;
 	int bSubmit, bReset, bToggle, bTheme, bQuit;
 	float intro;
 
@@ -390,82 +391,125 @@ static void demo_render(HWND hwnd, const RECT *dirtyPx)
 	card = Ui_Rect(24, 96, g.w - 48, g.h - 132);
 	Ui_Panel(&g.ui, card);
 
-	x = card.x + 28;
-	y = card.y + 26;
-	w = card.w - 56;
-
-	draw_wtext(g.gfx, g.theme.fLabel, L"名称", Ui_Rect(x, y, 120, 18),
-		g.theme.text2, GFX_TEXT_VCENTER);
-	draw_wtext(g.gfx, g.theme.fSmall, L"支持中文输入法 (组合串就地绘制)",
-		Ui_Rect(x + 70, y, 380, 18), g.theme.hint, GFX_TEXT_VCENTER);
-	g.fieldRc[0] = Ui_Rect(x, y + 24, w, 40);
-	g.edName.focused = (g.focus == 0);
-	g.edName.caretOn = g.blinkOn;
-	Edit_Draw(&g.ui, Ui_Id("demo.edit", 0, 0), g.fieldRc[0], &g.edName, L"输入名称");
-
-	y += 84;
-	draw_wtext(g.gfx, g.theme.fLabel, L"密码", Ui_Rect(x, y, 120, 18),
-		g.theme.text2, GFX_TEXT_VCENTER);
-	draw_wtext(g.gfx, g.theme.fSmall, L"已禁用输入法 (ImmAssociateContext(NULL))",
-		Ui_Rect(x + 70, y, 420, 18), g.theme.hint, GFX_TEXT_VCENTER);
-	g.fieldRc[1] = Ui_Rect(x, y + 24, w, 40);
-	g.edPass.focused = (g.focus == 1);
-	g.edPass.caretOn = g.blinkOn;
-	Edit_Draw(&g.ui, Ui_Id("demo.edit", 1, 0), g.fieldRc[1], &g.edPass, L"输入密码");
-
-	/* 按钮行 */
-	y += 92;
-	bSubmit = Ui_Button(&g.ui, Ui_Id("demo.btn.submit", 0, 0),
-		Ui_Rect(x, y, 110, 38), "提交", UI_BTN_PRIMARY, 1);
-	bReset = Ui_Button(&g.ui, Ui_Id("demo.btn.reset", 0, 0),
-		Ui_Rect(x + 122, y, 90, 38), "重置", UI_BTN_SECONDARY, 1);
-	bToggle = Ui_Button(&g.ui, Ui_Id("demo.btn.anim", 0, 0),
-		Ui_Rect(x + 224, y, 110, 38),
-		g.autoProgress ? "暂停动画" : "播放动画", UI_BTN_SECONDARY, 1);
-	bTheme = Ui_Button(&g.ui, Ui_Id("demo.btn.theme", 0, 0),
-		Ui_Rect(x + 346, y, 90, 38),
-		g.theme.themeId == UI_THEME_LIGHT ? "深色" : "浅色", UI_BTN_SECONDARY, 1);
-	bQuit = Ui_Button(&g.ui, Ui_Id("demo.btn.quit", 0, 0),
-		Ui_Rect(x + 448, y, 90, 38), "退出", UI_BTN_DANGER, 1);
-	(void)bSubmit; (void)bReset; (void)bToggle; (void)bTheme; (void)bQuit;
-
-	/* 进度条: 平滑值 + 轨道 */
-	y += 66;
-	draw_wtext(g.gfx, g.theme.fLabel, L"进度 (动画节拍)", Ui_Rect(x, y, 200, 18),
-		g.theme.text2, GFX_TEXT_VCENTER);
 	{
-		r = Ui_Rect(x, y + 24, w, 10);
+		UiStack col;
+		UiRect labelRow, row, foot;
+		UiRect bc[5];
+		UiFixedSize bf[5];
+		UiMeasureItem bit[5];
+		int bi;
+
+		Ui_StackBeginPad(&col, card, UI_COLUMN, 0.0f, 28, 26, 28, 20);
+		x = col.inner.x;
+		w = col.inner.w;
+
+		/* 名称: 标签行 + 输入框 */
+		labelRow = Ui_StackTake(&col, 18);
+		draw_wtext(g.gfx, g.theme.fLabel, L"名称",
+			Ui_Rect(labelRow.x, labelRow.y, 70, 18),
+			g.theme.text2, GFX_TEXT_VCENTER);
+		draw_wtext(g.gfx, g.theme.fSmall, L"支持中文输入法 (组合串就地绘制)",
+			Ui_Rect(labelRow.x + 70, labelRow.y, 380, 18),
+			g.theme.hint, GFX_TEXT_VCENTER);
+		Ui_StackSkip(&col, 6);
+		g.fieldRc[0] = Ui_StackTake(&col, 40);
+		g.edName.focused = (g.focus == 0);
+		g.edName.caretOn = g.blinkOn;
+		Edit_Draw(&g.ui, Ui_Id("demo.edit", 0, 0), g.fieldRc[0], &g.edName, L"输入名称");
+		Ui_StackSkip(&col, 20);
+
+		/* 密码 */
+		labelRow = Ui_StackTake(&col, 18);
+		draw_wtext(g.gfx, g.theme.fLabel, L"密码",
+			Ui_Rect(labelRow.x, labelRow.y, 70, 18),
+			g.theme.text2, GFX_TEXT_VCENTER);
+		draw_wtext(g.gfx, g.theme.fSmall, L"已禁用输入法 (ImmAssociateContext(NULL))",
+			Ui_Rect(labelRow.x + 70, labelRow.y, 420, 18),
+			g.theme.hint, GFX_TEXT_VCENTER);
+		Ui_StackSkip(&col, 6);
+		g.fieldRc[1] = Ui_StackTake(&col, 40);
+		g.edPass.focused = (g.focus == 1);
+		g.edPass.caretOn = g.blinkOn;
+		Edit_Draw(&g.ui, Ui_Id("demo.edit", 1, 0), g.fieldRc[1], &g.edPass, L"输入密码");
+		Ui_StackSkip(&col, 18);
+
+		/* 按钮行: 五个固定宽按钮 */
+		row = Ui_StackTake(&col, 38);
+		bf[0].w = 110.0f; bf[1].w = 90.0f; bf[2].w = 110.0f;
+		bf[3].w = 90.0f; bf[4].w = 90.0f;
+		for (bi = 0; bi < 5; bi++) bf[bi].h = row.h;
+		for (bi = 0; bi < 5; bi++) bit[bi] = Ui_FixedItem(&bf[bi], 0.0f);
+		if (!Ui_FlexLayout(row, UI_ROW, 12.0f, bit, 5, bc)) {
+			for (bi = 0; bi < 5; bi++)
+				bc[bi] = Ui_Rect(row.x + (float)bi * 102.0f, row.y,
+					bf[bi].w, row.h);
+		}
+		bSubmit = Ui_Button(&g.ui, Ui_Id("demo.btn.submit", 0, 0),
+			bc[0], "提交", UI_BTN_PRIMARY, 1);
+		bReset = Ui_Button(&g.ui, Ui_Id("demo.btn.reset", 0, 0),
+			bc[1], "重置", UI_BTN_SECONDARY, 1);
+		bToggle = Ui_Button(&g.ui, Ui_Id("demo.btn.anim", 0, 0),
+			bc[2], g.autoProgress ? "暂停动画" : "播放动画",
+			UI_BTN_SECONDARY, 1);
+		bTheme = Ui_Button(&g.ui, Ui_Id("demo.btn.theme", 0, 0),
+			bc[3], g.theme.themeId == UI_THEME_LIGHT ? "深色" : "浅色",
+			UI_BTN_SECONDARY, 1);
+		bQuit = Ui_Button(&g.ui, Ui_Id("demo.btn.quit", 0, 0),
+			bc[4], "退出", UI_BTN_DANGER, 1);
+		(void)bSubmit; (void)bReset; (void)bToggle; (void)bTheme; (void)bQuit;
+		Ui_StackSkip(&col, 22);
+
+		/* 进度条: 标签 + 轨道 */
+		draw_wtext(g.gfx, g.theme.fLabel, L"进度 (动画节拍)",
+			Ui_StackTake(&col, 18), g.theme.text2, GFX_TEXT_VCENTER);
+		Ui_StackSkip(&col, 6);
+		r = Ui_StackTake(&col, 10);
 		g.barRc = r;
 		/* overlay 存在时填充由合成器画; 否则由组件在主窗画 */
 		Ui_ProgressBar(&g.ui, r, g.barP,
 			!g.overlay || !Gfx_OverlayAlive(g.overlay));
-	}
+		Ui_StackSkip(&col, 18);
 
-	/* 状态行 (提交/重置时淡入) */
-	y += 58;
-	{
-		float sa = Ui_AnimGet(&g.ui, Ui_Id("demo.status", 0, 0), UI_AN_ALPHA, 1.0f);
-		float sy = Ui_AnimGet(&g.ui, Ui_Id("demo.status", 0, 0), UI_AN_OFFSET, 0.0f);
-		UiColor c = g.statusKind == 1 ? g.theme.green : g.theme.text2;
-		UiRect sr = Ui_Rect(x, y + sy, w, 22);
-		int baseA = (int)((c >> 24) & 0xFF);
-		Ui_AnimSetRect(&g.ui, Ui_Id("demo.status", 0, 0), Ui_Rect(x, y, w, 22));
-		draw_wtext(g.gfx, g.theme.fBody, g.status, sr,
-			Ui_ColorAlpha(c, (int)(baseA * sa)), GFX_TEXT_VCENTER);
-	}
-
-	/* 点击计数 (纯 ASCII, 直接给 Gfx_Text) */
-	{
-		UiRect cntRc = Ui_Rect(x, card.y + card.h - 30, 260, 18);
-		if (Gfx_IsVisible(g.gfx, cntRc)) {
-			char cnt[64];
-			wsprintfA(cnt, "button clicks: %d", g.clicks);
-			Gfx_Text(g.gfx, g.theme.fSmall, cnt, cntRc,
-				g.theme.hint, GFX_TEXT_VCENTER);
+		/* 状态行 (提交/重置时淡入) */
+		{
+			float sa = Ui_AnimGet(&g.ui, Ui_Id("demo.status", 0, 0), UI_AN_ALPHA, 1.0f);
+			float sy = Ui_AnimGet(&g.ui, Ui_Id("demo.status", 0, 0), UI_AN_OFFSET, 0.0f);
+			UiColor c = g.statusKind == 1 ? g.theme.green : g.theme.text2;
+			UiRect base = Ui_StackTake(&col, 22);
+			UiRect sr = Ui_Rect(base.x, base.y + sy, base.w, base.h);
+			int baseA = (int)((c >> 24) & 0xFF);
+			Ui_AnimSetRect(&g.ui, Ui_Id("demo.status", 0, 0), base);
+			draw_wtext(g.gfx, g.theme.fBody, g.status, sr,
+				Ui_ColorAlpha(c, (int)(baseA * sa)), GFX_TEXT_VCENTER);
 		}
-		draw_wtext(g.gfx, g.theme.fSmall, L"Tab 切换字段 · 回车提交 · Esc 取消焦点",
-			Ui_Rect(x + 260, card.y + card.h - 30, w - 260, 18),
-			g.theme.hint, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+
+		/* 页脚: 左计数 + 右提示, 贴卡片底部 */
+		Ui_StackSkip(&col, 8);
+		foot = Ui_StackTakeFill(&col);
+		{
+			UiRect fl[2];
+			UiFixedSize ff[2];
+			UiMeasureItem fit[2];
+			ff[0].w = 260.0f; ff[1].w = 0.0f;
+			ff[0].h = ff[1].h = 18.0f;
+			fit[0] = Ui_FixedItem(&ff[0], 0.0f);
+			fit[1] = Ui_FixedItem(&ff[1], 1.0f);
+			if (!Ui_FlexLayout(Ui_Rect(foot.x, card.y + card.h - 34,
+					foot.w, 18), UI_ROW, 0.0f, fit, 2, fl)) {
+				fl[0] = Ui_Rect(foot.x, card.y + card.h - 34, 260, 18);
+				fl[1] = Ui_Rect(foot.x + 260, card.y + card.h - 34,
+					foot.w - 260, 18);
+			}
+			if (Gfx_IsVisible(g.gfx, fl[0])) {
+				char cnt[64];
+				wsprintfA(cnt, "button clicks: %d", g.clicks);
+				Gfx_Text(g.gfx, g.theme.fSmall, cnt, fl[0],
+					g.theme.hint, GFX_TEXT_VCENTER);
+			}
+			draw_wtext(g.gfx, g.theme.fSmall,
+				L"Tab 切换字段 · 回车提交 · Esc 取消焦点", fl[1],
+				g.theme.hint, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+		}
 	}
 
 	/* Toast 最后画, 内部用 z-index 把遮罩/卡片放到基础控件之上 */

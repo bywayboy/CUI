@@ -7,6 +7,7 @@
 #include <windows.h>
 #include "ui/ui_app.h"
 #include "ui/ui_icon.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_nav.h"
 #include "ui/ui_popup.h"
 #include "ui/ui_widgets.h"
@@ -198,7 +199,7 @@ static void on_frame(UiApp *app, void *user)
 	UiIcon sun = UiIcon_Glyph(t->fIcon, 0xE706u);
 	UiId got[UI_NAV_MAX_DEPTH];
 	char crumb[256];
-	UiRect navRc, card, toolbar;
+	UiRect navRc, card, toolbar, bodyRc, statusRc;
 	int depth, vertical;
 
 	UiPopupManager_BeginFrame(&d->pm, ui);
@@ -219,62 +220,145 @@ static void on_frame(UiApp *app, void *user)
 	}
 
 	vertical = d->nav.layout == UI_NAV_VERTICAL;
-	toolbar = Ui_Rect(24, 82, app->w - 48, 34);
-	if (Ui_ButtonEx(ui, Ui_Id("nav.layout", 0, 0),
-		Ui_Rect(toolbar.x, toolbar.y, 96, toolbar.h),
-		vertical ? "切换为水平" : "切换为垂直", &plain, 1)) {
-		UiNavBar_SetLayout(&d->nav,
-			vertical ? UI_NAV_HORIZONTAL : UI_NAV_VERTICAL);
-		UiApp_Invalidate(app);
+	/* 纵向骨架: 工具条 / 主体(grow) / 状态行 */
+	{
+		UiRect inner = Ui_Rect(24, 82, app->w - 48, app->h - 102);
+		UiRect vc[3];
+		UiFixedSize vf[3];
+		UiMeasureItem vit[3];
+		vf[0].w = 0.0f; vf[0].h = 34.0f;
+		vf[1].w = 0.0f; vf[1].h = 0.0f;
+		vf[2].w = 0.0f; vf[2].h = 18.0f;
+		vit[0] = Ui_FixedItem(&vf[0], 0.0f);
+		vit[1] = Ui_FixedItem(&vf[1], 1.0f);
+		vit[1].minSize = 160.0f;
+		vit[2] = Ui_FixedItem(&vf[2], 0.0f);
+		if (!Ui_FlexLayout(inner, UI_COLUMN, 10.0f, vit, 3, vc)) {
+			vc[0] = Ui_Rect(inner.x, inner.y, inner.w, 34);
+			vc[1] = Ui_Rect(inner.x, inner.y + 44, inner.w, inner.h - 62);
+			vc[2] = Ui_Rect(inner.x, inner.y + inner.h - 18, inner.w, 18);
+		}
+		toolbar = vc[0];
+		bodyRc = vc[1];
+		statusRc = vc[2];
 	}
 	if (vertical) {
-		if (Ui_ButtonEx(ui, Ui_Id("nav.rail", 0, 0),
-			Ui_Rect(toolbar.x + 106, toolbar.y, 96, toolbar.h),
+		UiRect btns[3];
+		UiFixedSize bf[3];
+		UiMeasureItem bit[3];
+		int bi;
+		bf[0].w = 96.0f; bf[1].w = 96.0f; bf[2].w = 132.0f;
+		for (bi = 0; bi < 3; bi++) bf[bi].h = toolbar.h;
+		for (bi = 0; bi < 3; bi++) bit[bi] = Ui_FixedItem(&bf[bi], 0.0f);
+		if (!Ui_FlexLayout(toolbar, UI_ROW, 10.0f, bit, 3, btns)) {
+			btns[0] = Ui_Rect(toolbar.x, toolbar.y, 96, toolbar.h);
+			btns[1] = Ui_Rect(toolbar.x + 106, toolbar.y, 96, toolbar.h);
+			btns[2] = Ui_Rect(toolbar.x + 212, toolbar.y, 132, toolbar.h);
+		}
+		if (Ui_ButtonEx(ui, Ui_Id("nav.layout", 0, 0), btns[0],
+			"切换为水平", &plain, 1)) {
+			UiNavBar_SetLayout(&d->nav, UI_NAV_HORIZONTAL);
+			UiApp_Invalidate(app);
+		}
+		if (Ui_ButtonEx(ui, Ui_Id("nav.rail", 0, 0), btns[1],
 			d->nav.rail ? "展开图标栏" : "收起为图标栏", &plain, 1)) {
 			UiNavBar_SetRail(&d->nav, !d->nav.rail);
 			UiApp_Invalidate(app);
 		}
-	}
-	if (Ui_ButtonEx(ui, Ui_Id("nav.reset", 0, 0),
-		Ui_Rect(toolbar.x + 212, toolbar.y, 132, toolbar.h),
-		"恢复默认选中", &plain, 1)) {
-		UiId path[3] = { ID_PRODUCT, ID_DESKTOP, ID_COMPONENTS };
-		UiNavBar_SetSelected(&d->nav, path, 3);
-		UiApp_Invalidate(app);
-	}
-
-	if (vertical) {
-		navRc = Ui_Rect(24, 126, d->nav.rail ? 66.0f : 236.0f,
-			app->h - 218.0f);
-		card = Ui_Rect(navRc.x + navRc.w + 16, navRc.y,
-			app->w - navRc.x - navRc.w - 40, navRc.h);
+		if (Ui_ButtonEx(ui, Ui_Id("nav.reset", 0, 0), btns[2],
+			"恢复默认选中", &plain, 1)) {
+			UiId path[3] = { ID_PRODUCT, ID_DESKTOP, ID_COMPONENTS };
+			UiNavBar_SetSelected(&d->nav, path, 3);
+			UiApp_Invalidate(app);
+		}
 	} else {
-		navRc = Ui_Rect(24, 126, app->w - 48, 44);
-		card = Ui_Rect(24, 186, app->w - 48, 148);
+		UiRect btns[3];
+		UiFixedSize bf[2];
+		UiMeasureItem bit[2];
+		bf[0].w = 96.0f; bf[1].w = 132.0f;
+		bf[0].h = bf[1].h = toolbar.h;
+		bit[0] = Ui_FixedItem(&bf[0], 0.0f);
+		bit[1] = Ui_FixedItem(&bf[1], 0.0f);
+		if (!Ui_FlexLayout(toolbar, UI_ROW, 10.0f, bit, 2, btns)) {
+			btns[0] = Ui_Rect(toolbar.x, toolbar.y, 96, toolbar.h);
+			btns[1] = Ui_Rect(toolbar.x + 106, toolbar.y, 132, toolbar.h);
+		}
+		if (Ui_ButtonEx(ui, Ui_Id("nav.layout", 0, 0), btns[0],
+			"切换为垂直", &plain, 1)) {
+			UiNavBar_SetLayout(&d->nav, UI_NAV_VERTICAL);
+			UiApp_Invalidate(app);
+		}
+		if (Ui_ButtonEx(ui, Ui_Id("nav.reset", 0, 0), btns[1],
+			"恢复默认选中", &plain, 1)) {
+			UiId path[3] = { ID_PRODUCT, ID_DESKTOP, ID_COMPONENTS };
+			UiNavBar_SetSelected(&d->nav, path, 3);
+			UiApp_Invalidate(app);
+		}
 	}
-	UiNavBar_Draw(&d->nav, &d->pm, ui, navRc, 1);
+	if (vertical) {
+		/* 左导航固定宽 + 右内容占剩余 */
+		UiRect body = bodyRc;
+		UiRect parts[2];
+		UiFixedSize pf[2];
+		UiMeasureItem pit[2];
+		pf[0].w = d->nav.rail ? 66.0f : 236.0f;
+		pf[1].w = 0.0f;
+		pf[0].h = pf[1].h = body.h;
+		pit[0] = Ui_FixedItem(&pf[0], 0.0f);
+		pit[1] = Ui_FixedItem(&pf[1], 1.0f);
+		if (!Ui_FlexLayout(body, UI_ROW, 16.0f, pit, 2, parts)) {
+			parts[0] = Ui_Rect(body.x, body.y, pf[0].w, body.h);
+			parts[1] = Ui_Rect(body.x + pf[0].w + 16.0f, body.y,
+				body.w - pf[0].w - 16.0f, body.h);
+		}
+		navRc = parts[0];
+		card = parts[1];
+		UiNavBar_Draw(&d->nav, &d->pm, ui, navRc, 1);
+	} else {
+		navRc = Ui_Rect(bodyRc.x, bodyRc.y, bodyRc.w, 44);
+		UiNavBar_Draw(&d->nav, &d->pm, ui, navRc, 1);
+		card = Ui_Rect(bodyRc.x, bodyRc.y + 60, bodyRc.w, 148);
+	}
 
 	depth = UiNavBar_GetSelected(&d->nav, got, UI_NAV_MAX_DEPTH);
 	build_crumb(got, depth, crumb, (int)sizeof(crumb));
 
 	Ui_Panel(ui, card);
-	Gfx_Text(g, t->fLabel, "当前位置", Ui_Rect(card.x + 20, card.y + 16,
-		card.w - 40, 20), t->text3, GFX_TEXT_VCENTER);
-	Gfx_Text(g, t->fBig, crumb[0] ? crumb : "(无选中)",
-		Ui_Rect(card.x + 20, card.y + 42, card.w - 40, 30), t->text,
-		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-	Gfx_Text(g, t->fBody,
-		"选中路径会持续高亮祖先与叶子；父项默认只展开子菜单。",
-		Ui_Rect(card.x + 20, card.y + 80, card.w - 40, 22), t->text2,
-		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
-	Gfx_Text(g, t->fBody,
-		"水平模式尾部溢出后由 >> 收起；垂直模式可切换为纯图标栏，"
-		"高度不足时底部同样提供 >> 入口。",
-		Ui_Rect(card.x + 20, card.y + 104, card.w - 40, 40), t->text3,
-		GFX_TEXT_WRAP);
+	{
+		UiRect inner = Ui_Rect(card.x + 20, card.y + 16,
+			card.w - 40, card.h - 28);
+		UiRect vc[4];
+		UiFixedSize vf[4];
+		UiMeasureItem vit[4];
+		vf[0].w = 0.0f; vf[0].h = 20.0f;
+		vf[1].w = 0.0f; vf[1].h = 30.0f;
+		vf[2].w = 0.0f; vf[2].h = 22.0f;
+		vf[3].w = 0.0f; vf[3].h = 0.0f;
+		vit[0] = Ui_FixedItem(&vf[0], 0.0f);
+		vit[1] = Ui_FixedItem(&vf[1], 0.0f);
+		vit[2] = Ui_FixedItem(&vf[2], 0.0f);
+		vit[3] = Ui_FixedItem(&vf[3], 1.0f);
+		if (!Ui_FlexLayout(inner, UI_COLUMN, 6.0f, vit, 4, vc)) {
+			vc[0] = Ui_Rect(inner.x, inner.y, inner.w, 20);
+			vc[1] = Ui_Rect(inner.x, inner.y + 26, inner.w, 30);
+			vc[2] = Ui_Rect(inner.x, inner.y + 62, inner.w, 22);
+			vc[3] = Ui_Rect(inner.x, inner.y + 90, inner.w,
+				inner.h - 90);
+		}
+		Gfx_Text(g, t->fLabel, "当前位置", vc[0],
+			t->text3, GFX_TEXT_VCENTER);
+		Gfx_Text(g, t->fBig, crumb[0] ? crumb : "(无选中)",
+			vc[1], t->text, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		Gfx_Text(g, t->fBody,
+			"选中路径会持续高亮祖先与叶子；父项默认只展开子菜单。",
+			vc[2], t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		Gfx_Text(g, t->fBody,
+			"水平模式尾部溢出后由 >> 收起；垂直模式可切换为纯图标栏，"
+			"高度不足时底部同样提供 >> 入口。",
+			vc[3], t->text3, GFX_TEXT_WRAP);
+	}
 
-	Gfx_Text(g, t->fSmall, d->status,
-		Ui_Rect(24, app->h - 34, app->w - 48, 18), t->text3,
+	Gfx_Text(g, t->fSmall, d->status, statusRc, t->text3,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 
 	UiNavBar_DrawPopups(&d->nav, &d->pm, ui);

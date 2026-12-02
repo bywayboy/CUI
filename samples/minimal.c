@@ -9,6 +9,7 @@
 #include <windows.h>
 #include "ui/ui_app.h"
 #include "ui/ui_input.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "edit.h"
 
@@ -39,41 +40,42 @@ static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
-	UiRect card, rc;
-	float x, y, w;
+	UiRect card, row, btn;
+	UiStack col, bar;
 
 	Gfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),
 		14.0f, t->page, t->page2);
 
 	card = Ui_Rect(24, 24, app->w - 48, app->h - 48);
 	Ui_Panel(&app->ui, card);
-	x = card.x + 24;
-	y = card.y + 24;
-	w = card.w - 48;
+	Ui_StackBeginPad(&col, card, UI_COLUMN, 0.0f, 24, 24, 24, 24);
 
 	Gfx_Text(app->gfx, t->fBig, "CUI Minimal",
-		Ui_Rect(x, y, w, 30), t->text, GFX_TEXT_VCENTER);
-	y += 40;
+		Ui_StackTake(&col, 30), t->text, GFX_TEXT_VCENTER);
+	Ui_StackSkip(&col, 10);
 	Gfx_Text(app->gfx, t->fSmall,
 		"窗口/消息/DPI/IME/动画节拍由 UiApp 处理；这里只有业务 UI",
-		Ui_Rect(x, y, w, 20), t->hint, GFX_TEXT_VCENTER);
+		Ui_StackTake(&col, 20), t->hint, GFX_TEXT_VCENTER);
 
-	y += 32;
+	Ui_StackSkip(&col, 32);
 	UiInput_BeginFrame(&a->form);
-	rc = Ui_Rect(x, y, w, 40);
-	UiInput_SetRect(&a->form, a->name, rc);
+	UiInput_SetRect(&a->form, a->name, Ui_StackTake(&col, 40));
 	UiInput_Draw(&a->form, a->name);
 
-	y += 56;
+	Ui_StackSkip(&col, 16);
+	row = Ui_StackTake(&col, 38);
+	Ui_StackBegin(&bar, row, UI_ROW, 12, 0);
+	btn = Ui_StackTake(&bar, 110);
 	if (Ui_Button(&app->ui, Ui_Id("min.submit", 0, 0),
-			Ui_Rect(x, y, 110, 38), "提交", UI_BTN_PRIMARY, 1))
+			btn, "提交", UI_BTN_PRIMARY, 1))
 		submit(a);
+	btn = Ui_StackTake(&bar, 90);
 	if (Ui_Button(&app->ui, Ui_Id("min.quit", 0, 0),
-			Ui_Rect(x + 122, y, 90, 38), "退出", UI_BTN_DANGER, 1))
+			btn, "退出", UI_BTN_DANGER, 1))
 		UiApp_Close(app);
 
-	y += 54;
-	Gfx_Text(app->gfx, t->fBody, a->status, Ui_Rect(x, y, w, 22),
+	Ui_StackSkip(&col, 16);
+	Gfx_Text(app->gfx, t->fBody, a->status, Ui_StackTake(&col, 22),
 		t->text2, GFX_TEXT_VCENTER);
 }
 

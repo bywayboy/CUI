@@ -7,6 +7,7 @@
  */
 #include <windows.h>
 #include "ui/ui_app.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "ui/ui_image.h"
 
@@ -230,21 +231,26 @@ static void on_init(UiApp *app, void *user)
 	load_all(a);
 }
 
-static void draw_tile(App *a, UiImage *img, const char *label, float x, float y)
+static void draw_tile(App *a, UiImage *img, const char *label, UiRect col)
 {
 	UiTheme *t = &a->app->theme;
+	UiStack s;
 	char line[128];
 
-	Gfx_Text(a->app->gfx, t->fLabel, label, Ui_Rect(x, y, 280, 20),
+	Ui_StackBegin(&s, col, UI_COLUMN, 0.0f, 0);
+	Gfx_Text(a->app->gfx, t->fLabel, label, Ui_StackTake(&s, 20),
 		t->text2, GFX_TEXT_VCENTER);
-	UiImage_SetRect(img, Ui_Rect(x, y + 26, 280, 220));
+	Ui_StackSkip(&s, 6);
+	/* 图片保持 220 高的原始视区, 不随窗口拉伸 */
+	UiImage_SetRect(img, Ui_StackTake(&s, 220));
 	UiImage_Draw(img, t);
+	Ui_StackSkip(&s, 8);
 	sprintf(line, "%s", state_text(UiImage_State(img)));
-	Gfx_Text(a->app->gfx, t->fSmall, line, Ui_Rect(x, y + 254, 190, 18),
+	Gfx_Text(a->app->gfx, t->fSmall, line, Ui_StackTake(&s, 18),
 		t->text2, GFX_TEXT_VCENTER);
 	if (UiImage_State(img) == UI_IMG_ERROR) {
 		sprintf(line, "%s", UiImage_StrError(UiImage_LastError(img)));
-		Gfx_Text(a->app->gfx, t->fSmall, line, Ui_Rect(x, y + 272, 280, 18),
+		Gfx_Text(a->app->gfx, t->fSmall, line, Ui_StackTake(&s, 18),
 			t->red, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 	}
 }
@@ -254,71 +260,96 @@ static void on_frame(UiApp *app, void *user)
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
 	UiRect card = Ui_Rect(20, 20, app->w - 40, app->h - 40);
-	float x = card.x + 22, y = card.y + 20;
+	UiStack col;
+	UiRect tiles[3], row, cells[8];
+	UiFixedSize fx[3], bfx[8];
+	UiMeasureItem tit[3], bit[8];
+	float x, w;
 	char line[160];
+	int i;
 
 	Gfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h), 14.0f,
 		t->page, t->page2);
 	Ui_Panel(&app->ui, card);
+	Ui_StackBeginPad(&col, card, UI_COLUMN, 0.0f, 22, 20, 22, 20);
+	x = col.inner.x;
+	w = col.inner.w;
 
-	Gfx_Text(app->gfx, t->fBig, "CUI Image", Ui_Rect(x, y, 500, 30),
+	Gfx_Text(app->gfx, t->fBig, "CUI Image", Ui_StackTake(&col, 30),
 		t->text, GFX_TEXT_VCENTER);
 	sprintf(line, "WIC 解码 | GPU loading | %s | 对齐 %s",
 		fit_text(a->fit), anchor_text(a->anchor));
-	Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(x, y, card.w - 44, 30),
+	Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(x, col.inner.y, w, 30),
 		t->hint, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+	Ui_StackSkip(&col, 26);
 
-	y += 56;
-	draw_tile(a, a->imgUrl, "Bing 每日图 (HPImageArchive)", x, y);
-	draw_tile(a, a->imgFile, "本地文件: %TEMP%\\cui_image_demo.bmp", x + 304, y);
-	draw_tile(a, a->imgMem, "内存字节: SetBytes()", x + 608, y);
-
-	y += 300;
-	if (Ui_Button(&app->ui, Ui_Id("img.reload", 0, 0),
-			Ui_Rect(x, y, 112, 38), "重载全部", UI_BTN_PRIMARY, 1))
-		load_all(a);
-	if (Ui_Button(&app->ui, Ui_Id("img.clear", 0, 0),
-			Ui_Rect(x + 124, y, 84, 38), "清除", UI_BTN_SECONDARY, 1)) {
-		UiImage_Clear(a->imgUrl);
-		UiImage_Clear(a->imgFile);
-		UiImage_Clear(a->imgMem);
-		lstrcpynA(a->status, "已清除", (int)sizeof(a->status));
+	/* 三栏: 每栏固定 280 宽 (与原版一致), 高度为内容自然高度 */
+	row = Ui_StackTake(&col, 290.0f);
+	for (i = 0; i < 3; i++) {
+		fx[i].w = 280.0f;
+		fx[i].h = row.h;
+		tit[i] = Ui_FixedItem(&fx[i], 0.0f);
 	}
-	{
-		int bx = (int)x + 220;
+	if (Ui_FlexLayout(row, UI_ROW, 24.0f, tit, 3, tiles)) {
+		draw_tile(a, a->imgUrl, "Bing 每日图 (HPImageArchive)", tiles[0]);
+		draw_tile(a, a->imgFile, "本地文件: %TEMP%\\cui_image_demo.bmp", tiles[1]);
+		draw_tile(a, a->imgMem, "内存字节: SetBytes()", tiles[2]);
+	}
+	Ui_StackSkip(&col, 14);
+
+	/* 控制行: 固定按钮 + 弹性状态文本 */
+	row = Ui_StackTake(&col, 38);
+	for (i = 0; i < 8; i++) { bfx[i].w = 0.0f; bfx[i].h = 38.0f; }
+	bfx[0].w = 112.0f; bfx[1].w = 84.0f;
+	bfx[2].w = 68.0f; bfx[3].w = 68.0f; bfx[4].w = 68.0f; bfx[5].w = 68.0f;
+	bfx[6].w = 116.0f; bfx[7].w = 0.0f;
+	bit[0] = Ui_FixedItem(&bfx[0], 0.0f);
+	bit[1] = Ui_FixedItem(&bfx[1], 0.0f);
+	for (i = 2; i < 7; i++) bit[i] = Ui_FixedItem(&bfx[i], 0.0f);
+	bit[7] = Ui_FixedItem(&bfx[7], 1.0f);
+	if (Ui_FlexLayout(row, UI_ROW, 8.0f, bit, 8, cells)) {
+		if (Ui_Button(&app->ui, Ui_Id("img.reload", 0, 0),
+				cells[0], "重载全部", UI_BTN_PRIMARY, 1))
+			load_all(a);
+		if (Ui_Button(&app->ui, Ui_Id("img.clear", 0, 0),
+				cells[1], "清除", UI_BTN_SECONDARY, 1)) {
+			UiImage_Clear(a->imgUrl);
+			UiImage_Clear(a->imgFile);
+			UiImage_Clear(a->imgMem);
+			lstrcpynA(a->status, "已清除", (int)sizeof(a->status));
+		}
 		if (Ui_Button(&app->ui, Ui_Id("img.fit.contain", 0, 0),
-				Ui_Rect((float)bx, y, 68, 38), "留白",
+				cells[2], "留白",
 				a->fit == UI_IMG_FIT_CONTAIN ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
 			a->fit = UI_IMG_FIT_CONTAIN;
 			apply_style(a);
 		}
 		if (Ui_Button(&app->ui, Ui_Id("img.fit.cover", 0, 0),
-				Ui_Rect((float)bx + 76, y, 68, 38), "剪裁",
+				cells[3], "剪裁",
 				a->fit == UI_IMG_FIT_COVER ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
 			a->fit = UI_IMG_FIT_COVER;
 			apply_style(a);
 		}
 		if (Ui_Button(&app->ui, Ui_Id("img.fit.stretch", 0, 0),
-				Ui_Rect((float)bx + 152, y, 68, 38), "拉伸",
+				cells[4], "拉伸",
 				a->fit == UI_IMG_FIT_STRETCH ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
 			a->fit = UI_IMG_FIT_STRETCH;
 			apply_style(a);
 		}
 		if (Ui_Button(&app->ui, Ui_Id("img.fit.none", 0, 0),
-				Ui_Rect((float)bx + 228, y, 68, 38), "原始",
+				cells[5], "原始",
 				a->fit == UI_IMG_FIT_NONE ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
 			a->fit = UI_IMG_FIT_NONE;
 			apply_style(a);
 		}
 		if (Ui_Button(&app->ui, Ui_Id("img.anchor", 0, 0),
-				Ui_Rect((float)bx + 304, y, 116, 38),
-				anchor_text(a->anchor), UI_BTN_SECONDARY, 1)) {
+				cells[6], anchor_text(a->anchor), UI_BTN_SECONDARY, 1)) {
 			a->anchor = (a->anchor + 1) % 9;
 			apply_style(a);
 		}
+		Gfx_Text(app->gfx, t->fSmall, a->status, cells[7],
+			t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 	}
-	Gfx_Text(app->gfx, t->fSmall, a->status, Ui_Rect(x + 650, y, card.w - 700, 38),
-		t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 }
 
 static int on_animating(UiApp *app, void *user)

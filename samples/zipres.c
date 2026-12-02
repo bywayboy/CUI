@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <stdarg.h>
 #include "ui/ui_app.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "ui/ui_image.h"
 #include "res/ui_res.h"
@@ -251,12 +252,11 @@ static void on_frame(UiApp *app, void *user)
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
 	UiRect card = Ui_Rect(20, 20, app->w - 40, app->h - 40);
-	float x = card.x + 22, y = card.y + 18;
-	float top = card.y + 66;
-	float h = card.h - 66 - 96;
-	float w1 = 300.0f, w2 = 280.0f, gap = 16.0f;
-	float x1 = x, x2 = x1 + w1 + gap, x3 = x2 + w2 + gap;
-	float w3 = card.x + card.w - 22 - x3;
+	UiStack left;
+	UiRect body, cols[3], barcells[5], titleRc, barRc;
+	UiFixedSize cfx[3], bfx[5];
+	UiMeasureItem cit[3], bit[5];
+	float x1, w1, x2, w2, x3, w3, top, h;
 	char buf[160];
 	int i, maxRows;
 
@@ -264,19 +264,65 @@ static void on_frame(UiApp *app, void *user)
 		14.0f, t->page, t->page2);
 	Ui_Panel(&app->ui, card);
 
-	Gfx_Text(app->gfx, t->fBig, "CUI ZipRes", Ui_Rect(x, y, 360, 34),
+	/* 纵向骨架: 标题 34 / 三栏主体(grow) / 底部操作栏 36 */
+	{
+		UiRect inner = Ui_Rect(card.x + 22, card.y + 18,
+			card.w - 44, card.h - 36);
+		UiRect vc[3];
+		UiFixedSize vf[3];
+		UiMeasureItem vit[3];
+		vf[0].w = 0.0f; vf[0].h = 34.0f;
+		vf[1].w = 0.0f; vf[1].h = 0.0f;
+		vf[2].w = 0.0f; vf[2].h = 36.0f;
+		vit[0] = Ui_FixedItem(&vf[0], 0.0f);
+		vit[1] = Ui_FixedItem(&vf[1], 1.0f);
+		vit[1].minSize = 160.0f;
+		vit[2] = Ui_FixedItem(&vf[2], 0.0f);
+		if (!Ui_FlexLayout(inner, UI_COLUMN, 12.0f, vit, 3, vc)) {
+			vc[0] = Ui_Rect(inner.x, inner.y, inner.w, 34);
+			vc[1] = Ui_Rect(inner.x, inner.y + 46, inner.w, inner.h - 94);
+			vc[2] = Ui_Rect(inner.x, inner.y + inner.h - 36, inner.w, 36);
+		}
+		titleRc = vc[0];
+		body = vc[1];
+		barRc = vc[2];
+	}
+
+	Gfx_Text(app->gfx, t->fBig, "CUI ZipRes", titleRc,
 		t->text, GFX_TEXT_VCENTER);
 	Gfx_Text(app->gfx, t->fSmall,
 		"RCDATA(101) → ZIP32 → 按需 INFLATE · res:// 分派给 UiImage",
-		Ui_Rect(x + 340, y, card.w - 384, 34),
+		Ui_Rect(titleRc.x + 340, titleRc.y, titleRc.w - 362, titleRc.h),
 		t->hint, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+	cfx[0].w = 300.0f; cfx[1].w = 280.0f; cfx[2].w = 0.0f;
+	for (i = 0; i < 3; i++) cfx[i].h = body.h;
+	cit[0] = Ui_FixedItem(&cfx[0], 0.0f);
+	cit[1] = Ui_FixedItem(&cfx[1], 0.0f);
+	cit[2] = Ui_FixedItem(&cfx[2], 1.0f);
+	if (!Ui_FlexLayout(body, UI_ROW, 16.0f, cit, 3, cols)) {
+		cols[0] = Ui_Rect(body.x, body.y, 300, body.h);
+		cols[1] = Ui_Rect(body.x + 316, body.y, 280, body.h);
+		cols[2] = Ui_Rect(body.x + 612, body.y, body.w - 612, body.h);
+	}
+	top = body.y;
+	h = body.h;
+	x1 = cols[0].x; w1 = cols[0].w;
+	x2 = cols[1].x; w2 = cols[1].w;
+	x3 = cols[2].x; w3 = cols[2].w;
 
 	/* 左: 矢量图标 + fit 控件 */
-	Gfx_FillRoundRect(app->gfx, Ui_Rect(x1, top, w1, h), 12.0f, t->frame);
+	Gfx_FillRoundRect(app->gfx, cols[0], 12.0f, t->frame);
+	Ui_StackBeginPad(&left, cols[0], UI_COLUMN, 0.0f, 16, 12, 16, 12);
 	Gfx_Text(app->gfx, t->fLabel, "矢量图标  res://icons/logo.svg",
-		Ui_Rect(x1 + 16, top + 12, w1 - 32, 22), t->text, GFX_TEXT_VCENTER);
-	UiImage_SetRect(a->img, Ui_Rect(x1 + 16, top + 40, w1 - 32, 300));
+		Ui_StackTake(&left, 22), t->text, GFX_TEXT_VCENTER);
+	Ui_StackSkip(&left, 6);
+	{
+		/* 图片保持 300 高的原始视区, 不随窗口拉伸 */
+		UiRect img = Ui_StackTake(&left, 300);
+		UiImage_SetRect(a->img, img);
+	}
 	UiImage_Draw(a->img, t);
+	Ui_StackSkip(&left, 8);
 	if (UiImage_State(a->img) == UI_IMG_ERROR) {
 		snprintf(buf, sizeof(buf), "%s (err=%d)",
 			UiImage_StrError(UiImage_LastError(a->img)),
@@ -287,38 +333,52 @@ static void on_frame(UiApp *app, void *user)
 			(int)UiImage_IntrinsicWidth(a->img),
 			(int)UiImage_IntrinsicHeight(a->img));
 	}
-	Gfx_Text(app->gfx, t->fSmall, buf, Ui_Rect(x1 + 16, top + 346, w1 - 32, 20),
+	Gfx_Text(app->gfx, t->fSmall, buf, Ui_StackTake(&left, 20),
 		UiImage_State(a->img) == UI_IMG_ERROR ? t->red : t->hint,
 		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	Ui_StackSkip(&left, 2);
 	Gfx_Text(app->gfx, t->fMini,
 		"调整窗口或切换 fit: 按新视区重新栅格化, 不放大小位图。",
-		Ui_Rect(x1 + 16, top + 368, w1 - 32, 34), t->hint,
+		Ui_StackTake(&left, 34), t->hint,
 		GFX_TEXT_WRAP | GFX_TEXT_VCENTER);
 	{
-		float bx = x1 + 16;
-		float by = top + h - 46;
-		if (Ui_Button(&app->ui, Ui_Id("zr.fit.c", 0, 0),
-				Ui_Rect(bx, by, 84, 32), "留白",
-				a->fit == UI_IMG_FIT_CONTAIN ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
-			a->fit = UI_IMG_FIT_CONTAIN;
-			UiImage_SetFit(a->img, a->fit);
-		}
-		if (Ui_Button(&app->ui, Ui_Id("zr.fit.k", 0, 0),
-				Ui_Rect(bx + 92, by, 84, 32), "剪裁",
-				a->fit == UI_IMG_FIT_COVER ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
-			a->fit = UI_IMG_FIT_COVER;
-			UiImage_SetFit(a->img, a->fit);
-		}
-		if (Ui_Button(&app->ui, Ui_Id("zr.fit.s", 0, 0),
-				Ui_Rect(bx + 184, by, 84, 32), "拉伸",
-				a->fit == UI_IMG_FIT_STRETCH ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
-			a->fit = UI_IMG_FIT_STRETCH;
-			UiImage_SetFit(a->img, a->fit);
+		/* 弹簧把按钮行压到底部 */
+		float gap = Ui_StackRemaining(&left) - 32.0f;
+		UiRect row;
+		UiRect bc[3];
+		UiFixedSize f[3];
+		UiMeasureItem it[3];
+		if (gap > 0.0f) Ui_StackSkip(&left, gap);
+		row = Ui_StackTake(&left, 32);
+		f[0].w = 84.0f; f[1].w = 84.0f; f[2].w = 84.0f;
+		for (i = 0; i < 3; i++) f[i].h = row.h;
+		it[0] = Ui_FixedItem(&f[0], 0.0f);
+		it[1] = Ui_FixedItem(&f[1], 0.0f);
+		it[2] = Ui_FixedItem(&f[2], 0.0f);
+		if (Ui_FlexLayout(row, UI_ROW, 8.0f, it, 3, bc)) {
+			if (Ui_Button(&app->ui, Ui_Id("zr.fit.c", 0, 0),
+					bc[0], "留白",
+					a->fit == UI_IMG_FIT_CONTAIN ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
+				a->fit = UI_IMG_FIT_CONTAIN;
+				UiImage_SetFit(a->img, a->fit);
+			}
+			if (Ui_Button(&app->ui, Ui_Id("zr.fit.k", 0, 0),
+					bc[1], "剪裁",
+					a->fit == UI_IMG_FIT_COVER ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
+				a->fit = UI_IMG_FIT_COVER;
+				UiImage_SetFit(a->img, a->fit);
+			}
+			if (Ui_Button(&app->ui, Ui_Id("zr.fit.s", 0, 0),
+					bc[2], "拉伸",
+					a->fit == UI_IMG_FIT_STRETCH ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, 1)) {
+				a->fit = UI_IMG_FIT_STRETCH;
+				UiImage_SetFit(a->img, a->fit);
+			}
 		}
 	}
 
 	/* 中: 包内条目 */
-	Gfx_FillRoundRect(app->gfx, Ui_Rect(x2, top, w2, h), 12.0f, t->frame);
+	Gfx_FillRoundRect(app->gfx, cols[1], 12.0f, t->frame);
 	snprintf(buf, sizeof(buf), "包内条目 (%d)", a->count);
 	Gfx_Text(app->gfx, t->fLabel, buf, Ui_Rect(x2 + 14, top + 12, w2 - 28, 22),
 		t->text, GFX_TEXT_VCENTER);
@@ -334,7 +394,7 @@ static void on_frame(UiApp *app, void *user)
 			t->hint, GFX_TEXT_VCENTER);
 
 	/* 右: 文本预览 */
-	Gfx_FillRoundRect(app->gfx, Ui_Rect(x3, top, w3, h), 12.0f, t->frame);
+	Gfx_FillRoundRect(app->gfx, cols[2], 12.0f, t->frame);
 	Gfx_Text(app->gfx, t->fLabel, "预览", Ui_Rect(x3 + 14, top + 12, 80, 22),
 		t->text, GFX_TEXT_VCENTER);
 	Gfx_Text(app->gfx, t->fSmall,
@@ -345,21 +405,28 @@ static void on_frame(UiApp *app, void *user)
 	draw_preview(a, t, Ui_Rect(x3, top, w3, h));
 
 	/* 底部: 操作 + 状态 */
-	y = card.y + card.h - 66;
-	if (Ui_Button(&app->ui, Ui_Id("zr.mount", 0, 0),
-			Ui_Rect(x, y, 118, 36), "重新挂载", UI_BTN_PRIMARY, 1))
-		mount_(a);
-	if (Ui_Button(&app->ui, Ui_Id("zr.stream", 0, 0),
-			Ui_Rect(x + 126, y, 118, 36), "流式读取", UI_BTN_SECONDARY, 1))
-		stream_(a);
-	if (Ui_Button(&app->ui, Ui_Id("zr.none", 0, 0),
-			Ui_Rect(x + 252, y, 118, 36), "负例读取", UI_BTN_SECONDARY, 1))
-		negative_(a);
-	Gfx_Text(app->gfx, t->fSmall, a->status,
-		Ui_Rect(x + 386, y, card.w - 430, 36),
-		a->statusKind == 2 ? t->red :
-		(a->statusKind == 1 ? t->green : t->text2),
-		GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+	{
+		UiRect row = barRc;
+		bfx[0].w = 118.0f; bfx[1].w = 118.0f; bfx[2].w = 118.0f; bfx[3].w = 0.0f;
+		for (i = 0; i < 4; i++) bfx[i].h = row.h;
+		for (i = 0; i < 3; i++) bit[i] = Ui_FixedItem(&bfx[i], 0.0f);
+		bit[3] = Ui_FixedItem(&bfx[3], 1.0f);
+		if (Ui_FlexLayout(row, UI_ROW, 8.0f, bit, 4, barcells)) {
+			if (Ui_Button(&app->ui, Ui_Id("zr.mount", 0, 0),
+					barcells[0], "重新挂载", UI_BTN_PRIMARY, 1))
+				mount_(a);
+			if (Ui_Button(&app->ui, Ui_Id("zr.stream", 0, 0),
+					barcells[1], "流式读取", UI_BTN_SECONDARY, 1))
+				stream_(a);
+			if (Ui_Button(&app->ui, Ui_Id("zr.none", 0, 0),
+					barcells[2], "负例读取", UI_BTN_SECONDARY, 1))
+				negative_(a);
+			Gfx_Text(app->gfx, t->fSmall, a->status, barcells[3],
+				a->statusKind == 2 ? t->red :
+				(a->statusKind == 1 ? t->green : t->text2),
+				GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		}
+	}
 }
 
 static void on_mouse(UiApp *app, int msg, float mx, float my, void *user)

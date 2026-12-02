@@ -7,6 +7,7 @@
  */
 #include <windows.h>
 #include "ui/ui_app.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "ui/ui_webview.h"
 
@@ -251,8 +252,11 @@ static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
-	float bx, by;
-	UiRect content;
+	UiRect content, barRc, msgRc;
+	UiRect topRow, cells[5];
+	UiFixedSize tfx[5];
+	UiMeasureItem tit[5];
+	int i;
 
 	Gfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),
 		14.0f, t->page, t->page2);
@@ -262,67 +266,84 @@ static void on_frame(UiApp *app, void *user)
 		Gfx_Corners(14.0f, 14.0f, 0.0f, 0.0f), t->page);
 	Gfx_FillRect(app->gfx, Ui_Rect(0, WV_BAR - 1.0f, app->w, 1.0f),
 		t->border);
-	Gfx_Text(app->gfx, t->fBig, "CUI WebView2",
-		Ui_Rect(20, 0, app->w - 300, WV_BAR), t->text,
-		GFX_TEXT_VCENTER);
 
-	by = (WV_BAR - WV_BTN_H) * 0.5f;
-	bx = app->w - WV_PAD - WV_BTN_W;
-	if (Ui_Button(&app->ui, Ui_Id("wv.quit", 0, 0),
-			Ui_Rect(bx, by, WV_BTN_W, WV_BTN_H), "退出",
-			UI_BTN_DANGER, 1))
-		UiApp_Close(app);
-	bx -= WV_BTN_W + WV_BTN_GAP;
-	if (Ui_Button(&app->ui, Ui_Id("wv.reload", 0, 0),
-			Ui_Rect(bx, by, WV_BTN_W, WV_BTN_H), "刷新",
-			UI_BTN_SECONDARY, 1))
-		UiWebView_Reload(a->wv);
-	bx -= WV_BTN_W + WV_BTN_GAP;
-	if (Ui_Button(&app->ui, Ui_Id("wv.home", 0, 0),
-			Ui_Rect(bx, by, WV_BTN_W, WV_BTN_H), "主页",
-			UI_BTN_SECONDARY, 1))
-		UiWebView_GoHome(a->wv);
-	bx -= WV_BTN_W + WV_BTN_GAP;
-	if (Ui_Button(&app->ui, Ui_Id("wv.send", 0, 0),
-			Ui_Rect(bx, by, WV_BTN_W, WV_BTN_H), "发消息",
-			UI_BTN_PRIMARY, 1))
+	/* 顶栏一行: 标题(弹性) + 消息(弹性) + 四个固定按钮 */
+	topRow = Ui_Rect(20, (WV_BAR - WV_BTN_H) * 0.5f,
+		app->w - 20 - WV_PAD, WV_BTN_H);
+	tfx[0].w = 0.0f; tfx[1].w = 0.0f;
+	for (i = 2; i < 5; i++) tfx[i].w = WV_BTN_W;
+	for (i = 0; i < 5; i++) tfx[i].h = WV_BTN_H;
+	tit[0] = Ui_FixedItem(&tfx[0], 0.0f);
+	tit[1] = Ui_FixedItem(&tfx[1], 1.0f);
+	for (i = 2; i < 5; i++) tit[i] = Ui_FixedItem(&tfx[i], 0.0f);
+	if (!Ui_FlexLayout(topRow, UI_ROW, WV_BTN_GAP, tit, 5, cells)) {
+		cells[0] = Ui_Rect(topRow.x, topRow.y, 190, topRow.h);
+		cells[1] = Ui_Rect(topRow.x + 190, topRow.y, 1, topRow.h);
+		for (i = 2; i < 5; i++)
+			cells[i] = Ui_Rect(topRow.x + topRow.w
+				- (float)(5 - i) * (WV_BTN_W + WV_BTN_GAP), topRow.y,
+				WV_BTN_W, topRow.h);
+	}
+	Gfx_Text(app->gfx, t->fBig, "CUI WebView2", cells[0], t->text,
+		GFX_TEXT_VCENTER);
+	msgRc = cells[1];
+	if (Ui_Button(&app->ui, Ui_Id("wv.send", 0, 0), cells[2],
+			"发消息", UI_BTN_PRIMARY, 1))
 		UiWebView_PostWebMessageJson(a->wv,
 			L"{\"from\":\"cui\",\"text\":\"hello\"}");
+	if (Ui_Button(&app->ui, Ui_Id("wv.home", 0, 0), cells[3],
+			"主页", UI_BTN_SECONDARY, 1))
+		UiWebView_GoHome(a->wv);
+	if (Ui_Button(&app->ui, Ui_Id("wv.reload", 0, 0), cells[4],
+			"刷新", UI_BTN_SECONDARY, 1))
+		UiWebView_Reload(a->wv);
+
+	/* 内容区 grow + 底栏固定: Flex 自动分配剩余高度 */
+	{
+		UiRect vc[2];
+		UiFixedSize vf[2];
+		UiMeasureItem vit[2];
+		vf[0].w = 0.0f; vf[0].h = 0.0f;
+		vf[1].w = 0.0f; vf[1].h = WV_FOOT;
+		vit[0] = Ui_FixedItem(&vf[0], 1.0f);
+		vit[0].minSize = 100.0f;
+		vit[1] = Ui_FixedItem(&vf[1], 0.0f);
+		if (!Ui_FlexLayout(Ui_Rect(0, WV_BAR, app->w, app->h - WV_BAR),
+				UI_COLUMN, 0.0f, vit, 2, vc)) {
+			vc[0] = Ui_Rect(0, WV_BAR, app->w, app->h - WV_BAR - WV_FOOT);
+			vc[1] = Ui_Rect(0, app->h - WV_FOOT, app->w, WV_FOOT);
+		}
+		content = vc[0];
+		barRc = vc[1];
+	}
+	Ui_WebView(a->wv, &app->ui, content);
 
 	if (a->msg[0]) {
-		Gfx_Text(app->gfx, t->fSmall, a->msg,
-			Ui_Rect(210, 0, app->w - 556, WV_BAR),
+		Gfx_Text(app->gfx, t->fSmall, a->msg, msgRc,
 			a->failed ? t->danger : t->hint, GFX_TEXT_VCENTER);
 	}
-
-	/* 内容区: 每帧只更新视觉矩形; controller 不重建 */
-	content = Ui_Rect(0, WV_BAR, app->w,
-		app->h - WV_BAR - WV_FOOT);
-	Ui_WebView(a->wv, &app->ui, content);
 
 	/* 底栏: P0 事件计数器 (演示绑定是否生效) */
 	{
 		char stats[192];
-		float fy = app->h - WV_FOOT;
-		Gfx_FillRoundRectCorners(app->gfx,
-			Ui_Rect(0, fy, app->w, WV_FOOT),
+		Gfx_FillRoundRectCorners(app->gfx, barRc,
 			Gfx_Corners(0.0f, 0.0f, 14.0f, 14.0f), t->page);
-		Gfx_FillRect(app->gfx, Ui_Rect(0, fy, app->w, 1.0f), t->border);
+		Gfx_FillRect(app->gfx, Ui_Rect(0, barRc.y, app->w, 1.0f), t->border);
 		wsprintfA(stats, "事件: Source %d  历史 %d  ContentLoading %d  "
 			"DOMContentLoaded %d  标题 %d", a->nSource, a->nHistory,
 			a->nLoading, a->nDom, a->nTitle);
 		if (a->tDone && a->tNav) {
 			char tbuf[128];
-			DWORD content = a->tContent ? a->tContent - a->tNav : 0;
+			DWORD contentMs = a->tContent ? a->tContent - a->tNav : 0;
 			DWORD dom = a->tDom ? a->tDom - a->tNav : 0;
 			wsprintfA(tbuf, "  |  启动 %u ms  导航->内容 %u ms  "
 				"导航->DOM %u ms  导航->完成 %u ms",
-				a->tCreated - a->t0, content, dom,
+				a->tCreated - a->t0, contentMs, dom,
 				a->tDone - a->tNav);
 			lstrcatA(stats, tbuf);
 		}
 		Gfx_Text(app->gfx, t->fSmall, stats,
-			Ui_Rect(12, fy, app->w - 24, WV_FOOT), t->hint,
+			Ui_Rect(barRc.x + 12, barRc.y, barRc.w - 24, barRc.h), t->hint,
 			GFX_TEXT_VCENTER);
 	}
 }

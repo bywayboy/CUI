@@ -9,6 +9,7 @@
 #include <windows.h>
 #include "ui/ui_app.h"
 #include "ui/ui_input.h"
+#include "ui/ui_layout.h"
 #include "ui/ui_widgets.h"
 #include "edit.h"
 #include "net/ui_net.h"
@@ -253,70 +254,114 @@ static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
-	UiRect card, rc;
-	float x, y, w;
+	UiRect card, row, rc, inner;
+	UiRect vc[6];
+	UiFixedSize vf[6];
+	UiMeasureItem vit[6];
+	UiRect cells[5];
+	UiFixedSize fx[5];
+	UiMeasureItem it[5];
+	float x, w;
 	char line[128];
 	char *p;
-	int ly;
+	int ly, i;
 
 	Gfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),
 		14.0f, t->page, t->page2);
 	card = Ui_Rect(20, 20, app->w - 40, app->h - 40);
 	Ui_Panel(&app->ui, card);
-	x = card.x + 22;
-	y = card.y + 18;
-	w = card.w - 44;
 
-	Gfx_Text(app->gfx, t->fBig, "CUI 网络层", Ui_Rect(x, y, w, 30),
+	/* 纵向骨架: 标题/三行控件/分隔线 固定高, 日志 grow 吃掉剩余 */
+	inner = Ui_Rect(card.x + 22, card.y + 18, card.w - 44, card.h - 36);
+	x = inner.x;
+	w = inner.w;
+	vf[0].w = 0.0f; vf[0].h = 30.0f;
+	vf[1].w = 0.0f; vf[1].h = 36.0f;
+	vf[2].w = 0.0f; vf[2].h = 36.0f;
+	vf[3].w = 0.0f; vf[3].h = 36.0f;
+	vf[4].w = 0.0f; vf[4].h = 1.0f;
+	vf[5].w = 0.0f; vf[5].h = 0.0f;
+	for (i = 0; i < 5; i++) vit[i] = Ui_FixedItem(&vf[i], 0.0f);
+	vit[5] = Ui_FixedItem(&vf[5], 1.0f);
+	vit[5].minSize = 40.0f;
+	if (!Ui_FlexLayout(inner, UI_COLUMN, 10.0f, vit, 6, vc)) {
+		float yy = inner.y;
+		for (i = 0; i < 5; i++) {
+			vc[i] = Ui_Rect(inner.x, yy, inner.w, vf[i].h);
+			yy += vf[i].h + 10.0f;
+		}
+		vc[5] = Ui_Rect(inner.x, yy, inner.w,
+			inner.y + inner.h - yy);
+	}
+
+	Gfx_Text(app->gfx, t->fBig, "CUI 网络层", vc[0],
 		t->text, GFX_TEXT_VCENTER);
 	wsprintfA(line, "IO 线程 + IOCP + SChannel | 定时器 %d s", a->ticks);
-	Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(x, y, w, 30),
+	Gfx_Text(app->gfx, t->fSmall, line, vc[0],
 		t->hint, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
-	y += 40;
 
 	UiInput_BeginFrame(&a->form);
 
-	Gfx_Text(app->gfx, t->fSmall, "URL", Ui_Rect(x, y, 40, 22),
-		t->text2, GFX_TEXT_VCENTER);
-	UiInput_SetRect(&a->form, a->url, Ui_Rect(x + 44, y, w - 340, 36));
-	UiInput_Draw(&a->form, a->url);
-	if (Ui_Button(&app->ui, Ui_Id("net.get", 0, 0), Ui_Rect(x + w - 288, y, 84, 36),
-			"GET", UI_BTN_PRIMARY, 1)) do_get(a);
-	if (Ui_Button(&app->ui, Ui_Id("net.post", 0, 0), Ui_Rect(x + w - 196, y, 90, 36),
-			"POST", UI_BTN_SECONDARY, 1)) do_post(a);
-	if (Ui_Button(&app->ui, Ui_Id("net.cancel", 0, 0), Ui_Rect(x + w - 98, y, 98, 36),
-			"取消", UI_BTN_SECONDARY, 1)) do_cancel(a);
-	y += 46;
+	/* URL 行: 标签 44 + 弹性输入 + 三个固定按钮 */
+	row = vc[1];
+	for (i = 0; i < 5; i++) {
+		fx[i].w = 0.0f; fx[i].h = row.h;
+	}
+	fx[0].w = 44.0f; fx[1].w = 0.0f;
+	fx[2].w = 84.0f; fx[3].w = 90.0f; fx[4].w = 98.0f;
+	it[0] = Ui_FixedItem(&fx[0], 0.0f);
+	it[1] = Ui_FixedItem(&fx[1], 1.0f);
+	for (i = 2; i < 5; i++) it[i] = Ui_FixedItem(&fx[i], 0.0f);
+	if (Ui_FlexLayout(row, UI_ROW, 8.0f, it, 5, cells)) {
+		Gfx_Text(app->gfx, t->fSmall, "URL", cells[0], t->text2, GFX_TEXT_VCENTER);
+		UiInput_SetRect(&a->form, a->url, cells[1]);
+		UiInput_Draw(&a->form, a->url);
+		if (Ui_Button(&app->ui, Ui_Id("net.get", 0, 0), cells[2],
+				"GET", UI_BTN_PRIMARY, 1)) do_get(a);
+		if (Ui_Button(&app->ui, Ui_Id("net.post", 0, 0), cells[3],
+				"POST", UI_BTN_SECONDARY, 1)) do_post(a);
+		if (Ui_Button(&app->ui, Ui_Id("net.cancel", 0, 0), cells[4],
+				"取消", UI_BTN_SECONDARY, 1)) do_cancel(a);
+	}
+	/* 请求体行: 标签 56 + 弹性输入 + 固定按钮 */
+	row = vc[2];
+	fx[0].w = 56.0f; fx[1].w = 0.0f; fx[2].w = 114.0f;
+	it[0] = Ui_FixedItem(&fx[0], 0.0f);
+	it[1] = Ui_FixedItem(&fx[1], 1.0f);
+	it[2] = Ui_FixedItem(&fx[2], 0.0f);
+	if (Ui_FlexLayout(row, UI_ROW, 8.0f, it, 3, cells)) {
+		Gfx_Text(app->gfx, t->fSmall, "请求体", cells[0], t->text2, GFX_TEXT_VCENTER);
+		UiInput_SetRect(&a->form, a->body, cells[1]);
+		UiInput_Draw(&a->form, a->body);
+		if (Ui_Button(&app->ui, Ui_Id("net.wsopen", 0, 0), cells[2],
+				"WS 连接", UI_BTN_PRIMARY, 1))
+			do_ws_open(a);
+	}
+	/* WS URL 行: 标签 56 + 弹性输入 + 两个固定按钮 */
+	row = vc[3];
+	fx[0].w = 56.0f; fx[1].w = 0.0f; fx[2].w = 110.0f; fx[3].w = 146.0f;
+	it[0] = Ui_FixedItem(&fx[0], 0.0f);
+	it[1] = Ui_FixedItem(&fx[1], 1.0f);
+	it[2] = Ui_FixedItem(&fx[2], 0.0f);
+	it[3] = Ui_FixedItem(&fx[3], 0.0f);
+	if (Ui_FlexLayout(row, UI_ROW, 8.0f, it, 4, cells)) {
+		Gfx_Text(app->gfx, t->fSmall, "WS URL", cells[0], t->text2, GFX_TEXT_VCENTER);
+		UiInput_SetRect(&a->form, a->wsUrl, cells[1]);
+		UiInput_Draw(&a->form, a->wsUrl);
+		if (Ui_Button(&app->ui, Ui_Id("net.wssend", 0, 0), cells[2],
+				"发送", UI_BTN_SECONDARY, 1))
+			do_ws_send(a);
+		if (Ui_Button(&app->ui, Ui_Id("net.wsclose", 0, 0), cells[3],
+				"断开", UI_BTN_SECONDARY, 1))
+			do_ws_close(a);
+	}
+	Gfx_FillRect(app->gfx, vc[4], t->border);
 
-	Gfx_Text(app->gfx, t->fSmall, "请求体", Ui_Rect(x, y, 52, 22),
-		t->text2, GFX_TEXT_VCENTER);
-	UiInput_SetRect(&a->form, a->body, Ui_Rect(x + 56, y, w - 180, 36));
-	UiInput_Draw(&a->form, a->body);
-	if (Ui_Button(&app->ui, Ui_Id("net.wsopen", 0, 0),
-			Ui_Rect(x + w - 114, y, 114, 36), "WS 连接", UI_BTN_PRIMARY, 1))
-		do_ws_open(a);
-	y += 44;
-
-	Gfx_Text(app->gfx, t->fSmall, "WS URL", Ui_Rect(x, y, 52, 22),
-		t->text2, GFX_TEXT_VCENTER);
-	UiInput_SetRect(&a->form, a->wsUrl, Ui_Rect(x + 56, y, w - 330, 36));
-	UiInput_Draw(&a->form, a->wsUrl);
-	if (Ui_Button(&app->ui, Ui_Id("net.wssend", 0, 0),
-			Ui_Rect(x + w - 264, y, 110, 36), "发送", UI_BTN_SECONDARY, 1))
-		do_ws_send(a);
-	if (Ui_Button(&app->ui, Ui_Id("net.wsclose", 0, 0),
-			Ui_Rect(x + w - 146, y, 146, 36), "断开", UI_BTN_SECONDARY, 1))
-		do_ws_close(a);
-	y += 48;
-
-	rc = Ui_Rect(x, y + 4, w, 1);
-	Gfx_FillRect(app->gfx, rc, t->border);
-	y += 14;
-
-	/* 日志 */
+	/* 日志: Flex 分配的剩余区域 */
+	rc = vc[5];
 	p = a->log;
-	ly = (int)(y);
-	while (*p && ly < (int)(card.y + card.h - 14)) {
+	ly = (int)rc.y;
+	while (*p && ly < (int)(rc.y + rc.h - 4)) {
 		char *nl = p;
 		int n;
 		while (*nl && *nl != '\n') nl++;
@@ -324,7 +369,7 @@ static void on_frame(UiApp *app, void *user)
 		if (n > 220) n = 220;
 		memcpy(line, p, (size_t)n);
 		line[n] = '\0';
-		Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(x, (float)ly, w, 18),
+		Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(rc.x, (float)ly, rc.w, 18),
 			t->text2, GFX_TEXT_VCENTER);
 		ly += 18;
 		p = (*nl == '\n') ? nl + 1 : nl;
