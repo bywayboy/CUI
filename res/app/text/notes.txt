@@ -1,0 +1,31 @@
+CUI 资源包样例 (zipres)
+=======================
+
+这个文本来自 res\app\text\notes.txt，
+构建期由 bin\cui_zip.exe 压缩进 build\app_res.zip，
+再通过 rc.exe 以 RCDATA(101) 嵌入 cui_zipres.exe。
+
+运行期没有任何文件被解压到临时目录：
+UiRes_AttachResource 只解析 EOCD 与中央目录，
+每次 UiRes_Load 按需 INFLATE，并校验 CRC32。
+
+访问方式
+--------
+1) UiImage_LoadUrl(img, "res://icons/logo.svg")
+   res:// 由全局资源回调分派，图片组件零接线。
+2) UiRes_Load("res://data/theme.json", &len)
+   返回 malloc 缓冲，调用方 free。
+3) UiRes_Open / UiRes_ReadChunk / UiRes_Close
+   流式读取，本页的“流式读取”按钮以 17 字节分片验证。
+4) UiRes_Has / UiRes_PathAt / UiRes_Count
+   列出包内条目，名字为 UTF-8，查找 ASCII 大小写不敏感。
+
+开发期热替换
+------------
+设置环境变量 CUI_RES_FILE=<zip 路径> 后启动，
+挂载会优先使用外部 zip，改资源无需重新编译。
+
+路径规则
+--------
+res://a/b 与 res:/a/b 等价；反斜杠按斜杠处理；
+拒绝 ".."、盘符与绝对路径；?query 与 #fragment 会被截掉。

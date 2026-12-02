@@ -62,6 +62,12 @@ CUI 是安装器界面层（`installer/src/ui` + `gfx` + 自绘 `UiEdit`）的�
   Light/Dark、模板受控变换、对比度自动校验），可分别锁定主色/中性色/语义色
   后重抽，单步撤销；工程自动保存到 exe 旁 `theme_editor.palette`，一键生成
   可回贴 `ui_theme.c` 的 `theme_apply_preset()` 并保存/复制。
+- `samples/zipres.c`：**内嵌资源包样例**。启动挂载 RCDATA(101) 里的 ZIP，
+  左侧用 `UiImage_LoadUrl("res://icons/logo.svg")` 渲染矢量图标（改窗口或
+  切换 fit 时按新视区重栅格化）；中间列出包内条目，点击右侧预览文本；
+  “流式读取”以 17 字节分片验证 `UiRes_Open/UiRes_ReadChunk`；
+  “负例读取”验证缺失条目返回 `UI_RES_E_NOTFOUND` 而不崩溃。
+  开发期设 `CUI_RES_FILE=<zip>` 可热替换内嵌包，无需重编。
 - `samples/gallery.c` + `samples/gallery_docs.c` + `samples/gallery_icons.c`：**综合组件画廊（约 12000 行）**。
   左侧导航列出全部 32 页（31 个组件/能力页 + 欢迎页），每页六个标签：**演示**（真实可
   操作组件）、**属性**（改参数右侧预览实时变化，**右下角同步生成可复制的创建
@@ -127,6 +133,7 @@ CUI/
 │  ├─ net.c               网络层：HTTP(S) / WebSocket(wss) / UiTimer
 │  ├─ ws_server.c         WebSocket 服务端：ws/wss / 回显 / 广播 / 连接日志
 │  ├─ image.c             图片：URL / 本地文件 / 内存 + GPU loading
+│  ├─ zipres.c            内嵌资源包：RCDATA 挂载 / 条目列表 / res:// SVG / 流式
 │  ├─ webview.c           WebView2：视觉托管 / 窗口回退 / 输入 / 虚拟主机
 │  └─ theme_editor.c      主题编辑器：双模式 68 色 + 5 圆角 / 预览 / 导出预设
 ├─ tests/
@@ -230,6 +237,7 @@ bin\cui_net.exe         REM 网络层：HTTP(S) / WS / WSS / UiTimer
 bin\cui_ws_server.exe   REM WebSocket 服务端：WS/WSS / 回显 / 广播
 bin\cui_net_test.exe    REM 网络层断言（CUI_NET_LIVE=1 跑实网，需先起 tests\net_server_*.ps1）
 bin\cui_image.exe       REM 图片：URL / 文件 / 内存 + GPU loading 动画
+bin\cui_zipres.exe      REM 内嵌资源包：RCDATA ZIP / 条目预览 / res:// SVG / 流式读取
 bin\cui_webview.exe     REM WebView2：DComp 视觉托管 / ULW 窗口回退 / 输入
 bin\cui_markdown.exe    REM Markdown 阅读器 + 编辑器：目录树 / 历史 / 本地与远程
 bin\cui_md_test.exe     REM Markdown 解析器断言（金样 / 性能上限）

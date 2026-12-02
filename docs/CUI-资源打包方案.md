@@ -104,7 +104,8 @@ src\res\ui_res.h/.c          挂载(RCDATA/内存/文件)、路径规范化、�
 src\res\ui_res_ui.c          注册 res:// 钩子; UiRes_Svg (GfxSvg 便捷函数)
 tools\zip_pack.c             构建工具 CLI (cui_zip.exe)
 tests\res_test.c             内核/挂载/RCDATA/负例/确定性测试
-res\app\...                  示例资源 (svg/html/json)
+samples\zipres.c             样例: 挂载/条目预览/res:// SVG/流式/负例
+res\app\...                  示例资源 (svg/html/json/txt)
 build\res.mk, app_res.rc     build.cmd 生成 (资源清单 + 绝对路径 rc)
 ```
 

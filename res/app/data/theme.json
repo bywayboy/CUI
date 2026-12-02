@@ -1,0 +1,11 @@
+{
+  "name": "cui-light",
+  "radius": 12,
+  "colors": {
+    "page": "#ECF1FB",
+    "card": "#FFFFFF",
+    "accent": "#2D7FF9",
+    "success": "#1F9D55",
+    "danger": "#E5484D"
+  }
+}
