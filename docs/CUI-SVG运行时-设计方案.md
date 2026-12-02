@@ -126,11 +126,17 @@ void     Gfx_PopRoundClip(Gfx *g);
 
 实现：
 
-- `gfx_d2d.cpp` QI `ID2D1DeviceContext5 *dc5`，DComp 路径可用。
+- DComp 路径：`gfx_d2d.cpp` 在 `InitDcomp` 后 QI `ID2D1DeviceContext5 *dc5`，
+  矢量直绘。
+- ULW 路径：`DCRenderTarget` 没有 DC5，因此按需另建一套独立设备
+  （D3D11 → WARP、`ID2D1Device` → `CreateDeviceContext` → QI DC5），
+  把 SVG 按实际像素尺寸栅格化到离屏 B8G8R8A8 纹理并 `DrawBitmap`；
+  结果按 (svg, rev, 像素尺寸) 走 LRU 缓存，尺寸/tint 变化才重画。
 - `GfxSvg` 保存 `doc`、内在尺寸、当前 root 尺寸、设备代际、tint 状态与
   可 tint 的 paint 元素列表。
 - 流使用 `CreateStreamOnHGlobal`，已有 `ole32.lib`。
-- ULW 路径没有 `ID2D1DeviceContext5`，`Gfx_SvgAvailable()` 返回 0。
+- 设备上下文按呈现路径二选一；`Gfx_SvgAvailable()` 在路径未定（首帧前）
+  时返回 0，解码推迟到 Gfx 就绪后由 `UiImage` 重试。
 - 圆角裁剪使用 layer + rounded geometry mask；单独维护 `roundClipDepth`，
   不复用 `alphaLayer`。
 - 所有 Gfx 帧重置路径都要清理 round clip 层。
@@ -265,6 +271,6 @@ int    UiIcon_Ready(const UiIcon *icon);
 4. 窗口拉伸或组件尺寸变化时 SVG 轮廓保持清晰；不出现固定位图放大。
 5. TILE 五种模式视觉正确，性能可接受。
 6. 按钮、TabBar、NavBar SVG 图标 tint/禁用/DPI 正确。
-7. ULW 回退时不崩溃；SVG 安全降级。
+7. ULW 回退时 SVG 正常渲染（独立 DC5 栅格化），尺寸变化清晰。
 8. Gallery 可运行，相关页面可交互。
 9. SVG 编辑器源码未改动。

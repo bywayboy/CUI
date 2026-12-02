@@ -76,6 +76,7 @@ struct GfxSvg {
 	GfxSvgTintRef *tints;
 	int tintCount;
 	int tintCap;
+	unsigned rev;              /* tint 等变更计数, 栅格缓存键 */
 };
 
 #define GFX_ROUNDCLIP_MAX 16
@@ -147,6 +148,17 @@ typedef struct {
 	ID2D1GradientStopCollection *stops;
 } GfxSvgGradCache;
 
+/* ULW 回退路径没有 DeviceContext5, SVG 用独立设备按实际像素尺寸栅格化,
+ * 结果缓存在这里 (仅尺寸/tint 变化时重画). */
+#define GFX_SVG_RASTER_MAX 32
+typedef struct {
+	GfxSvg *svg;
+	unsigned rev;
+	int pw, ph;              /* 栅格像素尺寸 */
+	uint32_t lastUse;
+	ID2D1Bitmap *bmp;        /* 由 g->rt (DCRenderTarget) 创建 */
+} GfxSvgRaster;
+
 struct GfxFx;
 struct GfxFxQ;
 struct GfxPart;
@@ -171,6 +183,17 @@ struct Gfx {
 	ID2D1Bitmap1 *swapTarget;
 	ID2D1Bitmap1 *uiTarget;
 	ID3D11Texture2D *uiTex;      /* uiTarget 的底层纹理: 快照从这里取 */
+	/* ULW 回退: SVG 专用 D3D/D2D 设备 (DCRenderTarget 无 DC5) */
+	ID3D11Device *svgD3d;
+	ID3D11DeviceContext *svgCtx;
+	ID2D1Device *svgD2D;
+	ID2D1DeviceContext5 *svgDc5;
+	ID3D11Texture2D *svgTex;     /* 栅格目标纹理, 尺寸随 dst 变化 */
+	ID2D1Bitmap1 *svgTarget;
+	ID3D11Texture2D *svgStage;   /* 回读用 staging */
+	int svgTexW, svgTexH;
+	GfxSvgRaster svgRasters[GFX_SVG_RASTER_MAX];
+	uint32_t svgClock;
 	IDCompositionDevice *compDevice;
 	IDCompositionTarget *compTarget;
 	IDCompositionVisual *compVisual;
@@ -501,6 +524,11 @@ static void ReleaseBrushes(Gfx *g)
 
 /* ULW 表面: resize 时优先复用同一个 DCRenderTarget, 只重绑新 DIB。
  * D2D 位图资源属于该 RT, 复用 RT 可避免位图失效 (无需重新解码)。 */
+static void svg_raster_clear(Gfx *g);
+static void svg_raster_forget(Gfx *g, GfxSvg *svg);
+static int InitSvgDevice(Gfx *g);
+static void ReleaseSvgDevice(Gfx *g);
+
 static int CreateSurface(Gfx *g)
 {
 	HDC oldDC;
@@ -512,6 +540,7 @@ static int CreateSurface(Gfx *g)
 	HRESULT hr;
 
 	if (!g || !g->d2d || g->pw <= 0 || g->ph <= 0) return 0;
+	svg_raster_clear(g);   /* 缓存位图绑定旧 RT, 必须先释放 */
 	ReleaseBrushes(g);
 	ReleaseGradients(g);
 	ReleasePathCaches(g);
@@ -961,6 +990,7 @@ void Gfx_Shutdown(Gfx *g)
 	for (int i = 0; i < GFX_TEXT_CACHE_MAX; i++)
 		SAFE_RELEASE(g->textCache[i].layout);
 	if (g->useDcomp) ReleaseDcomp(g);
+	ReleaseSvgDevice(g);
 	SAFE_RELEASE(g->dcRt);
 	g->rt = NULL;
 	if (g->dib) { DeleteObject(g->dib); g->dib = NULL; }
@@ -6185,7 +6215,11 @@ void Gfx_DrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst)
 
 int Gfx_SvgAvailable(Gfx *g)
 {
-	return g && g->dc5 && g->dc ? 1 : 0;
+	if (!g) return 0;
+	if (g->useDcomp) return g->dc5 && g->dc ? 1 : 0;
+	/* 路径未定 (首帧前) 时先报不可用, 解码会推迟到 Gfx 就绪后 */
+	if (!g->dcompTried) return 0;
+	return InitSvgDevice(g);
 }
 
 static int svg_tint_add(GfxSvg *s, ID2D1SvgElement *el, UINT32 attr)
@@ -6272,8 +6306,231 @@ static void svg_set_viewport(GfxSvg *s, float w, float h)
 	s->vpH = h;
 }
 
+/* ── ULW 回退: SVG 独立设备与栅格缓存 ──────────────────────────────── */
+
+static void svg_raster_clear(Gfx *g)
+{
+	int i;
+	if (!g) return;
+	for (i = 0; i < GFX_SVG_RASTER_MAX; i++) {
+		SAFE_RELEASE(g->svgRasters[i].bmp);
+		g->svgRasters[i].svg = NULL;
+		g->svgRasters[i].rev = 0;
+		g->svgRasters[i].pw = 0;
+		g->svgRasters[i].ph = 0;
+		g->svgRasters[i].lastUse = 0;
+	}
+}
+
+static void svg_raster_forget(Gfx *g, GfxSvg *svg)
+{
+	int i;
+	if (!g || !svg) return;
+	for (i = 0; i < GFX_SVG_RASTER_MAX; i++) {
+		if (g->svgRasters[i].svg == svg) {
+			SAFE_RELEASE(g->svgRasters[i].bmp);
+			g->svgRasters[i].svg = NULL;
+		}
+	}
+}
+
+static void ReleaseSvgDevice(Gfx *g)
+{
+	if (!g) return;
+	svg_raster_clear(g);
+	if (g->svgDc5) g->svgDc5->SetTarget(NULL);
+	SAFE_RELEASE(g->svgTarget);
+	SAFE_RELEASE(g->svgTex);
+	SAFE_RELEASE(g->svgStage);
+	g->svgTexW = g->svgTexH = 0;
+	SAFE_RELEASE(g->svgDc5);
+	SAFE_RELEASE(g->svgD2D);
+	SAFE_RELEASE(g->svgCtx);
+	SAFE_RELEASE(g->svgD3d);
+}
+
+/* ULW 路径没有 DeviceContext5; 另建一套 D3D11+D2D 设备专门栅格化 SVG. */
+static int InitSvgDevice(Gfx *g)
+{
+	D3D_FEATURE_LEVEL levels[3] = {
+		D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+	};
+	D3D_FEATURE_LEVEL got;
+	IDXGIDevice *dxgi = NULL;
+	ID2D1DeviceContext *dc = NULL;
+	HRESULT hr;
+
+	if (!g || !g->d2d) return 0;
+	if (g->svgDc5) return 1;
+	hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+		D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION,
+		&g->svgD3d, &got, &g->svgCtx);
+	if (FAILED(hr) || !g->svgD3d) {
+		SAFE_RELEASE(g->svgCtx);
+		SAFE_RELEASE(g->svgD3d);
+		hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
+			D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION,
+			&g->svgD3d, &got, &g->svgCtx);
+	}
+	if (FAILED(hr) || !g->svgD3d || !g->svgCtx) goto fail;
+	if (FAILED(g->svgD3d->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi)
+		goto fail;
+	hr = g->d2d->CreateDevice(dxgi, &g->svgD2D);
+	SAFE_RELEASE(dxgi);
+	if (FAILED(hr) || !g->svgD2D) goto fail;
+	hr = g->svgD2D->CreateDeviceContext(
+		D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc);
+	if (FAILED(hr) || !dc) goto fail;
+	hr = dc->QueryInterface(IID_PPV_ARGS(&g->svgDc5));
+	if (FAILED(hr) || !g->svgDc5) goto fail;
+	SAFE_RELEASE(dc);
+	g->svgDc5->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+	g->svgDc5->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+	Log_Write("[gfx] svg device ready (ULW fallback)");
+	return 1;
+
+fail:
+	SAFE_RELEASE(dc);
+	Log_Write("[gfx] svg device init failed 0x%08X", (unsigned)hr);
+	ReleaseSvgDevice(g);
+	return 0;
+}
+
+/* 按 dw×dh (DIP) 与当前缩放栅格化到离屏纹理, 回读后在本帧 RT 上建位图. */
+static int svg_raster_(Gfx *g, GfxSvg *svg, float scale, float dw, float dh,
+	ID2D1Bitmap **out)
+{
+	int pw, ph, i, slot = -1;
+	uint32_t oldest = 0xFFFFFFFFu;
+	GfxSvgRaster *c;
+	HRESULT hr;
+	D3D11_TEXTURE2D_DESC td;
+	D2D1_BITMAP_PROPERTIES1 bp1;
+	D2D1_BITMAP_PROPERTIES bp;
+	D2D1_SIZE_U sz;
+	D3D11_MAPPED_SUBRESOURCE map;
+	D2D1_MATRIX_3X2_F id, m;
+	D2D1_COLOR_F clear = { 0.0f, 0.0f, 0.0f, 0.0f };
+	IDXGISurface *surf = NULL;
+	ID2D1Bitmap *bmp = NULL;
+
+	if (!out) return 0;
+	*out = NULL;
+	if (!g || !g->rt || !svg || !svg->doc) return 0;
+	pw = (int)(dw * scale + 0.999f);
+	ph = (int)(dh * scale + 0.999f);
+	if (pw < 1) pw = 1;
+	if (ph < 1) ph = 1;
+	if (pw > 8192) pw = 8192;
+	if (ph > 8192) ph = 8192;
+	if (!InitSvgDevice(g)) return 0;
+
+	g->svgClock++;
+	for (i = 0; i < GFX_SVG_RASTER_MAX; i++) {
+		c = &g->svgRasters[i];
+		if (c->bmp && c->svg == svg && c->rev == svg->rev &&
+			c->pw == pw && c->ph == ph) {
+			c->lastUse = g->svgClock;
+			*out = c->bmp;
+			return 1;
+		}
+	}
+	for (i = 0; i < GFX_SVG_RASTER_MAX; i++) {
+		c = &g->svgRasters[i];
+		if (!c->bmp) { slot = i; break; }
+		if (slot < 0 || c->lastUse < oldest) {
+			slot = i;
+			oldest = c->lastUse;
+		}
+	}
+	if (slot < 0) slot = 0;
+
+	if (!g->svgTex || g->svgTexW != pw || g->svgTexH != ph) {
+		SAFE_RELEASE(g->svgTarget);
+		SAFE_RELEASE(g->svgTex);
+		SAFE_RELEASE(g->svgStage);
+		g->svgTexW = g->svgTexH = 0;
+		ZeroMemory(&td, sizeof(td));
+		td.Width = (UINT)pw;
+		td.Height = (UINT)ph;
+		td.MipLevels = 1;
+		td.ArraySize = 1;
+		td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		td.SampleDesc.Count = 1;
+		td.Usage = D3D11_USAGE_DEFAULT;
+		td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+		if (FAILED(g->svgD3d->CreateTexture2D(&td, NULL, &g->svgTex)) ||
+			!g->svgTex) goto fail;
+		td.Usage = D3D11_USAGE_STAGING;
+		td.BindFlags = 0;
+		td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		if (FAILED(g->svgD3d->CreateTexture2D(&td, NULL, &g->svgStage)) ||
+			!g->svgStage) goto fail;
+		if (FAILED(g->svgTex->QueryInterface(IID_PPV_ARGS(&surf))) ||
+			!surf) goto fail;
+		bp1 = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+				D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+		hr = g->svgDc5->CreateBitmapFromDxgiSurface(surf, &bp1,
+			&g->svgTarget);
+		SAFE_RELEASE(surf);
+		if (FAILED(hr) || !g->svgTarget) goto fail;
+		g->svgTexW = pw;
+		g->svgTexH = ph;
+	}
+
+	/* viewport 用 DIP, 再按像素缩放绘制 → 新尺寸真正重新栅格化矢量 */
+	svg_set_viewport(svg, dw, dh);
+	g->svgDc5->SetTarget(g->svgTarget);
+	g->svgDc5->BeginDraw();
+	g->svgDc5->Clear(&clear);
+	m = D2D1::Matrix3x2F::Scale(scale, scale);
+	g->svgDc5->SetTransform(&m);
+	g->svgDc5->DrawSvgDocument(svg->doc);
+	id = D2D1::Matrix3x2F::Identity();
+	g->svgDc5->SetTransform(&id);
+	hr = g->svgDc5->EndDraw();
+	g->svgDc5->SetTarget(NULL);
+	if (FAILED(hr)) {
+		Log_Write("[gfx] svg raster EndDraw failed 0x%08X", (unsigned)hr);
+		ReleaseSvgDevice(g);   /* 设备丢失: 下次重建 */
+		return 0;
+	}
+
+	g->svgCtx->CopyResource(g->svgStage, g->svgTex);
+	ZeroMemory(&map, sizeof(map));
+	hr = g->svgCtx->Map(g->svgStage, 0, D3D11_MAP_READ, 0, &map);
+	if (FAILED(hr)) goto fail;
+	ZeroMemory(&bp, sizeof(bp));
+	bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+	bp.dpiX = 96.0f;
+	bp.dpiY = 96.0f;
+	sz.width = (UINT32)pw;
+	sz.height = (UINT32)ph;
+	hr = g->rt->CreateBitmap(sz, map.pData, map.RowPitch, &bp, &bmp);
+	g->svgCtx->Unmap(g->svgStage, 0);
+	if (FAILED(hr) || !bmp) goto fail;
+
+	c = &g->svgRasters[slot];
+	SAFE_RELEASE(c->bmp);
+	c->svg = svg;
+	c->rev = svg->rev;
+	c->pw = pw;
+	c->ph = ph;
+	c->lastUse = g->svgClock;
+	c->bmp = bmp;
+	*out = bmp;
+	return 1;
+
+fail:
+	SAFE_RELEASE(bmp);
+	return 0;
+}
+
 GfxSvg *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable)
 {
+	ID2D1DeviceContext5 *dc5;
 	IStream *stream = NULL;
 	ID2D1SvgDocument *doc = NULL;
 	ID2D1SvgElement *root = NULL;
@@ -6285,7 +6542,10 @@ GfxSvg *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable)
 	LARGE_INTEGER zero;
 	HRESULT hr;
 
-	if (!g || !g->dc5 || !xml || len <= 0) return NULL;
+	if (!g || !xml || len <= 0) return NULL;
+	dc5 = g->useDcomp ? g->dc5 :
+		(InitSvgDevice(g) ? g->svgDc5 : NULL);
+	if (!dc5) return NULL;
 	hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
 	if (FAILED(hr) || !stream) return NULL;
 	hr = stream->Write(xml, (ULONG)len, &written);
@@ -6295,7 +6555,7 @@ GfxSvg *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable)
 		stream->Release();
 		return NULL;
 	}
-	hr = g->dc5->CreateSvgDocument(stream, D2D1::SizeF(256.0f, 256.0f), &doc);
+	hr = dc5->CreateSvgDocument(stream, D2D1::SizeF(256.0f, 256.0f), &doc);
 	stream->Release();
 	if (FAILED(hr) || !doc) return NULL;
 	doc->GetRoot(&root);
@@ -6351,8 +6611,8 @@ GfxSvg *Gfx_SvgCreate(Gfx *g, const void *xml, int len, int tintable)
 
 void Gfx_SvgDestroy(Gfx *g, GfxSvg *svg)
 {
-	(void)g;
 	if (!svg) return;
+	svg_raster_forget(g, svg);
 	if (svg->tints) {
 		for (int i = 0; i < svg->tintCount; i++)
 			SAFE_RELEASE(svg->tints[i].el);
@@ -6387,15 +6647,37 @@ int Gfx_SvgSetTint(Gfx *g, GfxSvg *svg, GfxColor color)
 	}
 	svg->tint = color;
 	svg->hasTint = 1;
+	svg->rev++;
 	return 1;
 }
 
 int Gfx_SvgDraw(Gfx *g, GfxSvg *svg, GfxRect dst)
 {
 	D2D1_MATRIX_3X2_F saved, tr, m;
-	if (!g || !g->rt || !g->dc5 || !svg || !svg->doc || !svg->root)
-		return 0;
+	if (!g || !g->rt || !svg || !svg->doc || !svg->root) return 0;
 	if (dst.w <= 0.0f || dst.h <= 0.0f || !IsVisible(g, dst)) return 0;
+	if (!g->useDcomp) {
+		/* ULW: 独立设备按像素尺寸栅格化, 命中缓存时直接画位图 */
+		ID2D1Bitmap *bmp = NULL;
+		D2D1_RECT_F rc;
+		double det;
+		float eff;
+		g->rt->GetTransform(&saved);
+		det = (double)saved._11 * saved._22 -
+			(double)saved._12 * saved._21;
+		eff = (float)sqrt(det < 0.0 ? -det : det);
+		if (!(eff > 0.05f))
+			eff = g->scale > 0.0f ? g->scale : 1.0f;
+		if (!svg_raster_(g, svg, eff, dst.w, dst.h, &bmp)) return 0;
+		rc.left = dst.x;
+		rc.top = dst.y;
+		rc.right = dst.x + dst.w;
+		rc.bottom = dst.y + dst.h;
+		g->rt->DrawBitmap(bmp, &rc, 1.0f,
+			D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+		return 1;
+	}
+	if (!g->dc5) return 0;
 	/* 视口变化即更新 root 尺寸: D2D 会按新尺寸重新栅格化矢量,
 	 * 而不是缩放上一尺寸的位图。 */
 	svg_set_viewport(svg, dst.w, dst.h);

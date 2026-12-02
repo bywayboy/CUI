@@ -366,18 +366,22 @@ int UiImage_LoadUrl(UiImage *img, const char *url)
 		int r = img->fetch(img->fetchUser, url, &bytes, &len);
 		if (r == 1) {
 			int ok = 0;
-			if (bytes && len > 0 && len <= IMG_MAX_BYTES) {
-				img->src = (unsigned char *)malloc((size_t)len);
-				if (img->src) {
-					memcpy(img->src, bytes, (size_t)len);
-					img->srcLen = len;
-					ok = img_decode_(img, 0);
-				}
-			}
-			if (!ok && img->state != UI_IMG_READY)
+			if (!bytes || len <= 0 || len > IMG_MAX_BYTES) {
 				img_set_error_(img, UI_IMG_E_DECODE);
-			if (bytes) free(bytes);
-			return ok;
+				return 0;
+			}
+			img->src = (unsigned char *)malloc((size_t)len);
+			if (!img->src) {
+				img_set_error_(img, UI_IMG_E_OOM);
+				free(bytes);
+				return 0;
+			}
+			memcpy(img->src, bytes, (size_t)len);
+			img->srcLen = len;
+			/* 返回 0 且仍是 LOADING 表示 Gfx 未就绪, 留待 Draw 补解码 */
+			ok = img_decode_(img, 0);
+			free(bytes);
+			return ok ? 1 : (img->state == UI_IMG_LOADING);
 		}
 		if (r < 0) {
 			img_set_error_(img, UI_IMG_E_DECODE);
@@ -390,21 +394,26 @@ int UiImage_LoadUrl(UiImage *img, const char *url)
 	if (is_res_url_(url)) {
 		void *bytes = NULL;
 		int len = 0;
-		int ok = 0;
+		int r;
+
 		if (!g_resFetch) { img_set_error_(img, UI_IMG_E_FILE); return 0; }
-		if (g_resFetch(g_resFetchUser, url, &bytes, &len) == 1 &&
-			bytes && len > 0 && len <= IMG_MAX_BYTES) {
-			img->src = (unsigned char *)malloc((size_t)len);
-			if (img->src) {
-				memcpy(img->src, bytes, (size_t)len);
-				img->srcLen = len;
-				ok = img_decode_(img, 0);
-			}
-		}
-		if (bytes) free(bytes);
-		if (!ok && img->state != UI_IMG_READY)
+		r = g_resFetch(g_resFetchUser, url, &bytes, &len);
+		if (r != 1 || !bytes || len <= 0 || len > IMG_MAX_BYTES) {
+			if (bytes) free(bytes);
 			img_set_error_(img, UI_IMG_E_FILE);
-		return ok;
+			return 0;
+		}
+		img->src = (unsigned char *)malloc((size_t)len);
+		if (!img->src) {
+			free(bytes);
+			img_set_error_(img, UI_IMG_E_OOM);
+			return 0;
+		}
+		memcpy(img->src, bytes, (size_t)len);
+		img->srcLen = len;
+		free(bytes);
+		/* 返回 0 且仍是 LOADING 表示 Gfx 未就绪, 留待 Draw 补解码 */
+		return img_decode_(img, 0) ? 1 : (img->state == UI_IMG_LOADING);
 	}
 
 	if (starts_with_i_(url, "http://") || starts_with_i_(url, "https://")) {
