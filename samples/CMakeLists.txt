@@ -22,6 +22,7 @@ cui_target(cui_datepicker WIN32 "cui" "${CUI_ROOT}/samples/datepicker.c;${APP_IC
 cui_target(cui_net        WIN32 "cui" "${CUI_ROOT}/samples/net.c;${APP_ICON_RES}"       "")
 cui_target(cui_image      WIN32 "cui" "${CUI_ROOT}/samples/image.c;${APP_ICON_RES}"     "")
 cui_target(cui_ws_server  WIN32 "cui" "${CUI_ROOT}/samples/ws_server.c;${APP_ICON_RES}" "")
+cui_target(cui_udp        WIN32 "cui" "${CUI_ROOT}/samples/udp.c;${APP_ICON_RES}"       "")
 cui_target(cui_nav        WIN32 "cui" "${CUI_ROOT}/samples/nav.c;${APP_ICON_RES}"       "")
 cui_target(cui_pagination WIN32 "cui" "${CUI_ROOT}/samples/pagination.c;${APP_ICON_RES}" "")
 cui_target(cui_grid       WIN32 "cui" "${CUI_ROOT}/samples/grid.c;${APP_ICON_RES}"      "")

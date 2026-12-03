@@ -137,6 +137,42 @@ static UiWsServerCallbacks g_cb = {
 	srv_listening, srv_open, srv_message, srv_close, srv_error
 };
 
+/* 日志区: 只显示最近能放下的一批行, 保证最新一条永远可见 */
+static void log_draw(App *a, UiRect rc)
+{
+	char *starts[256];
+	char *p_;
+	char line[232];
+	int n = 0, i, first, maxLines, ly;
+
+	maxLines = ((int)rc.h - 8) / 18;
+	if (maxLines > 256) maxLines = 256;
+	for (p_ = a->log; *p_; ) {
+		char *nl = p_;
+		while (*nl && *nl != '\n') nl++;
+		if (n >= 256) {
+			int k;
+			for (k = 0; k < 128; k++) starts[k] = starts[k + 128];
+			n = 128;
+		}
+		starts[n++] = p_;
+		p_ = (*nl == '\n') ? nl + 1 : nl;
+	}
+	first = n > maxLines ? n - maxLines : 0;
+	ly = (int)rc.y;
+	for (i = first; i < n; i++) {
+		char *q = starts[i];
+		int len = 0;
+		while (q[len] && q[len] != '\n' && len < 220) len++;
+		memcpy(line, q, (size_t)len);
+		line[len] = '\0';
+		Gfx_Text(a->app->gfx, a->app->theme.fSmall, line,
+			Ui_Rect(rc.x, (float)ly, rc.w, 18), a->app->theme.text2,
+			GFX_TEXT_VCENTER);
+		ly += 18;
+	}
+}
+
 static int parse_port(const char *s)
 {
 	int v = 0;
@@ -241,7 +277,7 @@ static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
 	UiTheme *t = &app->theme;
-	UiRect card, row, rc, inner;
+	UiRect card, row, inner;
 	UiRect vc[6];
 	UiFixedSize vf[6];
 	UiMeasureItem vit[6];
@@ -250,8 +286,7 @@ static void on_frame(UiApp *app, void *user)
 	UiMeasureItem it[4];
 	float x, w;
 	char line[160];
-	char *p;
-	int ly, i;
+	int i;
 
 	Gfx_FillRoundRectGradV(app->gfx, Ui_Rect(0, 0, app->w, app->h),
 		14.0f, t->page, t->page2);
@@ -339,22 +374,7 @@ static void on_frame(UiApp *app, void *user)
 	}
 	Gfx_FillRect(app->gfx, vc[4], t->border);
 
-	rc = vc[5];
-	p = a->log;
-	ly = (int)rc.y;
-	while (*p && ly < (int)(rc.y + rc.h - 4)) {
-		char *nl = p;
-		int n;
-		while (*nl && *nl != '\n') nl++;
-		n = (int)(nl - p);
-		if (n > 220) n = 220;
-		memcpy(line, p, (size_t)n);
-		line[n] = '\0';
-		Gfx_Text(app->gfx, t->fSmall, line, Ui_Rect(rc.x, (float)ly, rc.w, 18),
-			t->text2, GFX_TEXT_VCENTER);
-		ly += 18;
-		p = (*nl == '\n') ? nl + 1 : nl;
-	}
+	log_draw(a, vc[5]);
 }
 
 static void on_mouse(UiApp *app, int msg, float x, float y, void *user)

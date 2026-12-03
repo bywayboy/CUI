@@ -41,6 +41,10 @@ const char *UiNet_StrError(int err)
 
 /* ── 小工具 ─────────────────────────────────────────────────────────── */
 
+/* UDP 弱注册表: 由 net_udp.c 在首个句柄创建时填充; 全零表示本进程未用 UDP,
+   这样非 UDP 应用链接时不会把 net_udp 的代码拉进来。 */
+NetUdpVtbl g_netUdp;
+
 static char *dupstr_(const char *s)
 {
 	char *p;
@@ -84,7 +88,8 @@ void net_ev_free(NetEv *ev)
 	if (!ev) return;
 	if (ev->type == NET_EV_HTTP_DONE) {
 		http_result_free_((NetHttpResult *)ev->p);
-	} else if (ev->type == NET_EV_WS_MSG || ev->type == NET_EV_SRV_MSG) {
+	} else if (ev->type == NET_EV_WS_MSG || ev->type == NET_EV_SRV_MSG ||
+		ev->type == NET_EV_UDP_MSG || ev->type == NET_EV_UDP_SRV_MSG) {
 		free(ev->p);
 	} else if (ev->type == NET_EV_SRV_OPEN) {
 		NetSrvOpen *o = (NetSrvOpen *)ev->p;
@@ -172,6 +177,24 @@ void net_cmd_post(UiNet *net, NetCmd *cmd)
 	PostQueuedCompletionStatus(net->io->iocp, 0, NET_WAKE_KEY, NULL);
 }
 
+/* 可提醒等待: APC 执行会让等待以 WAIT_IO_COMPLETION 提前返回, 必须续等。
+   1=事件已置位, 0=超时/失败。 */
+int net_wait_alertable(HANDLE h, DWORD ms)
+{
+	uint64_t t0 = GetTickCount64();
+
+	for (;;) {
+		DWORD r = WaitForSingleObjectEx(h, ms, TRUE);
+		uint64_t spent;
+		if (r == WAIT_OBJECT_0) return 1;
+		if (r != WAIT_IO_COMPLETION) return 0;
+		if (ms == INFINITE) continue;
+		spent = GetTickCount64() - t0;
+		if (spent >= (uint64_t)ms) return 0;
+		ms = (DWORD)(ms - (DWORD)spent);
+	}
+}
+
 static void cmd_free_(NetCmd *c)
 {
 	if (!c) return;
@@ -204,6 +227,8 @@ static void cmd_free_(NetCmd *c)
 			if (s->done) SetEvent(s->done);
 			free(s);
 		}
+	} else if (c->type >= NET_CMD_UDP_OPEN && c->type <= NET_CMD_UDP_LAST) {
+		if (g_netUdp.cmd_free) g_netUdp.cmd_free(c);
 	}
 	free(c);
 }
@@ -315,6 +340,7 @@ static void conn_free_(NetConn *conn)
 	net_tls_free(conn);
 	if (conn->http) net_http_free(conn);
 	if (conn->ws) net_ws_free(conn);
+	if (g_netUdp.conn_free) g_netUdp.conn_free(conn);
 	NetBuf_Free(&conn->in);
 	NetBuf_Free(&conn->plain);
 	NetBuf_Free(&conn->out);
@@ -372,6 +398,8 @@ void net_conn_fail(NetConn *conn, int err)
 			return;              /* 已安排重连, 连接保留 */
 	} else if (conn->kind == NET_K_HTTP && conn->http) {
 		net_http_finish(conn, err);
+	} else if (conn->kind == NET_K_UDP) {
+		if (g_netUdp.on_fail) g_netUdp.on_fail(conn, err);
 	}
 	if (conn->dead || conn->inIdle || conn->state == NET_S_IDLE)
 		return;                      /* finish 已回收/池化 */
@@ -521,6 +549,12 @@ static void io_timer_fire(NetIo *io, NetTimer *t)
 {
 	NetConn *conn;
 
+	if (t->ownerKind == NET_TIMER_PEER) {
+		/* 定时器节点由 io_run_timers 释放, 这里只处理 peer */
+		if (t->upeer && !t->upeer->dead && g_netUdp.peer_timer_fire)
+			g_netUdp.peer_timer_fire(t->upeer);
+		return;
+	}
 	if (t->ownerKind == NET_TIMER_SRV) {
 		if (t->sconn && !t->sconn->dead)
 			net_srv_conn_timer_fire(t->sconn, t->kind);
@@ -559,6 +593,9 @@ static void io_timer_fire(NetIo *io, NetTimer *t)
 	case NET_T_RECONNECT:
 		net_ws_reconnect_now(conn);
 		break;
+	case NET_T_UDP_TIMEOUT:
+		if (g_netUdp.on_timeout) g_netUdp.on_timeout(conn);
+		break;
 	default:
 		break;
 	}
@@ -577,7 +614,9 @@ static void io_run_timers(NetIo *io)
 		if (hn->deadline > now) break;
 		t = (NetTimer *)hn;
 		UiHeap_Pop(&io->timers);
-		if (t->ownerKind == NET_TIMER_SRV) {
+		if (t->ownerKind == NET_TIMER_PEER) {
+			if (t->upeer && t->upeer->idleTimer == t) t->upeer->idleTimer = NULL;
+		} else if (t->ownerKind == NET_TIMER_SRV) {
 			if (t->sconn && t->kind >= 1 && t->kind < NET_T_SRV_MAX &&
 			    t->sconn->timers[t->kind] == t)
 				t->sconn->timers[t->kind] = NULL;
@@ -696,6 +735,10 @@ static void io_handle_cmd(NetIo *io, NetCmd *c)
 		break;
 	}
 	default:
+		/* UDP 整族 (枚举值连续, 区间末端有 LAST 哨兵) 交给 net_udp 自己派发 */
+		if (g_netUdp.on_cmd && c->type >= NET_CMD_UDP_OPEN &&
+		    c->type <= NET_CMD_UDP_LAST)
+			g_netUdp.on_cmd(io, c);
 		break;
 	}
 }
@@ -733,6 +776,7 @@ static void io_cleanup(NetIo *io)
 
 	io->stopping = 1;
 	net_srv_cancel_all(io);
+	if (g_netUdp.cancel_all) g_netUdp.cancel_all(io);
 	while (c) {
 		NetConn *next = c->next;
 		if (c->s != INVALID_SOCKET) {
@@ -761,7 +805,10 @@ static void io_cleanup(NetIo *io)
 					OVERLAPPED *ov = ents[i].lpOverlapped;
 					if (ov) {
 						NetOp *op = (NetOp *)ov;
-						if (op->kind >= NET_OP_SRV_ACCEPT) net_srv_cleanup_op(op);
+						if (op->kind >= NET_OP_UDP_FIRST && op->kind <= NET_OP_UDP_LAST) {
+							if (g_netUdp.cleanup_op) g_netUdp.cleanup_op(op);
+							else if (op->buf) free(op->buf);
+						} else if (op->kind >= NET_OP_SRV_ACCEPT) net_srv_cleanup_op(op);
 						else if (op->buf) free(op->buf);
 						free(op);
 					}
@@ -784,6 +831,7 @@ static void io_cleanup(NetIo *io)
 		net_tls_free(c);
 		if (c->http) net_http_free(c);
 		if (c->ws) net_ws_free(c);
+		if (g_netUdp.conn_free) g_netUdp.conn_free(c);
 		free(c);
 		c = next;
 	}
@@ -791,6 +839,7 @@ static void io_cleanup(NetIo *io)
 	io->idle = NULL;
 	io->idleCount = 0;
 	net_srv_free_all(io);
+	if (g_netUdp.free_all) g_netUdp.free_all(io);
 	UiHeap_Free(&io->timers);
 	net_dns_cache_free(io);
 	if (io->sslCredOk) FreeCredentialsHandle(&io->sslCred);
@@ -926,6 +975,9 @@ static void srv_conn_handles_free_(UiWsSrvH *srv)
 
 static void gui_dispatch_(UiNet *net, NetEv *ev)
 {
+	/* UDP 整族 (区间末端有 LAST 哨兵) 由 net_udp 自己派发 */
+	if (g_netUdp.gui_dispatch && ev->type >= NET_EV_UDP_READY &&
+	    ev->type <= NET_EV_UDP_LAST && g_netUdp.gui_dispatch(net, ev)) return;
 	switch (ev->type) {
 	case NET_EV_HTTP_DONE: {
 		NetPend *p = pend_take_(net, ev->id, NET_K_HTTP);
@@ -1219,7 +1271,7 @@ void UiNet_Destroy(UiNet *net)
 		NetEv *e = net_ev_new(net, NET_EV_SENTINEL, 0);
 		if (e) e->done = ev;
 		if (e && QueueUserAPC(apc_dispatch_, net->guiThread, (ULONG_PTR)e))
-			WaitForSingleObjectEx(ev, INFINITE, TRUE);
+			net_wait_alertable(ev, INFINITE);
 		else if (e)
 			free(e);
 		if (ev) CloseHandle(ev);
@@ -1243,6 +1295,24 @@ void UiNet_Destroy(UiNet *net)
 			s = n;
 		}
 		net->srvList = NULL;
+	}
+	{
+		UiUdpH *u = net->udpList;
+		while (u) { UiUdpH *n = u->next; free(u); u = n; }
+		net->udpList = NULL;
+	}
+	{
+		UiUdpSrvH *s = net->udpSrvList;
+		while (s) {
+			UiUdpSrvH *n = s->next;
+			UiUdpPeerH *p = s->peers;
+			s->peers = NULL;
+			while (p) { UiUdpPeerH *pn = p->next; free(p); p = pn; }
+			if (s->ready) CloseHandle(s->ready);
+			free(s);
+			s = n;
+		}
+		net->udpSrvList = NULL;
 	}
 
 	if (net->io) {
@@ -1561,7 +1631,7 @@ UiWsServer *UiWsServer_Create(UiNet *net, const UiWsServerConfig *cfg,
 	net_cmd_post(net, cmd);
 
 	if (h->ready) {
-		WaitForSingleObjectEx(h->ready, INFINITE, TRUE);
+		net_wait_alertable(h->ready, INFINITE);
 		CloseHandle(h->ready);
 		h->ready = NULL;
 	}
@@ -1590,7 +1660,7 @@ void UiWsServer_Destroy(UiWsServer *srv)
 			cmd->type = NET_CMD_SRV_STOP;
 			cmd->p = st;
 			net_cmd_post(h->net, cmd);
-			WaitForSingleObjectEx(done, 20000, TRUE);
+			net_wait_alertable(done, 20000);
 		} else {
 			if (cmd) free(cmd);
 			if (st) free(st);

@@ -17,6 +17,7 @@
 | HTTPS | SChannel 原生 TLS，证书链 + 主机名校验，可选指纹 pinning |
 | WebSocket 客户端 | ws/wss、文本/二进制、分片、ping/pong 心跳、指数退避重连 |
 | DNS | **自研解析器**：UDP 组包 + IOCP，A/AAAA、CNAME、重试、TC 走 TCP、TTL 缓存 |
+| UDP | 客户端（connected 固定对端）+ 服务端（固定本机端口 + peer 表）+ 组播/广播 |
 | 定时器 | GUI 线程 `UiTimer`（最小堆 + waitable timer）；IO 线程定时器复用同一份最小堆 |
 
 非目标（v1 不做）：
@@ -31,6 +32,9 @@
 
 1. **不用 WinHTTP**，自建 IOCP + SChannel，保证真·单 IO 线程与完全控制权；
 2. **DNS 不允许阻塞 IO 线程**，自组 DNS 报文走 UDP（TC 置位再走 TCP），不借系统线程池。
+
+UDP 的分工同样是产品决定（见 §10.2）：**客户端只和固定对端说话（`connect` +
+临时本机端口 + 自动选网卡），需要固定本机端口或多对端一律用服务端**。
 
 ## 2. 线程模型与不变量
 
@@ -108,6 +112,8 @@ GUI: UiNet_Destroy
 | `src/net/net_http.c` | URL 解析、请求序列化、增量响应解析、chunked、keep-alive 池、重定向、代理 |
 | `src/net/net_ws.c` | upgrade、帧编解码、分片、控制帧、心跳、重连、关闭握手 |
 | `src/net/net_ws_server.c` | AcceptEx、Upgrade 校验、服务端帧会话、广播、关闭握手、服务端定时器 |
+| `src/net/ui_udp.h` | **UDP 公开头**：`UiUdp_*` 客户端 + `UiUdpServer_*` / `UiUdpPeer` |
+| `src/net/net_udp.c` | UDP 客户端与服务端共用：socket 建立、`RecvFrom` 池、在途发送上限、peer 表与空闲过期、截断判定 |
 | `src/net/net_tls_server.c` | PFX/证书库凭据、`AcceptSecurityContext`、服务端加解密与 close_notify |
 | `src/ui/ui_timer.h/.c` | GUI 线程定时器（最小堆 + waitable timer） |
 | `samples/net.c` | 演示 UI：HTTP 请求、WS 连接、定时器 |
@@ -449,6 +455,164 @@ GUI 线程，`close` 对已 open 连接只来一次（服务端主动关闭同�
 双向 close、服务端主动关闭计数回收、WSS（PFX 自签证书）握手与回显；
 `tests/gen_test_cert.ps1` 生成 `build\test_wss.pfx` 后立即从证书库移除。
 
+## 10.2 UDP（net_udp.c / ui_udp.h）
+
+**分工（一句话）**：
+
+| 需求 | 用 | 内部 |
+| --- | --- | --- |
+| 与固定 `ip:port` 双向通信（设备、信令、单播服务） | `UiUdp_*` 客户端 | `WSASocketW(DGRAM)` → `connect`，本机端口临时、网卡自动选，内核过滤对端，`WSASend/WSARecv` |
+| 固定本机端口等人来（哪怕只有一个对端） | `UiUdpServer_*` | `bind(具体地址:端口)`，**永不 connect**，`WSARecvFrom` 池 + peer 表，`WSASendTo` |
+| 主动广播 / 组播 / 局域网发现 | `UiUdpServer_*`（`port=0` 允许临时源端口） | 同上 + `SO_BROADCAST` / `IP_ADD_MEMBERSHIP` |
+
+服务端一侧因此是"**监听式 / 多对端端点**"，名字里的"服务器"只是最常见用法。
+这个切分不是省事，而是被 Windows 的 connected-UDP 规则逼出来的：
+
+1. `bind(INADDR_ANY)` 之后再 `connect` → **收不到任何包**。所以固定对端模式必须
+   不 bind、让 `connect` 隐式选出源地址（`net_dns.c` 一直是这么做的）。
+2. `connect` 之后 `sendto` 别的地址 → `WSAEISCONN`。所以"发任意对端"只能留在
+   未 connect 的服务端侧，客户端**没有** `UiUdp_SendTo`。
+3. 已 connect 的数据报 socket 不能改对端、也没有可靠 disconnect。换目标 =
+   关闭重建句柄。
+4. ICMP 端口不可达会毒化后续调用（表现为下一次 send/recv 报 `WSAECONNRESET`），
+   建 socket 后立刻 `SIO_UDP_CONNRESET = FALSE`。
+5. 组播/广播与 connect 的组合行为不可靠，v1 一律走服务端侧，不依赖该路径。
+
+### API
+
+```c
+/* ── 客户端 ─────────────────────────────────────────── */
+typedef struct UiUdpOptions {
+    int maxDatagram;      /* 收包缓冲, 默认 8192, 上限 65507 */
+    int recvTimeoutMs;    /* 0=不限; 到期投一次 error(UI_NET_E_TIMEOUT) */
+    const char *localIp;  /* NULL=connect 自动选路; 只接受具体地址字面量 */
+    int maxSendPending;   /* 在途发送包上限, 默认 64; 满则丢该包 + error(LIMIT), 1 秒限流 */
+} UiUdpOptions;
+
+typedef struct UiUdpCallbacks {
+    void (*ready)(void *user, int localPort);   /* socket 就绪 (端口已定) */
+    void (*message)(void *user, const void *data, int len);  /* 一包一回调, 可 len==0 */
+    /* 致命错误 (DNS/CONNECT/CLOSED/OOM/PARAM, 或未就绪时的 TIMEOUT) 之后
+       会话结束: State()→2, Send()→0; 其余错误 (收包超时/截断/背压) 非致命。 */
+    void (*error)(void *user, int err, const char *msg);
+} UiUdpCallbacks;
+
+void *UiUdp_Open(UiNet *net, const char *host, int port, const UiUdpOptions *opt,
+                 const UiUdpCallbacks *cb, void *user);
+int   UiUdp_Send(void *h, const void *data, int len);  /* 1=已交 IO 线程 */
+void  UiUdp_Close(void *h);                           /* fire-and-forget */
+int   UiUdp_Port(const void *h);                      /* 0=尚未就绪 */
+int   UiUdp_State(const void *h);                     /* 0=未就绪 1=已就绪 2=已关闭 */
+void  UiUdp_Stats(const void *h, uint64_t *rx, uint64_t *tx);  /* 只算递交量 */
+
+/* ── 服务端 ─────────────────────────────────────────── */
+typedef enum UiUdpSrvState { UI_UDP_STARTING = 0, UI_UDP_LISTENING,
+    UI_UDP_STOPPING, UI_UDP_STOPPED, UI_UDP_ERROR } UiUdpSrvState;
+
+typedef struct UiUdpServerConfig {
+    const char *bindHost;   /* NULL=0.0.0.0; 字面量决定 v4/v6 */
+    int port;               /* 0=临时, listening 回调给实际端口 */
+    int maxPeers;           /* 默认 64 */
+    int peerIdleMs;         /* 默认 30000; 0=取默认; <0=不过期 */
+    int maxDatagram;        /* 默认 8192 */
+    int recvPending;        /* 在途 RecvFrom 槽, 默认 4 */
+    int maxSendPending;     /* 默认 64 */
+    const char *multicast;  /* 组播组字面量, NULL=不加入 */
+    const char *allowPeers; /* "ip[,ip:port]..." 白名单, NULL=全部接受 */
+    int multicastTtl;       /* 组播发送 TTL, 0=系统默认(1, 仅本子网) */
+    int broadcast, reuseAddr;
+} UiUdpServerConfig;
+
+typedef struct UiUdpSrvH  UiUdpServer;
+typedef struct UiUdpPeerH UiUdpPeer;      /* 首个数据报即出现, 空闲即消失 */
+
+typedef struct UiUdpServerCallbacks {
+    void (*listening)(void *user, int port);
+    void (*peer_open)(void *user, UiUdpPeer *p, const char *peer);
+    void (*message)(void *user, UiUdpPeer *p, const void *data, int len);
+    /* reason: 0=空闲过期 1=超上限驱逐 2=应用 Drop 3=服务端停止 */
+    void (*peer_close)(void *user, UiUdpPeer *p, int reason);
+    void (*error)(void *user, int err, const char *msg);
+} UiUdpServerCallbacks;
+
+UiUdpServer *UiUdpServer_Create(UiNet *net, const UiUdpServerConfig *cfg,
+    const UiUdpServerCallbacks *cb, void *user);
+void UiUdpServer_Destroy(UiUdpServer *srv);   /* 停收 + 全部 peer_close + 等清理 */
+int  UiUdpServer_Port(const UiUdpServer *srv);
+int  UiUdpServer_State(const UiUdpServer *srv);
+int  UiUdpServer_PeerCount(const UiUdpServer *srv);
+int  UiUdpServer_Send(UiUdpServer *srv, UiUdpPeer *p, const void *data, int len);
+int  UiUdpServer_SendTo(UiUdpServer *srv, const char *peer, const void *data, int len);
+int  UiUdpServer_Broadcast(UiUdpServer *srv, const void *data, int len);
+void UiUdpServer_Drop(UiUdpServer *srv, UiUdpPeer *p);
+const char *UiUdpPeer_Addr(const UiUdpPeer *p);
+void UiUdpPeer_Stats(const UiUdpPeer *p, uint64_t *rx, uint64_t *tx,
+    uint64_t *lastSeenMs);
+```
+
+线程规则、回调归位、`Destroy` 等待语义与 `UiWsServer` 完全一致：全部函数在 GUI
+线程调用、回调在 GUI 线程执行、消息循环必须 alertable、回调里禁止 `Destroy`。
+唯一差别是 `UiUdp_Close` 不等确认（UDP 没有关闭握手），GUI 侧摘掉句柄即返回，
+后续同一 id 的事件在派发层丢弃。
+
+### 内部落点
+
+- **客户端复用 `NetConn`**（`kind = NET_K_UDP`）：域名照旧走既有 DNS 状态机，
+  `net_tcp_try()` 内按 `kind` 分叉到 `net_udp_connect()`；
+  定时器复用 `conn->timers`（新增 `NET_T_UDP_TIMEOUT`）。
+- **服务端新建 `NetUdpSrv` / `NetUdpPeer`**，挂 `NetIo->udpServers`。**不复用
+  `NetSrv`**：它绑死 AcceptEx / TLS / HTTP 升级路径，复用会把流式代码拖进 UDP。
+- 命令 `NET_CMD_UDP_OPEN/SEND/CLOSE`、`NET_CMD_UDP_SRV_START/STOP/SEND/SENDTO/BROADCAST/DROP`；
+  事件 `NET_EV_UDP_READY/MSG/ERROR`、`NET_EV_UDP_SRV_LISTENING/ERROR/PEER_OPEN/MSG/PEER_CLOSE/STOPPED`；
+  完成 `NET_OP_UDP_RECV/SEND/SRV_RECV/SRV_SEND`（`kind` 必须排在
+  `NET_OP_SRV_*` 之后，且 `net_io_on_completion` 与 `io_cleanup` 的
+  `op->kind >= NET_OP_SRV_ACCEPT` 判据要改成先判 UDP 区间——否则服务端派发会
+  吞掉 UDP 完成包）。
+- peer 定时器新增 `NetTimer.ownerKind`：`NET_TIMER_PEER`。
+- GUI 侧 `UiUdpH` / `UiUdpSrvH` / `UiUdpPeerH` 三张表，`UiNet` 增
+  `udpList` / `udpSrvList`，`UiNet_Destroy` 负责释放。
+
+### 语义硬规则
+
+1. **不保证可靠、不保证有序、不分片、不重传**：本层零协议开销。需要可靠性的
+   应用自己在 payload 里带序号；本项目 v1 不提供可靠通道。
+2. **一包一回调**：`message` 的 `len` 就是数据报长度；`len == 0` 的空中合法（心跳），
+   回调给 `data != NULL, len == 0`。
+3. **截断即丢**：完成包 `err` 落在截断码集合
+   （`WSAEMSGSIZE` 10040 / `ERROR_MORE_DATA` 234 / NTSTATUS `0x80000005`
+   `STATUS_BUFFER_OVERFLOW`、`0xC0000023` `STATUS_BUFFER_TOO_SMALL`）判为超
+   `maxDatagram`，**不投半条数据**，改投一次
+   `error(UI_NET_E_LIMIT)`。注意截断时 `bytes` 可能为 0，判据不能依赖
+   `bytes > 0`。宁缺毋残。
+4. **发送超限即拒**：`len > maxDatagram` 或 `len < 0` 直接返回 0，不截断、不分片。
+5. **背压靠上限，不靠队列**：在途 `WSASendTo` 达到 `maxSendPending` 时**丢掉这一包**
+   并投一次 `error(UI_NET_E_LIMIT)`（同一句柄 1 秒内最多报一次），绝不无界 malloc。
+   发送"已入队"与"已上线"是两件事，`Send` 返回 1 只保证前者。
+6. **peer 身份 = 源 `ip:port`**：对端换临时端口 = 旧 peer close + 新 peer open；
+   NAT / 多网卡场景属启发式，文档与应用都要认。超 `maxPeers` 驱逐最久未见者。
+7. **统计只算递交量**：`rx` = 已回调的数据报数，`tx` = 已入队的发送请求数；
+   IO 侧的丢弃/截断一律经 `error` 上报，不进计数器，避免两套口径。
+8. **吞吐预期**：一包一次 APC，与 WS 消息同量级（约 1–2 万 msg/s 内 GUI 帧不受
+   影响）。若实测不够，再按句柄做长度前缀批量合并（M3.5，不进 v1）。
+9. **同步等待必须续等 `WAIT_IO_COMPLETION`**：`WaitForSingleObjectEx(..., TRUE)`
+   只要跑过任意一个 APC 就会提前返回，而 UDP/WS 的 `Create`/`Destroy` 正是
+   "GUI 线程等 IO 线程"的同步等待，其间必然夹着别的连接的事件 APC。统一走
+   `net_wait_alertable()`（超时按已耗时递减），否则会把"还在启动"误判成失败。
+   这条同样修掉了 WS 服务端创建/销毁里原有的偶发失败。
+10. **参数在 GUI 侧同步拒绝**：`localIp`/`bindHost` 填 `0.0.0.0` 等任意地址、
+    组播族与 bindHost 族不一致、`peer` 串非法，都在调用点直接返回 0/NULL，
+    不留到 IO 线程再报错。
+
+### 里程碑与判据
+
+| 阶段 | 内容 | 判据 |
+| --- | --- | --- |
+| M1 | 内部骨架（命令/事件/op/句柄表）+ connected 客户端 | headless 回环：收发、空包、截断丢弃、`recvTimeoutMs`、`localIp` 非法即拒 |
+| M2 | 服务端 + peer 表 | headless：`peer_open/message/peer_close` 计数、空闲过期、超上限驱逐、`SendTo`/`Broadcast`/`Drop`、`allowPeers` 白名单外静默忽略（零回调） |
+| M3 | 广播 / 组播 | 本机回环广播可达；组播加入失败走 `error` 不崩 |
+| M4 | `samples/udp.c` + 构建接入 | 窗口可交互：服务端启停/广播/回显、peer 表（地址 + 收/发 + 踢）、客户端连接/发送/断开、日志尾部始终可见 |
+| M5 | 全量验收 | `build.cmd` 通过且 0CRT 无新增依赖；`cui_net_test.exe` 全绿；报告 `net_udp.obj` 与 exe 体积增量；`cui_udp.exe` 真实鼠标验证 |
+
 ## 11. GUI 定时器（src/ui/ui_timer）
 
 - 最小堆按 `(deadline, id)` 排序；节点含 interval / 周期标志 / 回调 / user。
@@ -471,6 +635,9 @@ GUI 线程，`close` 对已 open 连接只来一次（服务端主动关闭同�
   `bin\cui_ws_server.exe`；新增 `tests/net_test.c` →
   `bin\cui_net_test.exe`（`/SUBSYSTEM:CONSOLE`，写 stdout 断言计数，非 0 退出码即失败）。
 - 0CRT 校验：对所有 exe 执行相同的 imports 检查（不得出现 msvcrt）。
+- UDP：新增 `src/net/net_udp.c` 进 `CORE_OBJS`（与既有 net 模块同处理），
+  样例 `samples/udp.c` → `bin\cui_udp.exe`；UDP 断言并入 `tests/net_test.c`，
+  不新增测试 exe。体积增量在 M5 实测报告。
 
 ## 13. 分阶段落地与判据
 
@@ -566,3 +733,42 @@ IO 线程。实现中确认/修正的关键点：
 | 服务端覆盖 | 路径/版本拒绝、子协议、分片重组、ping-pong、二进制含 NUL、广播、双向 close、服务端主动关闭计数回收、WSS 握手+回显 |
 | 构建 | 22 个 exe 0CRT，含新增 `cui_ws_server.exe` |
 | 样例 | `samples/ws_server.c`：WS/WSS 启停、连接日志、回显、广播 |
+
+## 18. UDP 设计决策记录（2026-12-02）
+
+采纳的分工（替代早期"客户端双模式"草案）：**服务端 = 固定本机端口的监听式多对端
+端点；客户端 = `connect` 固定对端 + 临时本机端口 + 自动选网卡**。需要固定本机地址
+就用服务端，需要和固定地址端口通信就用客户端，两者互斥、无重叠模式，从而在 API
+层面就绕开 `bind(INADDR_ANY)+connect` 收不到包、以及 connect 后 `sendto` 报
+`WSAEISCONN` 这两个 Windows 陷阱。
+
+已拍板项：
+
+1. `maxDatagram` 默认 **8192**（可调，上限 65507）；超限包判截断后**丢弃不投递**，
+   以 `error(UI_NET_E_LIMIT)` 上报（实现后定稿：不再单独维护 `drop` 计数，避免
+   "递交量"与"丢弃量"两套口径）。
+2. **组播/广播进 v1**，挂在服务端侧（`multicast` / `multicastTtl` / `broadcast` /
+   `reuseAddr`），客户端不提供 `SendTo`。
+3. 服务端 `port = 0` 允许临时源端口，用来承载"广播一发收多个应答"的发现类场景。
+4. 客户端 `localIp` 只接受具体地址字面量，填 `0.0.0.0` 直接判参数错误。
+5. `UiUdp_Close` 为 fire-and-forget，无 `closed` 回调；服务端 `Destroy` 仍等待清理。
+6. 准入控制用配置项 **`allowPeers`**（IO 侧白名单，名单外静默忽略：零回调、零
+   error），**不做 `accept_peer` 回调**——回调式准入要在 GUI/IO 之间往返一次，
+   等于把数据报的到达时机交给帧率，白名单在 IO 线程当场判定即可，且天然无竞态。
+7. peer 句柄在 `peer_close` 之后立即失效，应用侧不得缓存（样例的 peer 表在
+   `peer_close` 里就地摘除）。
+
+验证结果（2026-12-02 全量验收）：
+
+| 项 | 结果 |
+| --- | --- |
+| headless | `cui_net_test.exe` **1094 passed / 0 failed**（UDP 三组：`test_udp_api_guard` / `test_udp_loopback` / `test_udp_multicast`），连续多轮稳定；`udp multicast delivered=1`（本机有路由，组播真实可达而非跳过） |
+| 覆盖 | 客户端：收发、**零长数据报确实投递**、截断（`maxDatagram=64` 收 256 → `LIMIT` 且 `msgs==0`）、超限发送同步拒绝、`recvTimeoutMs` 超时、在途满丢包含限流、`Stats` 口径。服务端：同端口二次绑定失败、`peer_open` 地址与 `UiUdpPeer_Addr` 一致、`peer_close` 四种 reason（空闲/驱逐/剔除/停止）、`peerIdleMs`、`maxPeers` 驱逐、`allowPeers` 名单外静默（opens/msgs/errs 全 0）、名单内放行、`SendTo` 不建表项、非法 peer 串返回 0、`Broadcast == PeerCount`、`Drop` 后对已关闭句柄发送返回 0、`Destroy` reason=3。审查修复后新增：客户端致命连接失败后 `State→2`/`Send→0`、持续收包刷新空闲计时不误关、`peerIdleMs<0` 可创建、`allowPeers` 非法条目启动即拒 |
+| 参数防护 | NULL 句柄全接口安全；`Open` 拒空主机 / 端口 0 / 65536 以上 / `localIp="0.0.0.0"`；`Server_Create` 拒非法 bindHost、非法组播组、组播族与 bindHost 族不符、`port=-1`、`allowPeers` 含非 IP 字面量条目；未就绪时 `Send==0` 且 `State==0`/`Port==0` |
+| 构建 / 体积 | `build.cmd` 全绿，52 个 exe 0CRT 无新增依赖。`net_udp.obj` 60,151 B（`ui_net.obj` 50,006 B）。弱注册改造后（零初始化 `NetUdpVtbl g_netUdp`，`net_udp.c` 首次建句柄时逐项安装）：非 UDP 的 `cui_net.exe` 183,296 → **169,472 B**（−13,824），`.text` 147,509 → **135,321**（−12,188），`grep -a "datagram truncated"` 0 命中——UDP 模块已完整剥离；`cui_udp.exe` 189,952 B / `.text` 153,505（+376，安装函数与哨兵判定），UDP 功能保留 |
+| 样例 | `samples/udp.c`（`cui_udp.exe`，1020×660 逻辑 / 2040×1320 物理 @200% DPI）真实鼠标逐步验证：启动服务端 18083 → 连接（本机端口 63738）→ 发送 9 字节 → 服务端收到并建 peer → 开回显后再发 → 客户端收到回显 → 广播 → 客户端再收 → 点"踢"→ 表清空且 reason=应用剔除 → 再发 → peer 自动重建 → 停止/断开按钮态正确 |
+| 附带修复 | 1) `net_wait_alertable()`：可提醒等待遇 `WAIT_IO_COMPLETION` 必须续等，共 5 处（UDP 服务端创建/销毁、WS 服务端创建/销毁、哨兵 APC 排空），同时消除 WS 服务端偶发创建失败。2) 三个网络样例（`net.c`/`ws_server.c`/`udp.c`）的日志区原先从头绘制、行满后最新一条被挤出可见区，改为按可用高度取尾部若干行 |
+| 审查修复（同日） | 1) `CMakeLists.txt` 补 `net_udp` 源（此前 CMake 构建 LNK2019）。2) 客户端致命错误（DNS/CONNECT/CLOSED/OOM/PARAM，或未就绪时的 TIMEOUT）后句柄终结：`State→2`、`Send→0`，且回调内 Close 不再有 UAF 窗口。3) 服务端在途满不再静默丢包，按 1 秒限流上报 `LIMIT`；截断/单次收包失败不再把服务端状态改成 `UI_UDP_ERROR`。4) 截断判据改用 `STATUS_BUFFER_OVERFLOW 0x80000005` / `STATUS_BUFFER_TOO_SMALL 0xC0000023`（原 `0xC000006A` 是错误常量），文档 `ERROR_MORE_DATA` 数值改为 234。5) `allowPeers` 创建时解析成二进制地址：收包路径零字符串比较、无每包 malloc，IPv6 书写差异不再误拒；非法条目启动即拒。6) peer 空闲计时复用 `NetTimer` 节点，持续收包不再每包 malloc/free。7) `peerIdleMs` 语义坐实：0=取默认、<0=不过期，头文件与文档同步。8) 样例 `udp.c`：Flex 失败回退时 `sc[1]` 未初始化、`bindHost="0.0.0.0"` 阻断 v6 组播、致命断链后客户端状态未回收。9) 公开配置去掉未使用的 `trace` 字段，删除 `NetOp.upeer` 死字段。10) P2：三个枚举派发区间加 `*_LAST` 哨兵（`NET_CMD_UDP_LAST`/`NET_OP_UDP_LAST`/`NET_EV_UDP_LAST`），不再依赖 `>= FIRST` 开区间；`maxSendPending` 统一钳到 4096（客户端与配置两条入口）；UDP 弱注册改为零初始化全局表逐项安装（静态 const vtable 属不可剥离 .rdata，反而钉死 12 个函数，见体积行）。
+
+遗留：无。
+

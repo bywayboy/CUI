@@ -15,6 +15,7 @@
 
 #include "net/net_base.h"
 #include "net/ui_ws_server.h"
+#include "net/ui_udp.h"
 #include <mswsock.h>
 #include <security.h>
 #include <schannel.h>
@@ -34,7 +35,8 @@ extern "C" {
 enum {
 	NET_K_HTTP = 1,
 	NET_K_WS,
-	NET_K_DNS
+	NET_K_DNS,
+	NET_K_UDP
 };
 
 enum {
@@ -58,7 +60,8 @@ enum {
 	NET_T_DNS_RETRY,
 	NET_T_CLOSE,
 	NET_T_DNS_TCP,
-	NET_T_RECONNECT
+	NET_T_RECONNECT,
+	NET_T_UDP_TIMEOUT
 };
 
 enum {
@@ -72,7 +75,17 @@ enum {
 	NET_CMD_SRV_STOP,
 	NET_CMD_SRV_SEND,
 	NET_CMD_SRV_CLOSE,
-	NET_CMD_SRV_BROADCAST
+	NET_CMD_SRV_BROADCAST,
+	NET_CMD_UDP_OPEN,
+	NET_CMD_UDP_SEND,
+	NET_CMD_UDP_CLOSE,
+	NET_CMD_UDP_SRV_START,
+	NET_CMD_UDP_SRV_STOP,
+	NET_CMD_UDP_SRV_SEND,
+	NET_CMD_UDP_SRV_SENDTO,
+	NET_CMD_UDP_SRV_BROADCAST,
+	NET_CMD_UDP_SRV_DROP,
+	NET_CMD_UDP_LAST = NET_CMD_UDP_SRV_DROP
 };
 
 enum {
@@ -87,7 +100,17 @@ enum {
 	NET_EV_SRV_MSG,
 	NET_EV_SRV_CLOSE,
 	NET_EV_SRV_STOPPED,
-	NET_EV_WS_DISCONNECT
+	NET_EV_WS_DISCONNECT,
+	NET_EV_UDP_READY,
+	NET_EV_UDP_MSG,
+	NET_EV_UDP_ERROR,
+	NET_EV_UDP_SRV_LISTENING,
+	NET_EV_UDP_SRV_ERROR,
+	NET_EV_UDP_SRV_PEER_OPEN,
+	NET_EV_UDP_SRV_MSG,
+	NET_EV_UDP_SRV_PEER_CLOSE,
+	NET_EV_UDP_SRV_STOPPED,
+	NET_EV_UDP_LAST = NET_EV_UDP_SRV_STOPPED
 };
 
 /* 服务端定时器按 ownerKind 区分, 编号可与客户端重叠 */
@@ -121,6 +144,9 @@ typedef struct NetHttpConn NetHttpConn;
 typedef struct NetWsConn NetWsConn;
 typedef struct NetSrv NetSrv;
 typedef struct NetSrvConn NetSrvConn;
+typedef struct NetUdp NetUdp;
+typedef struct NetUdpSrv NetUdpSrv;
+typedef struct NetUdpPeer NetUdpPeer;
 
 /* ── 命令 (GUI -> IO, 堆节点) ─────────────────────────────────────── */
 typedef struct NetHttpReq {
@@ -176,6 +202,36 @@ typedef struct NetSrvStop {
 	HANDLE done;
 } NetSrvStop;
 
+typedef struct NetUdpOpen {
+	char *host;
+	char *localIp;
+	int port;
+	UiUdpOptions opt;
+} NetUdpOpen;
+
+typedef struct NetUdpSend {
+	int len;
+	char data[1];
+} NetUdpSend;
+
+typedef struct NetUdpSrvStart {
+	uint64_t id;
+	UiUdpServerConfig cfg;   /* 字符串归本结构所有 */
+} NetUdpSrvStart;
+
+typedef struct NetUdpSrvSend {
+	uint64_t srvId;
+	uint64_t peerId;         /* 0 = 按 peer 字符串 (SendTo) */
+	int len;
+	char peer[64];
+	char data[1];
+} NetUdpSrvSend;
+
+typedef struct NetUdpSrvStop {
+	uint64_t id;
+	HANDLE done;
+} NetUdpSrvStop;
+
 typedef struct NetCmd {
 	SLIST_ENTRY entry;
 	int type;
@@ -199,6 +255,9 @@ typedef struct NetWsMsg {
 	int len;
 	char data[1];
 } NetWsMsg;
+
+/* UDP 数据报载荷与 WS 消息同形 (opcode 不用), 省一份派发代码 */
+typedef NetWsMsg NetDgram;
 
 typedef struct NetSrvOpen {
 	char path[NET_URL_MAX];
@@ -224,7 +283,8 @@ typedef struct NetEv {
 /* ── 定时器 ───────────────────────────────────────────────────────── */
 enum {
 	NET_TIMER_CONN = 1,
-	NET_TIMER_SRV
+	NET_TIMER_SRV,
+	NET_TIMER_PEER
 };
 
 typedef struct NetTimer {
@@ -232,6 +292,7 @@ typedef struct NetTimer {
 	int ownerKind;       /* NET_TIMER_* */
 	NetConn *conn;
 	NetSrvConn *sconn;
+	NetUdpPeer *upeer;
 	int kind;
 } NetTimer;
 
@@ -244,14 +305,23 @@ enum {
 	NET_OP_DNS_TCP_SEND,
 	NET_OP_SRV_ACCEPT,
 	NET_OP_SRV_RECV,
-	NET_OP_SRV_SEND
+	NET_OP_SRV_SEND,
+	NET_OP_UDP_RECV,
+	NET_OP_UDP_SEND,
+	NET_OP_UDP_SRV_RECV,
+	NET_OP_UDP_SRV_SEND,
+	NET_OP_UDP_LAST = NET_OP_UDP_SRV_SEND
 };
+
+/* UDP op kind 必须排在 NET_OP_SRV_* 之后: 完成派发按区间判定 */
+#define NET_OP_UDP_FIRST NET_OP_UDP_RECV
 
 /* ── 完成操作 ─────────────────────────────────────────────────────── */
 typedef struct NetOp {
 	OVERLAPPED ov;       /* 必须首成员 */
 	NetConn *conn;
 	NetSrvConn *srvConn; /* 服务端 recv/send */
+	NetUdpSrv *usrv;     /* UDP 服务端 */
 	int kind;            /* NET_OP_* */
 	int gen;             /* DNS 查询代次, 丢弃已作废的完成包 */
 	char *buf;
@@ -413,6 +483,60 @@ struct NetSrvConn {
 	NetSrvConn *next;
 };
 
+/* ── UDP ────────────────────────────────────────────────────────────── */
+
+/* 客户端会话, 挂在 kind=NET_K_UDP 的 NetConn 上 (复用 DNS/定时器/注册表) */
+struct NetUdp {
+	uint64_t id;
+	int maxDatagram;
+	int recvTimeoutMs;
+	int maxSendPending;
+	int pendingSend;
+	int ready;
+	int timedOut;
+	ULONGLONG dropAt;         /* 背压丢弃的限流上报时刻 */
+	SOCKADDR_STORAGE local;   /* localIp 解析结果, localSet=0 表示交给系统选路 */
+	int localSet;
+};
+
+struct NetUdpPeer {
+	NetUdpSrv *srv;
+	SOCKADDR_STORAGE addr;
+	int alen;
+	uint64_t id;
+	ULONGLONG lastSeen;
+	int dead;
+	int refs;
+	NetTimer *idleTimer;
+	NetUdpPeer *next;
+};
+
+struct NetUdpSrv {
+	NetIo *io;
+	uint64_t id;
+	UiUdpServerConfig cfg;    /* 字符串所有权归本结构 */
+	SOCKET s;
+	int state;
+	int port;
+	int family;
+	int refs;                 /* 注册表 + 在途 op + peer */
+	int peerCount;
+	uint64_t peerSeq;
+	NetUdpPeer *peers;
+	int recvPending;          /* 在途 RecvFrom 槽数 */
+	int sendPending;
+	int stopping;
+	int inStop;               /* 已投 STOPPED, 等待 refs 归零 */
+	ULONGLONG truncAt;        /* 截断/错误的限流上报时刻 */
+	ULONGLONG errAt;
+	ULONGLONG dropAt;         /* 背压丢弃的限流上报时刻 */
+	SOCKADDR_STORAGE *allowAddrs;  /* 白名单解析结果 (二进制比较) */
+	int *allowPorts;               /* -1 = 该条目只比地址 */
+	int allowCount;
+	HANDLE stopDone;
+	NetUdpSrv *next;
+};
+
 /* ── 连接 ─────────────────────────────────────────────────────────── */
 struct NetConn {
 	NetIo *io;
@@ -440,6 +564,7 @@ struct NetConn {
 	NetTls *tls;
 	NetHttpConn *http;
 	NetWsConn *ws;
+	NetUdp *udp;
 
 	/* DNS */
 	char dnsName[NET_HOST_MAX + 1];
@@ -451,7 +576,7 @@ struct NetConn {
 	int dnsGen;
 	NetBuf dnsQuery;
 
-	NetTimer *timers[NET_T_RECONNECT + 1];
+	NetTimer *timers[NET_T_UDP_TIMEOUT + 1];
 	NetConn *next;       /* IO 注册表 */
 	NetConn *idleNext;   /* HTTP keep-alive 池 */
 	int inIdle;
@@ -475,6 +600,7 @@ struct NetIo {
 	int sslCredOk;
 	NetSrv *servers;
 	uint64_t srvSeq;
+	NetUdpSrv *udpServers;
 	/* DNS */
 	struct NetDnsCache *dnsCache;
 	SOCKADDR_STORAGE dnsServers[8];
@@ -530,6 +656,45 @@ typedef struct UiWsSrvH {
 	struct UiWsSrvH *next;
 } UiWsSrvH;
 
+typedef struct UiUdpH {
+	uint64_t id;
+	UiNet *net;
+	UiUdpCallbacks cb;
+	void *user;
+	int closed;
+	int ready;
+	int port;
+	int maxDatagram;
+	uint64_t rx, tx;
+	struct UiUdpH *next;
+} UiUdpH;
+
+typedef struct UiUdpPeerH {
+	uint64_t id;
+	struct UiUdpSrvH *srv;
+	int closed;
+	char peer[64];
+	uint64_t rx, tx;
+	uint64_t lastSeen;
+	struct UiUdpPeerH *next;
+} UiUdpPeerH;
+
+typedef struct UiUdpSrvH {
+	uint64_t id;
+	UiNet *net;
+	UiUdpServerCallbacks cb;
+	void *user;
+	int closed;
+	int state;
+	int error;
+	int port;
+	int maxDatagram;
+	int maxSendPending;
+	HANDLE ready;
+	UiUdpPeerH *peers;
+	struct UiUdpSrvH *next;
+} UiUdpSrvH;
+
 struct UiNet {
 	UiNetConfig cfg;
 	char *proxy;
@@ -543,6 +708,8 @@ struct UiNet {
 	NetPend *pend;
 	UiWsH *wsList;
 	UiWsSrvH *srvList;
+	UiUdpH *udpList;
+	UiUdpSrvH *udpSrvList;
 	/* stats (GUI 读) */
 	volatile LONG64 evCount;
 };
@@ -552,6 +719,7 @@ NetEv *net_ev_new(UiNet *net, int type, uint64_t id);
 void   net_ev_free(NetEv *ev);
 int    net_post(NetIo *io, NetEv *ev);
 void   net_cmd_post(UiNet *net, NetCmd *cmd);
+int    net_wait_alertable(HANDLE h, DWORD ms);  /* 续等 WAIT_IO_COMPLETION */
 
 NetConn *net_conn_new(NetIo *io, int kind, uint64_t id);
 void   net_conn_addref(NetConn *conn);
@@ -661,6 +829,45 @@ NetSrv *net_srv_by_id(NetIo *io, uint64_t id);
 void net_srv_on_plain(NetSrvConn *c);
 void srv_conn_fail_(NetSrvConn *c, int err, const char *msg);
 int  srv_conn_write_raw_(NetSrvConn *c, const void *data, int len);
+
+/* ── UDP (net_udp.c) ────────────────────────────────────────────────── */
+
+/* 客户端: net_tcp_try 在 kind=NET_K_UDP 时分叉到这里 (DNS 之后) */
+void net_udp_connect(NetConn *conn);
+void net_udp_on_timeout(NetConn *conn);
+void net_udp_on_fail(NetConn *conn, int err);   /* net_conn_fail 的 UDP 分支 */
+void net_udp_conn_free(NetConn *conn);
+/* 命令分发: ui_net.c 把 NET_CMD_UDP_* 整族交给它 */
+void net_udp_on_cmd(NetIo *io, NetCmd *c);
+void net_udp_cmd_free(NetCmd *c);
+/* 完成派发: op->kind >= NET_OP_UDP_RECV */
+void net_udp_on_completion(NetIo *io, NetOp *op, DWORD bytes, DWORD err);
+void net_udp_cleanup_op(NetOp *op);
+void net_udp_peer_timer_fire(NetUdpPeer *p);
+void net_udp_cancel_all(NetIo *io);
+void net_udp_free_all(NetIo *io);
+/* GUI 侧事件: ui_net.c 把 NET_EV_UDP_* 整族交给它, 返回 1=已处理 */
+int  net_udp_gui_dispatch(UiNet *net, NetEv *ev);
+
+/* UDP 弱注册: 通用层只经 g_netUdp 调用。未链接/未使用 UDP 时字段全零,
+   非 UDP 应用不会把 UDP 模块钉进可执行文件 (net_udp.c 在首个句柄创建时填充)。 */
+typedef struct NetUdpVtbl {
+	void (*connect)(NetConn *conn);
+	void (*on_timeout)(NetConn *conn);
+	void (*on_fail)(NetConn *conn, int err);
+	void (*conn_free)(NetConn *conn);
+	void (*on_cmd)(NetIo *io, NetCmd *c);
+	void (*cmd_free)(NetCmd *c);
+	void (*on_completion)(NetIo *io, NetOp *op, DWORD bytes, DWORD err);
+	void (*cleanup_op)(NetOp *op);
+	void (*peer_timer_fire)(NetUdpPeer *p);
+	void (*cancel_all)(NetIo *io);
+	void (*free_all)(NetIo *io);
+	int  (*gui_dispatch)(UiNet *net, NetEv *ev);
+} NetUdpVtbl;
+
+/* 零初始化即"未安装"; 用结构体而非 const 指针, 避免静态 vtable 把函数钉进 .rdata */
+extern NetUdpVtbl g_netUdp;
 
 /* ── 事件构造 ─────────────────────────────────────────────────────── */
 void net_emit_http(NetIo *io, uint64_t id, NetHttpResult *r);

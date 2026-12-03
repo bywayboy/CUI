@@ -47,6 +47,7 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\ui_image.obj $(OBJ)\net_base.obj $(OBJ)\net_tcp.obj \
     $(OBJ)\net_dns.obj $(OBJ)\net_tls.obj $(OBJ)\net_http.obj \
     $(OBJ)\net_ws.obj $(OBJ)\ui_net.obj $(OBJ)\net_ws_server.obj \
+    $(OBJ)\net_udp.obj \
     $(OBJ)\net_tls_server.obj $(OBJ)\gfx_d2d.obj $(OBJ)\mem_avx2.obj \
     $(OBJ)\svg_doc.obj $(OBJ)\ui_svg_edit.obj
 
@@ -80,7 +81,7 @@ SAMPLE_OBJS = $(OBJ)\demo.obj $(OBJ)\minimal.obj $(OBJ)\advanced.obj \
     $(OBJ)\multiwindow.obj $(OBJ)\mvvm.obj $(OBJ)\scrollview.obj \
     $(OBJ)\tabs.obj $(OBJ)\icons.obj $(OBJ)\controls.obj \
     $(OBJ)\overlays.obj $(OBJ)\textarea.obj $(OBJ)\datepicker.obj \
-    $(OBJ)\net.obj $(OBJ)\image.obj $(OBJ)\ws_server.obj $(OBJ)\nav.obj \
+    $(OBJ)\net.obj $(OBJ)\image.obj $(OBJ)\ws_server.obj $(OBJ)\udp.obj $(OBJ)\nav.obj \
     $(OBJ)\pagination.obj $(OBJ)\markdown.obj $(OBJ)\theme_editor.obj \
     $(OBJ)\grid.obj $(OBJ)\gallery.obj $(OBJ)\gallery_docs.obj \
     $(OBJ)\gallery_icons.obj $(OBJ)\webview.obj $(OBJ)\svgedit.obj \
@@ -113,7 +114,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_tabs.exe $(BIN)\cui_icons.exe $(BIN)\cui_controls.exe \
     $(BIN)\cui_overlays.exe $(BIN)\cui_textarea.exe $(BIN)\cui_datepicker.exe \
     $(BIN)\cui_net.exe $(BIN)\cui_net_test.exe $(BIN)\cui_image.exe \
-    $(BIN)\cui_ws_server.exe $(BIN)\cui_gfx_rich_test.exe $(BIN)\cui_md_test.exe \
+    $(BIN)\cui_ws_server.exe $(BIN)\cui_udp.exe $(BIN)\cui_gfx_rich_test.exe $(BIN)\cui_md_test.exe \
     $(BIN)\cui_md_ui_test.exe $(BIN)\cui_md_math_test.exe \
     $(BIN)\cui_md_highlight_test.exe \
     $(BIN)\cui_gfx_math_test.exe $(BIN)\cui_gfx_path_test.exe $(BIN)\cui_markdown.exe $(BIN)\cui_nav.exe \
@@ -302,6 +303,10 @@ $(BIN)\cui_zipres.exe: $(CORE_OBJS) $(RES_OBJS) $(OBJ)\app_res.res $(OBJ)\zipres
 
 $(BIN)\cui_ws_server.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\ws_server.obj
 	@echo [cui] link ws_server
+	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_udp.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\udp.obj
+	@echo [cui] link udp
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_nav.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\nav.obj

@@ -1,12 +1,14 @@
 /*
  * net_test.c - 网络层纯逻辑 headless 断言 (0CRT 控制台)
  *
- * 覆盖: 最小堆 / 动态缓冲 / 字符串与编码 / Base64+SHA1 (RFC 6455 向量)。
+ * 覆盖: 最小堆 / 动态缓冲 / 字符串与编码 / Base64+SHA1 (RFC 6455 向量) /
+ *       TCP+HTTP+WS 回环 / UDP 客户端与服务端 (回环, 含组播/广播).
  * 构建: build.cmd 产出 bin\cui_net_test.exe; 退出码 0=全通过。
  */
 #include "net/net_base.h"
 #include "net/ui_net.h"
 #include "net/ui_ws_server.h"
+#include "net/ui_udp.h"
 #include "log.h"
 
 int sprintf(char *buf, const char *fmt, ...);
@@ -1000,6 +1002,586 @@ static void test_ws_server_wss(void)
 	UiNet_Destroy(net);
 }
 
+/* ── UDP: connected 客户端 + 监听服务端 (全回环, 无外部依赖) ─────────── */
+
+typedef struct UdpCli {
+	volatile int ready;
+	volatile int msgs;
+	volatile int errs;
+	int errCode;
+	int port;
+	int lastLen;
+	char last[1024];
+} UdpCli;
+
+typedef struct UdpSrv {
+	volatile int listening;
+	volatile int opens;
+	volatile int msgs;
+	volatile int closes;
+	volatile int errs;
+	int errCode;
+	int port;
+	int lastReason;
+	int lastLen;
+	char last[1024];
+	char peer[80];
+	UiUdpPeer *p;
+} UdpSrv;
+
+static void u_copy_(char *dst, int cap, const char *src)
+{
+	int i = 0;
+	if (!dst || cap <= 0) return;
+	if (src) for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
+	dst[i] = '\0';
+}
+
+static int u_prefix_(const char *s, const char *pre)
+{
+	int i;
+	if (!s || !pre) return 0;
+	for (i = 0; pre[i]; i++) if (s[i] != pre[i]) return 0;
+	return 1;
+}
+
+static int live_wait_ge(volatile int *v, int n, int ms)
+{
+	uint64_t t0 = GetTickCount64();
+	while (*v < n && (int)(GetTickCount64() - t0) < ms)
+		MsgWaitForMultipleObjectsEx(0, NULL, 50, QS_ALLINPUT, MWMO_ALERTABLE);
+	return *v >= n;
+}
+
+static void uc_ready_(void *u, int port)
+{
+	UdpCli *c = (UdpCli *)u;
+	c->port = port;
+	c->ready = 1;
+}
+
+static void uc_msg_(void *u, const void *d, int len)
+{
+	UdpCli *c = (UdpCli *)u;
+	int n = len > (int)sizeof(c->last) - 1 ? (int)sizeof(c->last) - 1 : len;
+	if (n < 0) n = 0;
+	if (n > 0) memcpy(c->last, d, (size_t)n);
+	c->last[n] = '\0';
+	c->lastLen = len;
+	c->msgs++;
+}
+
+static void uc_err_(void *u, int err, const char *msg)
+{
+	UdpCli *c = (UdpCli *)u;
+	(void)msg;
+	c->errCode = err;
+	c->errs++;
+}
+
+static void us_listening_(void *u, int port)
+{
+	UdpSrv *s = (UdpSrv *)u;
+	s->port = port;
+	s->listening = 1;
+}
+
+static void us_open_(void *u, UiUdpPeer *p, const char *peer)
+{
+	UdpSrv *s = (UdpSrv *)u;
+	s->p = p;
+	s->opens++;
+	u_copy_(s->peer, (int)sizeof(s->peer), peer);
+}
+
+static void us_msg_(void *u, UiUdpPeer *p, const void *d, int len)
+{
+	UdpSrv *s = (UdpSrv *)u;
+	int n = len > (int)sizeof(s->last) - 1 ? (int)sizeof(s->last) - 1 : len;
+	if (n < 0) n = 0;
+	s->p = p;
+	if (n > 0) memcpy(s->last, d, (size_t)n);
+	s->last[n] = '\0';
+	s->lastLen = len;
+	s->msgs++;
+}
+
+static void us_close_(void *u, UiUdpPeer *p, int reason)
+{
+	UdpSrv *s = (UdpSrv *)u;
+	s->lastReason = reason;
+	s->closes++;
+	if (s->p == p) s->p = NULL;
+}
+
+static void us_err_(void *u, int err, const char *msg)
+{
+	UdpSrv *s = (UdpSrv *)u;
+	(void)msg;
+	s->errCode = err;
+	s->errs++;
+}
+
+static void ucfg_srv_(UiUdpServerConfig *c, UiUdpServerCallbacks *cb)
+{
+	memset(c, 0, sizeof(*c));
+	c->bindHost = "127.0.0.1";
+	c->port = 0;
+	c->maxDatagram = 4096;
+	memset(cb, 0, sizeof(*cb));
+	cb->listening = us_listening_;
+	cb->peer_open = us_open_;
+	cb->message = us_msg_;
+	cb->peer_close = us_close_;
+	cb->error = us_err_;
+}
+
+static void ucfg_cli_(UiUdpOptions *o, UiUdpCallbacks *cb)
+{
+	memset(o, 0, sizeof(*o));
+	o->maxDatagram = 4096;
+	memset(cb, 0, sizeof(*cb));
+	cb->ready = uc_ready_;
+	cb->message = uc_msg_;
+	cb->error = uc_err_;
+}
+
+static void test_udp_api_guard(void)
+{
+	UiNetConfig ncfg;
+	UiNet *net;
+	UiUdpOptions o;
+	UiUdpCallbacks cb;
+	UiUdpServerConfig sc;
+	UiUdpServerCallbacks scb;
+	UdpCli C;
+	UdpSrv S;
+	uint64_t rx = 9, tx = 9;
+	void *h;
+
+	memset(&ncfg, 0, sizeof(ncfg));
+	net = UiNet_Create(&ncfg);
+	CHECK(net != NULL);
+	if (!net) return;
+	memset(&C, 0, sizeof(C));
+	memset(&S, 0, sizeof(S));
+	ucfg_cli_(&o, &cb);
+
+	/* 空句柄的读接口必须安全 */
+	CHECK(UiUdp_Port(NULL) == 0);
+	CHECK(UiUdp_State(NULL) == 2);
+	UiUdp_Stats(NULL, &rx, &tx);
+	CHECK(rx == 0 && tx == 0);
+	CHECK(UiUdp_Send(NULL, "x", 1) == 0);
+	UiUdp_Close(NULL);
+	CHECK(UiUdpServer_Port(NULL) == 0);
+	CHECK(UiUdpServer_State(NULL) == UI_UDP_STOPPED);
+	CHECK(UiUdpServer_PeerCount(NULL) == 0);
+	CHECK(UiUdpServer_Send(NULL, NULL, "x", 1) == 0);
+	CHECK(UiUdpServer_SendTo(NULL, "127.0.0.1:1", "x", 1) == 0);
+	CHECK(UiUdpServer_Broadcast(NULL, "x", 1) == 0);
+	UiUdpServer_Drop(NULL, NULL);
+	UiUdpPeer_Stats(NULL, &rx, &tx, NULL);
+	CHECK(rx == 0 && tx == 0);
+	CHECK(strcmp(UiUdpPeer_Addr(NULL), "") == 0);
+
+	/* 参数校验 */
+	CHECK(UiUdp_Open(net, NULL, 9, &o, &cb, &C) == NULL);
+	CHECK(UiUdp_Open(net, "", 9, &o, &cb, &C) == NULL);
+	CHECK(UiUdp_Open(net, "127.0.0.1", 0, &o, &cb, &C) == NULL);
+	CHECK(UiUdp_Open(net, "127.0.0.1", 70000, &o, &cb, &C) == NULL);
+	o.localIp = "0.0.0.0";            /* 通配地址该走服务端, 客户端拒绝 */
+	CHECK(UiUdp_Open(net, "127.0.0.1", 40000, &o, &cb, &C) == NULL);
+	o.localIp = NULL;
+
+	ucfg_srv_(&sc, &scb);
+	sc.bindHost = "not.an.ip";
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+	ucfg_srv_(&sc, &scb);
+	sc.multicast = "1.2.3.4";         /* 非组播段 */
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+	ucfg_srv_(&sc, &scb);
+	sc.multicast = "ff02::1";         /* v6 组播 + v4 bindHost: 族不一致 */
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+	ucfg_srv_(&sc, &scb);
+	sc.port = -1;
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+
+	/* 白名单只收 IP 字面量; 非法条目必须启动失败 (而不是静默放行) */
+	ucfg_srv_(&sc, &scb);
+	sc.allowPeers = "localhost";
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+	ucfg_srv_(&sc, &scb);
+	sc.allowPeers = "127.0.0.1:99999";
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S) == NULL);
+
+	/* peerIdleMs<0: 关闭空闲过期 (创建必须成功) */
+	ucfg_srv_(&sc, &scb);
+	sc.peerIdleMs = -1;
+	memset(&S, 0, sizeof(S));
+	{
+		UiUdpServer *one = UiUdpServer_Create(net, &sc, &scb, &S);
+		CHECK(one != NULL);
+		if (one) UiUdpServer_Destroy(one);
+	}
+
+	/* 未就绪时 Send 同步拒绝 (命令尚未被 IO 处理) */
+	h = UiUdp_Open(net, "127.0.0.1", 40000, &o, &cb, &C);
+	CHECK(h != NULL);
+	CHECK(UiUdp_State(h) == 0);
+	CHECK(UiUdp_Port(h) == 0);
+	CHECK(UiUdp_Send(h, "x", 1) == 0);
+	UiUdp_Close(h);
+
+	/* 致命连接错误 (localIp 与对端族不匹配): error 回调后会话终结 */
+	ucfg_cli_(&o, &cb);
+	o.localIp = "::1";
+	memset(&C, 0, sizeof(C));
+	h = UiUdp_Open(net, "127.0.0.1", 40000, &o, &cb, &C);
+	CHECK(h != NULL);
+	if (h) {
+		CHECK(live_wait_ge(&C.errs, 1, 5000));
+		CHECK(C.errCode == UI_NET_E_CONNECT);
+		CHECK(UiUdp_State(h) == 2);
+		CHECK(UiUdp_Send(h, "x", 1) == 0);
+		UiUdp_Close(h);
+	}
+	UiNet_Destroy(net);
+}
+
+static void test_udp_loopback(void)
+{
+	UiNetConfig ncfg;
+	UiNet *net;
+	UiUdpServerConfig sc;
+	UiUdpServerCallbacks scb;
+	UiUdpOptions o;
+	UiUdpCallbacks cb;
+	UdpSrv S, S2, S3, S4;
+	UdpCli C, T, X;
+	UiUdpServer *srv;
+	UiUdpServer *srv2, *srv3, *srv4, *srv5;
+	void *c1, *t1, *x;
+	uint64_t rx = 0, tx = 0, prx = 0, ptx = 0, seen = 0;
+	char big[256];
+	char over[4200];
+	char dst[64];
+	int n, closes;
+	int i;
+
+	for (i = 0; i < (int)sizeof(big); i++) big[i] = 'A';
+	for (i = 0; i < (int)sizeof(over); i++) over[i] = 'B';
+	memset(&ncfg, 0, sizeof(ncfg));
+	net = UiNet_Create(&ncfg);
+	CHECK(net != NULL);
+	if (!net) return;
+
+	memset(&S, 0, sizeof(S));
+	ucfg_srv_(&sc, &scb);
+	srv = UiUdpServer_Create(net, &sc, &scb, &S);
+	CHECK(srv != NULL);
+	if (!srv) { UiNet_Destroy(net); return; }
+	CHECK(S.listening == 1);
+	CHECK(UiUdpServer_Port(srv) > 0);
+	CHECK(UiUdpServer_State(srv) == UI_UDP_LISTENING);
+	CHECK(UiUdpServer_PeerCount(srv) == 0);
+	CHECK(S.errs == 0);
+
+	/* 同址同端口 (未开 reuseAddr) 二次 bind 失败 */
+	ucfg_srv_(&sc, &scb);
+	sc.port = UiUdpServer_Port(srv);
+	memset(&S2, 0, sizeof(S2));
+	CHECK(UiUdpServer_Create(net, &sc, &scb, &S2) == NULL);
+
+	ucfg_cli_(&o, &cb);
+	memset(&C, 0, sizeof(C));
+	c1 = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv), &o, &cb, &C);
+	CHECK(c1 != NULL);
+	CHECK(live_wait(&C.ready, 5000));
+	CHECK(UiUdp_Port(c1) > 0);
+	CHECK(UiUdp_State(c1) == 1);
+
+	/* 首包即建 peer, 一包一回调 */
+	CHECK(UiUdp_Send(c1, "ping", 4) == 1);
+	CHECK(live_wait(&S.msgs, 5000));
+	CHECK(S.lastLen == 4 && memcmp(S.last, "ping", 4) == 0);
+	CHECK(S.opens == 1);
+	CHECK(UiUdpServer_PeerCount(srv) == 1);
+	CHECK(u_prefix_(S.peer, "127.0.0.1:"));
+	CHECK(strcmp(S.peer, UiUdpPeer_Addr(S.p)) == 0);
+	UiUdpPeer_Stats(S.p, &prx, &ptx, &seen);
+	CHECK(prx == 1 && ptx == 0 && seen >= 1);
+
+	/* 服务端 -> 指定 peer */
+	CHECK(UiUdpServer_Send(srv, S.p, "pong", 4) == 1);
+	CHECK(live_wait(&C.msgs, 5000));
+	CHECK(C.lastLen == 4 && memcmp(C.last, "pong", 4) == 0);
+
+	/* 零长数据报也是一次回调 */
+	CHECK(UiUdp_Send(c1, NULL, 0) == 1);
+	CHECK(live_wait_ge(&S.msgs, 2, 5000));
+	CHECK(S.lastLen == 0);
+
+	/* 截断: 本端缓冲 64, 对端发 200 -> 丢整包 + error(LIMIT) */
+	memset(&T, 0, sizeof(T));
+	ucfg_cli_(&o, &cb);
+	o.maxDatagram = 64;
+	t1 = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv), &o, &cb, &T);
+	CHECK(t1 != NULL);
+	CHECK(live_wait(&T.ready, 5000));
+	CHECK(UiUdp_Send(t1, "hi", 2) == 1);
+	CHECK(live_wait_ge(&S.msgs, 3, 5000));
+	CHECK(UiUdp_Send(t1, big, (int)sizeof(big)) == 0);   /* 发送侧同步拒绝 */
+	CHECK(UiUdpServer_Send(srv, S.p, big, (int)sizeof(big)) == 1);
+	CHECK(live_wait(&T.errs, 5000));
+	CHECK(T.errCode == UI_NET_E_LIMIT);
+	CHECK(T.msgs == 0);
+	{
+		uint64_t arx = 0, atx = 0;
+		UiUdp_Stats(t1, &arx, &atx);
+		CHECK(arx == 0 && atx == 1);
+	}
+	UiUdp_Close(t1);
+
+	/* Broadcast: 返回入队时的 peer 数 */
+	n = UiUdpServer_PeerCount(srv);
+	CHECK(n >= 1);
+	CHECK(UiUdpServer_Broadcast(srv, "bc", 2) == n);
+	CHECK(live_wait_ge(&C.msgs, 2, 5000));
+	CHECK(C.lastLen == 2 && memcmp(C.last, "bc", 2) == 0);
+
+	/* SendTo: 按地址直发, 不新增表项 */
+	{
+		int before = UiUdpServer_PeerCount(srv);
+		sprintf(dst, "127.0.0.1:%d", UiUdp_Port(c1));
+		CHECK(UiUdpServer_SendTo(srv, dst, "direct", 6) == 1);
+		CHECK(live_wait_ge(&C.msgs, 3, 5000));
+		CHECK(C.lastLen == 6 && memcmp(C.last, "direct", 6) == 0);
+		CHECK(UiUdpServer_PeerCount(srv) == before);
+		CHECK(UiUdpServer_SendTo(srv, "127.0.0.1", "x", 1) == 0);   /* 缺端口 */
+		CHECK(UiUdpServer_SendTo(srv, "bad:1", "x", 1) == 0);
+		CHECK(UiUdpServer_Send(srv, NULL, "x", 1) == 0);
+		CHECK(UiUdpServer_Send(srv, S.p, big, (int)sizeof(big)) == 1);
+		CHECK(UiUdpServer_Send(srv, S.p, over, (int)sizeof(over)) == 0);  /* 超服务端上限 */
+	}
+
+	/* GUI 侧统计 = 递交量 / 入队量 */
+	UiUdp_Stats(c1, &rx, &tx);
+	CHECK(rx == (uint64_t)C.msgs);
+	CHECK(tx >= 2);
+
+	/* Drop -> peer_close(reason=2), 句柄即刻不可用 */
+	CHECK(UiUdp_Send(c1, "again", 5) == 1);
+	CHECK(live_wait_ge(&S.msgs, 4, 5000));
+	closes = S.closes;
+	UiUdpServer_Drop(srv, S.p);
+	CHECK(UiUdpServer_Send(srv, S.p, "x", 1) == 0);
+	CHECK(live_wait_ge(&S.closes, closes + 1, 5000));
+	CHECK(S.lastReason == 2);
+
+	/* recvTimeout: 静默到期一次 error, 句柄仍可用 */
+	memset(&X, 0, sizeof(X));
+	ucfg_cli_(&o, &cb);
+	o.recvTimeoutMs = 600;
+	x = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv), &o, &cb, &X);
+	CHECK(x != NULL);
+	CHECK(live_wait(&X.errs, 6000));
+	CHECK(X.errCode == UI_NET_E_TIMEOUT);
+	UiUdp_Close(x);
+
+	/* peerIdleMs 过期 -> reason=0 */
+	memset(&S2, 0, sizeof(S2));
+	ucfg_srv_(&sc, &scb);
+	sc.peerIdleMs = 700;
+	srv2 = UiUdpServer_Create(net, &sc, &scb, &S2);
+	CHECK(srv2 != NULL);
+	if (srv2) {
+		UdpCli P;
+		void *p1;
+		memset(&P, 0, sizeof(P));
+		ucfg_cli_(&o, &cb);
+		p1 = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv2), &o, &cb, &P);
+		CHECK(p1 != NULL);
+		CHECK(live_wait(&P.ready, 5000));
+		CHECK(UiUdp_Send(p1, "e", 1) == 1);
+		CHECK(live_wait(&S2.opens, 5000));
+		CHECK(live_wait(&S2.closes, 5000));
+		CHECK(S2.lastReason == 0);
+		CHECK(UiUdpServer_PeerCount(srv2) == 0);
+		UiUdp_Close(p1);
+		UiUdpServer_Destroy(srv2);
+	}
+
+	/* maxPeers 驱逐最久未见 -> reason=1 */
+	memset(&S3, 0, sizeof(S3));
+	ucfg_srv_(&sc, &scb);
+	sc.maxPeers = 1;
+	srv3 = UiUdpServer_Create(net, &sc, &scb, &S3);
+	CHECK(srv3 != NULL);
+	if (srv3) {
+		UdpCli A, B;
+		void *a, *b;
+		memset(&A, 0, sizeof(A));
+		memset(&B, 0, sizeof(B));
+		ucfg_cli_(&o, &cb);
+		a = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv3), &o, &cb, &A);
+		CHECK(a != NULL);
+		CHECK(live_wait(&A.ready, 5000));
+		CHECK(UiUdp_Send(a, "a", 1) == 1);
+		CHECK(live_wait(&S3.opens, 5000));
+		Sleep(30);
+		b = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv3), &o, &cb, &B);
+		CHECK(b != NULL);
+		CHECK(live_wait(&B.ready, 5000));
+		CHECK(UiUdp_Send(b, "b", 1) == 1);
+		CHECK(live_wait(&S3.closes, 5000));
+		CHECK(S3.lastReason == 1);
+		CHECK(live_wait_ge(&S3.opens, 2, 5000));
+		CHECK(UiUdpServer_PeerCount(srv3) == 1);
+		UiUdp_Close(a);
+		UiUdp_Close(b);
+		UiUdpServer_Destroy(srv3);
+	}
+
+	/* allowPeers: 白名单外静默忽略, 不产事件 */
+	memset(&S4, 0, sizeof(S4));
+	ucfg_srv_(&sc, &scb);
+	sc.allowPeers = "127.0.0.2, 10.9.9.9:1";
+	srv4 = UiUdpServer_Create(net, &sc, &scb, &S4);
+	CHECK(srv4 != NULL);
+	if (srv4) {
+		UdpCli Q;
+		void *q;
+		memset(&Q, 0, sizeof(Q));
+		ucfg_cli_(&o, &cb);
+		q = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv4), &o, &cb, &Q);
+		CHECK(q != NULL);
+		CHECK(live_wait(&Q.ready, 5000));
+		CHECK(UiUdp_Send(q, "no", 2) == 1);
+		live_pump(500);
+		CHECK(S4.opens == 0 && S4.msgs == 0 && S4.errs == 0);
+		UiUdp_Close(q);
+		UiUdpServer_Destroy(srv4);
+	}
+
+	/* 白名单内 (仅主机) 放行 */
+	memset(&S4, 0, sizeof(S4));
+	ucfg_srv_(&sc, &scb);
+	sc.allowPeers = "127.0.0.1";
+	srv5 = UiUdpServer_Create(net, &sc, &scb, &S4);
+	CHECK(srv5 != NULL);
+	if (srv5) {
+		UdpCli R;
+		void *r;
+		memset(&R, 0, sizeof(R));
+		ucfg_cli_(&o, &cb);
+		r = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv5), &o, &cb, &R);
+		CHECK(r != NULL);
+		CHECK(live_wait(&R.ready, 5000));
+		CHECK(UiUdp_Send(r, "ok", 2) == 1);
+		CHECK(live_wait(&S4.msgs, 5000));
+		CHECK(S4.opens == 1 && S4.lastLen == 2);
+		UiUdp_Close(r);
+		UiUdpServer_Destroy(srv5);
+	}
+
+	/* 持续收包刷新空闲计时 (timer 节点复用): 800ms 内不误关, 停发后按期过期 */
+	memset(&S4, 0, sizeof(S4));
+	ucfg_srv_(&sc, &scb);
+	sc.peerIdleMs = 300;
+	srv5 = UiUdpServer_Create(net, &sc, &scb, &S4);
+	CHECK(srv5 != NULL);
+	if (srv5) {
+		UdpCli D;
+		void *d;
+		int k;
+		memset(&D, 0, sizeof(D));
+		ucfg_cli_(&o, &cb);
+		d = UiUdp_Open(net, "127.0.0.1", UiUdpServer_Port(srv5), &o, &cb, &D);
+		CHECK(d != NULL);
+		if (d) {
+			CHECK(live_wait(&D.ready, 5000));
+			for (k = 0; k < 8; k++) {
+				CHECK(UiUdp_Send(d, "k", 1) == 1);
+				live_pump(100);
+			}
+			CHECK(S4.msgs >= 8);
+			CHECK(S4.closes == 0);
+			CHECK(UiUdpServer_PeerCount(srv5) == 1);
+			CHECK(live_wait(&S4.closes, 3000));
+			CHECK(S4.lastReason == 0);
+			UiUdp_Close(d);
+		}
+		UiUdpServer_Destroy(srv5);
+	}
+
+	/* 服务端停止: 残余 peer 以 reason=3 关闭 */
+	UiUdp_Close(c1);
+	UiUdpServer_Destroy(srv);
+	CHECK(S.lastReason == 3);
+	CHECK(S.listening == 1);
+	UiNet_Destroy(net);
+}
+
+static void test_udp_multicast(void)
+{
+	UiNetConfig ncfg;
+	UiNet *net;
+	UiUdpServerConfig sc;
+	UiUdpServerCallbacks scb;
+	UiUdpOptions o;
+	UiUdpCallbacks cb;
+	UdpSrv S;
+	UdpCli C;
+	UiUdpServer *srv;
+	void *c1;
+	char line[160];
+
+	memset(&ncfg, 0, sizeof(ncfg));
+	net = UiNet_Create(&ncfg);
+	CHECK(net != NULL);
+	if (!net) return;
+
+	/* 组播: 加入 239.255.x.x, 本机发送依赖组播回环 (默认开) */
+	memset(&S, 0, sizeof(S));
+	ucfg_srv_(&sc, &scb);
+	sc.bindHost = NULL;               /* 组播需通配 bind */
+	sc.multicast = "239.255.77.1";
+	sc.multicastTtl = 2;
+	sc.reuseAddr = 1;
+	srv = UiUdpServer_Create(net, &sc, &scb, &S);
+	if (srv) {
+		CHECK(S.listening == 1);
+		CHECK(UiUdpServer_State(srv) == UI_UDP_LISTENING);
+		ucfg_cli_(&o, &cb);
+		memset(&C, 0, sizeof(C));
+		c1 = UiUdp_Open(net, "239.255.77.1", UiUdpServer_Port(srv), &o, &cb, &C);
+		CHECK(c1 != NULL);
+		CHECK(live_wait(&C.ready, 5000));
+		CHECK(UiUdp_Send(c1, "m", 1) == 1);
+		CHECK(live_wait_ge(&S.msgs, 1, 3000));
+		sprintf(line, "udp multicast delivered=%d\n", S.msgs);
+		out_(line);
+		UiUdp_Close(c1);
+		UiUdpServer_Destroy(srv);
+	} else {
+		out_("udp multicast join unavailable (no route)\n");
+	}
+
+	/* 广播: SO_BROADCAST 开启后按 255.255.255.255:port 入队 */
+	memset(&S, 0, sizeof(S));
+	ucfg_srv_(&sc, &scb);
+	sc.broadcast = 1;
+	srv = UiUdpServer_Create(net, &sc, &scb, &S);
+	CHECK(srv != NULL);
+	if (srv) {
+		CHECK(UiUdpServer_SendTo(srv, "255.255.255.255:40011", "b", 1) == 1);
+		live_pump(200);
+		UiUdpServer_Destroy(srv);
+	}
+	UiNet_Destroy(net);
+}
+
 void __stdcall startup(void)
 {
 	char line[160];
@@ -1013,6 +1595,9 @@ void __stdcall startup(void)
 	test_ws_server_http_reject();
 	test_ws_server_raw();
 	test_ws_server_wss();
+	test_udp_api_guard();
+	test_udp_loopback();
+	test_udp_multicast();
 	if (GetEnvironmentVariableA("CUI_NET_LIVE", NULL, 0) > 0)
 		test_net_live();
 

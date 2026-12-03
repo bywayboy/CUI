@@ -115,6 +115,11 @@ void net_tcp_try(NetConn *conn)
 			((struct sockaddr_in6 *)&conn->addrs[i])->sin6_port =
 				htons((u_short)conn->port);
 	}
+	if (conn->kind == NET_K_UDP) {
+		/* connected UDP: 同步 connect, 无握手 (经弱注册表, 不钉住 net_udp.obj) */
+		if (g_netUdp.connect) g_netUdp.connect(conn);
+		return;
+	}
 	while (conn->addrIdx < conn->addrCount) {
 		int fam = ((struct sockaddr *)&conn->addrs[conn->addrIdx])->sa_family;
 		int alen = fam == AF_INET ? (int)sizeof(struct sockaddr_in)
@@ -227,6 +232,10 @@ void net_io_on_completion(NetIo *io, OVERLAPPED *ov, ULONG_PTR key,
 	(void)key;
 
 	if (!op) return;                 /* 唤醒包 */
+	if (op->kind >= NET_OP_UDP_FIRST && op->kind <= NET_OP_UDP_LAST) {
+		if (g_netUdp.on_completion) g_netUdp.on_completion(io, op, bytes, st);
+		return;                  /* 未装 UDP 模块时不可能出现, 防御性收尾 */
+	}
 	if (op->kind >= NET_OP_SRV_ACCEPT) {
 		net_srv_on_completion(io, op, bytes, st);
 		return;
