@@ -252,6 +252,25 @@ static void test_code(void)
 		strcmp(MdDoc_Url(&d, d.blocks[0].u.code.langOff), "c") == 0);
 	CHECK(d.blocks[0].u.code.fileLen == 0);
 	MdDoc_Shutdown(&d);
+
+	/* Tab 缩进按 4 列展开 -> 缩进代码块 */
+	CHECK(parse_(&d, "\tcode"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_CODE);
+	CHECK(d.blocks[0].fence == 0);
+	CHECK(wstr_eq(d.blocks[0].p.text.text16, L"code"));
+	MdDoc_Shutdown(&d);
+
+	/* UTF-8 BOM 不属于正文 */
+	CHECK(parse_(&d, "\xEF\xBB\xBF# h"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_HEADING);
+	CHECK(d.blocks[0].level == 1);
+	CHECK(wstr_eq(d.blocks[0].p.text.text16, L"h"));
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "\xEF\xBB\xBF" "plain"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_PARAGRAPH);
+	CHECK(wstr_eq(d.blocks[0].p.text.text16, L"plain"));
+	MdDoc_Shutdown(&d);
 }
 
 static void test_quote(void)
@@ -283,6 +302,45 @@ static void test_quote(void)
 
 	CHECK(parse_(&d, "> a\n\nb"));
 	CHECK(d.count == 2 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(d.blocks[1].type == MD_BLOCK_PARAGRAPH);
+	MdDoc_Shutdown(&d);
+
+	/* 懒续行: 无 '>' 前缀的段落续行并进引用 */
+	CHECK(parse_(&d, "> a\nb"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(d.blocks[0].p.kids.childCount == 1);
+	CHECK(wstr_eq(child(&d.blocks[0], 0)->p.text.text16, L"a b"));
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "> a\nb\n> c"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(d.blocks[0].p.kids.childCount == 1);
+	CHECK(wstr_eq(child(&d.blocks[0], 0)->p.text.text16, L"a b c"));
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "> - a\nb"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(wstr_eq(child(child(child(&d.blocks[0], 0), 0), 0)
+		->p.text.text16, L"a b"));
+	MdDoc_Shutdown(&d);
+
+	/* 非 1 有序列表不中断段落 -> 成为引用内懒续行 */
+	CHECK(parse_(&d, "> a\n2. b"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(wstr_eq(child(&d.blocks[0], 0)->p.text.text16, L"a 2. b"));
+	MdDoc_Shutdown(&d);
+
+	/* 叶块 (标题) 之后的裸行不算懒续行 */
+	CHECK(parse_(&d, "> # h\nx"));
+	CHECK(d.count == 2 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(child(&d.blocks[0], 0)->type == MD_BLOCK_HEADING);
+	CHECK(d.blocks[1].type == MD_BLOCK_PARAGRAPH);
+	MdDoc_Shutdown(&d);
+
+	/* 围栏内容不懒续行 */
+	CHECK(parse_(&d, "> ```\nx"));
+	CHECK(d.count == 2 && d.blocks[0].type == MD_BLOCK_QUOTE);
+	CHECK(child(&d.blocks[0], 0)->type == MD_BLOCK_CODE);
 	CHECK(d.blocks[1].type == MD_BLOCK_PARAGRAPH);
 	MdDoc_Shutdown(&d);
 }
@@ -617,6 +675,39 @@ static void test_lists(void)
 	CHECK(parse_(&d, "a\n- b"));
 	CHECK(d.count == 2 && d.blocks[0].type == MD_BLOCK_PARAGRAPH);
 	CHECK(d.blocks[1].type == MD_BLOCK_LIST);
+	MdDoc_Shutdown(&d);
+
+	/* 懒续行: 无缩进的段落续行并进列表项 */
+	CHECK(parse_(&d, "- a\nb"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_LIST);
+	CHECK(d.blocks[0].p.kids.childCount == 1);
+	CHECK(wstr_eq(child(child(&d.blocks[0], 0), 0)->p.text.text16, L"a b"));
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "- a\nb\n- c"));
+	CHECK(d.count == 1 && d.blocks[0].p.kids.childCount == 2);
+	CHECK(wstr_eq(child(child(&d.blocks[0], 0), 0)->p.text.text16, L"a b"));
+	CHECK(wstr_eq(child(child(&d.blocks[0], 1), 0)->p.text.text16, L"c"));
+	MdDoc_Shutdown(&d);
+
+	/* 非 1 起始的有序列表不中断段落 (CommonMark §5.2) */
+	CHECK(parse_(&d, "para\n2. item"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_PARAGRAPH);
+	CHECK(wstr_eq(d.blocks[0].p.text.text16, L"para 2. item"));
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "para\n10. item"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_PARAGRAPH);
+	MdDoc_Shutdown(&d);
+
+	CHECK(parse_(&d, "para\n1. item"));
+	CHECK(d.count == 2 && d.blocks[1].type == MD_BLOCK_LIST);
+	MdDoc_Shutdown(&d);
+
+	/* 空列表项也不中断段落 */
+	CHECK(parse_(&d, "para\n+"));
+	CHECK(d.count == 1 && d.blocks[0].type == MD_BLOCK_PARAGRAPH);
+	CHECK(wstr_eq(d.blocks[0].p.text.text16, L"para +"));
 	MdDoc_Shutdown(&d);
 }
 

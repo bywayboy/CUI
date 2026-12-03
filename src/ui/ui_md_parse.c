@@ -2284,6 +2284,47 @@ static int md_code_build(MdInl *b, MdLines *sub, int firstLine, int indent)
 
 static void md_parse_blocks(MdDoc *d, MdLines *ls, int *ip, MdBlock *parent,
 	int depth);
+static int md_interrupts(MdDoc *d, MdLines *ls, int i);
+
+/* 该行之后容器内是否可能仍有打开的段落 (叶块首行会关闭段落). */
+static int md_para_open_after(const MdLine *ln)
+{
+	int a = 0, b = 0, c = 0, e = 0, lvl = 0;
+	char fch = 0;
+	if (md_blank(ln)) return 0;
+	if (md_atx(ln, &a, &b, &c)) return 0;
+	if (md_hr(ln)) return 0;
+	if (md_setext(ln, &lvl)) return 0;
+	if (md_fence_open(ln, &fch, &e, &a, &b, &c)) return 0;
+	return 1;
+}
+
+/* 跟进子行列表的围栏开闭; 围栏内容不允许懒续行. */
+static void md_fence_track(const MdLine *sl, int *inFence, char *fch,
+	int *flen)
+{
+	int a = 0, b = 0, c = 0;
+	if (*inFence) {
+		if (md_fence_close(sl, *fch, *flen)) *inFence = 0;
+	} else if (md_fence_open(sl, fch, flen, &a, &b, &c)) {
+		*inFence = 1;
+	}
+}
+
+/* CommonMark 懒续行: 容器内段落未闭合时, 不带容器前缀的非空行若不是
+ * 新块开头 (也不是 setext 底线或缩进代码), 即视为段落的续行. */
+static int md_lazy_line(MdDoc *d, MdLines *ls, int j, int paraOpen)
+{
+	const MdLine *ln;
+	int lvl = 0;
+	if (!paraOpen || j >= ls->n) return 0;
+	ln = &ls->v[j];
+	if (md_blank(ln)) return 0;
+	if (md_indent(ln->p, ln->len) >= 4) return 0;
+	if (md_setext(ln, &lvl)) return 0;
+	if (md_interrupts(d, ls, j)) return 0;
+	return 1;
+}
 
 static void md_parse_list(MdDoc *d, MdLines *ls, int *ip, MdBlock *parent,
 	int depth)
@@ -2333,21 +2374,49 @@ static void md_parse_list(MdDoc *d, MdLines *ls, int *ip, MdBlock *parent,
 			lines_add(&sub, p, len, ln->srcOff + co, ln->srcLen - co);
 		}
 		i++;
-		while (i < ls->n) {
-			MdLine *n2 = &ls->v[i];
-			const char *p;
-			int len;
-			if (md_blank(n2)) {
-				lines_add(&sub, n2->p, 0, n2->srcOff, n2->srcLen);
-				itemBlank = 1;
-				i++;
-				continue;
+		{
+			int inFence = 0, paraOpen = 0;
+			char fch = 0;
+			int flen = 0;
+			if (sub.n > 0) {
+				md_fence_track(&sub.v[0], &inFence, &fch, &flen);
+				paraOpen = !inFence && md_para_open_after(&sub.v[0]);
 			}
-			if (md_indent(n2->p, n2->len) > baseInd) {
-				md_strip_cols(n2->p, n2->len, cCol, &p, &len);
-				lines_add(&sub, p, len, n2->srcOff, n2->srcLen);
-				i++;
-			} else {
+			while (i < ls->n) {
+				MdLine *n2 = &ls->v[i];
+				MdLine sl;
+				const char *p;
+				int len;
+				if (md_blank(n2)) {
+					lines_add(&sub, n2->p, 0, n2->srcOff, n2->srcLen);
+					itemBlank = 1;
+					if (!inFence) paraOpen = 0;
+					i++;
+					continue;
+				}
+				if (md_indent(n2->p, n2->len) > baseInd) {
+					md_strip_cols(n2->p, n2->len, cCol, &p, &len);
+					sl.p = p; sl.len = len;
+					sl.srcOff = n2->srcOff; sl.srcLen = n2->srcLen;
+					md_fence_track(&sl, &inFence, &fch, &flen);
+					paraOpen = !inFence && md_para_open_after(&sl);
+					lines_add(&sub, p, len, n2->srcOff, n2->srcLen);
+					i++;
+					continue;
+				}
+				if (!inFence && md_lazy_line(d, ls, i, paraOpen)) {
+					int o2 = 0, s2 = 0, m2 = 0, c2 = 0, cc2 = 0;
+					/* 同级列表标记是新容器开始 (含非 1 有序项),
+					 * 不参与懒续行 */
+					if (md_list_marker(n2, &o2, &s2, &m2, &c2,
+						&cc2)) break;
+					/* 懒续行: 段落文本并进本项 (CommonMark §5.1) */
+					lines_add(&sub, n2->p, n2->len, n2->srcOff,
+						n2->srcLen);
+					paraOpen = 1;
+					i++;
+					continue;
+				}
 				break;
 			}
 		}
@@ -2646,7 +2715,15 @@ static int md_interrupts(MdDoc *d, MdLines *ls, int i)
 	if (md_atx(ln, &a, &b, &c)) return 1;
 	if (md_fence_open(ln, &fch, &a, &b, &c, &e)) return 1;
 	if (md_quote(ln, &a)) return 1;
-	if (md_list_marker(ln, &o, &sn, &ml, &co, &cc)) return 1;
+	if (md_list_marker(ln, &o, &sn, &ml, &co, &cc)) {
+		int k;
+		/* CommonMark §5.2: 中断段落的列表须首项非空, 有序列表还须从 1
+		 * 起始; 缩进 ≥4 列的行属于缩进代码, 不构成中断. */
+		if (md_indent(ln->p, ln->len) < 4 && (!o || sn == 1)) {
+			for (k = co; k < ln->len; k++)
+				if (ln->p[k] != ' ' && ln->p[k] != '\t') return 1;
+		}
+	}
 	{
 		int mk = 0;
 		if (md_math_fence(ln, &mk) >= 0) return 1;
@@ -2723,13 +2800,34 @@ static void md_parse_blocks(MdDoc *d, MdLines *ls, int *ip, MdBlock *parent,
 			if (!b) break;
 			b->type = MD_BLOCK_QUOTE;
 			ZeroMemory(&sub, sizeof(sub));
-			while (j < ls->n) {
-				int co;
-				MdLine *q = &ls->v[j];
-				if (!md_quote(q, &co)) break;
-				lines_add(&sub, q->p + co, q->len - co,
-					q->srcOff + co, q->srcLen - co);
-				j++;
+			{
+				int inFence = 0, paraOpen = 0;
+				char fch = 0;
+				int flen = 0;
+				while (j < ls->n) {
+					int co;
+					MdLine *q = &ls->v[j];
+					MdLine sl;
+					if (md_quote(q, &co)) {
+						sl.p = q->p + co; sl.len = q->len - co;
+						sl.srcOff = q->srcOff + co;
+						sl.srcLen = q->srcLen - co;
+						md_fence_track(&sl, &inFence, &fch, &flen);
+						paraOpen = !inFence &&
+							md_para_open_after(&sl);
+						lines_add(&sub, sl.p, sl.len, sl.srcOff,
+							sl.srcLen);
+						j++;
+						continue;
+					}
+					if (inFence) break;
+					if (!md_lazy_line(d, ls, j, paraOpen)) break;
+					/* 懒续行: 无 '>' 前缀的段落续行并进引用 */
+					lines_add(&sub, q->p, q->len, q->srcOff,
+						q->srcLen);
+					paraOpen = 1;
+					j++;
+				}
 			}
 			/* GitHub 警报: 首行 "[!NOTE]" 等标记 -> 容器块 */
 			{
@@ -2919,7 +3017,7 @@ static void md_parse_blocks(MdDoc *d, MdLines *ls, int *ip, MdBlock *parent,
 			}
 		}
 
-		if (c0 == ' ' && md_indent(ln->p, ln->len) >= 4) {
+		if ((c0 == ' ' || c0 == '\t') && md_indent(ln->p, ln->len) >= 4) {
 			MdBlock *b = md_add_block(d, parent);
 			MdLines sub;
 			MdInl ib;
@@ -3373,6 +3471,13 @@ int Md_Parse(MdDoc *d, const char *utf8, int len)
 	if (!d) return -1;
 	md_clear(d);
 	if (!utf8 || len <= 0) return 0;
+	/* UTF-8 BOM: 不属于正文, Windows 编辑器/Out-File 常见; 不剥会让首行
+	 * 标题/围栏带上 U+FEFF 而失配. */
+	if (len >= 3 && (unsigned char)utf8[0] == 0xEF &&
+		(unsigned char)utf8[1] == 0xBB && (unsigned char)utf8[2] == 0xBF) {
+		utf8 += 3;
+		len -= 3;
+	}
 
 	src = (char *)md_alloc(len + 1);
 	if (!src) return -2;
