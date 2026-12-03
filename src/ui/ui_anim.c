@@ -252,6 +252,22 @@ float Ui_AnimGet(UiContext *ctx, UiId id, int ch, float def)
 	return e->ch[ch].cur;
 }
 
+void Ui_AnimTweenTo(UiContext *ctx, UiId id, int ch, float target, int ms,
+	int ease)
+{
+	UiAnimEntry *e;
+	UiAnimChan *c;
+	if (!ctx || ch < 0 || ch >= UI_AN_CH) return;
+	e = entry_find(ctx, id, 1);
+	if (!e) return;
+	c = &e->ch[ch];
+	if (c->inited && c->target == target &&
+		(c->mode == UI_AN_TWEEN || c->mode == UI_AN_SMOOTH ||
+		 c->cur == target))
+		return;
+	Ui_AnimTo(ctx, id, ch, target, ms, ease);
+}
+
 void Ui_AnimAdvance(UiContext *ctx, float dtMs)
 {
 	int i, ch;

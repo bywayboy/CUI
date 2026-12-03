@@ -157,11 +157,17 @@ struct UiContext {
 	int         fxCutCount;
 	UiRect      fxCutPrev[8];
 	int         fxCutPrevCount;
+
+	/* 控件字形部件登记表 (ui_controls.c 私有): 勾/圆点/滑块等常驻 PartFx,
+	 * 见 Ui_CtrlPartsFree. */
+	void       *ctrlParts;
 };
 
 void Ui_ContextInit(UiContext *ctx, HWND hwnd, Gfx *gfx, UiTheme *theme);
 /* 释放 UiContext 内按需增长的存储; 调用后 context 不可再绘制. */
 void Ui_ContextShutdown(UiContext *ctx);
+/* 释放控件字形部件登记表 (ui_controls.c 实现, Shutdown 时调用). */
+void Ui_CtrlPartsFree(UiContext *ctx);
 void Ui_SetViewport(UiContext *ctx, float w, float h, float scale);
 /* 组件主动失效一个 DIP 矩形 (异步加载完成/逐帧动画时调用) */
 void Ui_ContextInvalidate(UiContext *ctx, UiRect rc);

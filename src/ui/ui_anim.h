@@ -80,6 +80,11 @@ int   Ui_AnimTweenMs(int kind);
 /* 从当前值补间到 target; ease 见 UI_AN_EASE_* */
 void  Ui_AnimTo(UiContext *ctx, UiId id, int ch, float target, int ms, int ease);
 
+/* 同 Ui_AnimTo, 但幂等: 目标未变时 (补间进行中/已到位) 不重启,
+ * 供控件每帧声明"应处于哪个状态"使用。 */
+void  Ui_AnimTweenTo(UiContext *ctx, UiId id, int ch, float target, int ms,
+	int ease);
+
 /* 读当前值; 条目不存在时返回 def (并建立初始值) */
 float Ui_AnimGet(UiContext *ctx, UiId id, int ch, float def);
 

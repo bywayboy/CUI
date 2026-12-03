@@ -66,6 +66,25 @@ void  Gfx_PartPlaceRect(GfxPart *p, float xDip, float yDip, float wDip);
 void  Gfx_PartAnimateRect(GfxPart *p, float xDip, float yDip, float wDip,
 	int durMs);
 float Gfx_PartW(const GfxPart *p);
+
+/* ── 部件缩放关键帧 (字形弹跳/水滴形变) ────────────────────────────────
+ * 以部件中心为锚点, 段内按 smoothstep (3u²-2u³) 插值; 与 CPU 端的
+ * 采样函数完全一致, 中断时从当前呈现值续接. 关键帧的 t 为 0..1 进度. */
+typedef struct {
+	float t;
+	float sx, sy;
+} GfxScaleKey;
+
+#define GFX_PART_SCALE_KEYS 8
+
+/* 静态缩放 (无动画) */
+void Gfx_PartSetScale(GfxPart *p, float sx, float sy);
+/* 关键帧缩放: keys 按 t 递增, keys[0].t 固定为 0; 末尾值保持 */
+void Gfx_PartAnimateScaleKeys(GfxPart *p, const GfxScaleKey *keys, int n,
+	int durMs);
+/* 当前呈现缩放 (CPU 模型, 用于打断/采样) */
+void Gfx_PartScale(const GfxPart *p, float *sx, float *sy);
+
 /* 旋转 (chevron): 合成器 rotate transform, 角度单位度 */
 void  Gfx_PartSetRotation(GfxPart *p, float deg);
 void  Gfx_PartAnimateRotation(GfxPart *p, float toDeg, int durMs);

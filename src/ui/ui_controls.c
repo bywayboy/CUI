@@ -2,6 +2,9 @@
 #include "gfx/gfx_fx.h"
 #include "log.h"
 
+void *malloc(size_t sz);
+void free(void *p);
+
 static UINT ctrl_bit(int i)
 {
 	return (i >= 0 && i < 32) ? (1u << i) : 0u;
@@ -51,6 +54,185 @@ static float ctrl_state_t(UiContext *ui, UiId id, int ch, int on)
 	if (Ui_FxActive(ui)) return on ? 1.0f : 0.0f;
 	Ui_AnimSmooth(ui, id, ch, on ? 1.0f : 0.0f);
 	return Ui_AnimGet(ui, id, ch, on ? 1.0f : 0.0f);
+}
+
+/* ── 字形部件 (合成器路径) ───────────────────────────────────────────
+ * 选中圆点是常驻 PartFx visual: 内容画一次, 之后只改 transform,
+ * 缩放补间由合成器执行; 主表面不再画它 (否则快照会带上旧字形).
+ * 部件按 (UiId, kind) 登记在 UiContext 私有表里, 页面离开 30 秒后回收;
+ * 设备重建时旧部件已随 gfx 释放, 只丢指针. */
+
+#define CTRL_KIND_DOT   1
+
+#define CTRL_TOGGLE_MS     200   /* 选项底色/边框颜色交叉淡化 */
+#define CTRL_POP_IN_MS     240   /* 圆点冒出 + 回弹 */
+#define CTRL_POP_OUT_MS    180   /* 圆点缩回 */
+
+#define CTRL_PART_IDLE_MS  30000
+
+typedef struct CtrlPart {
+	struct CtrlPart *next;
+	UiId id;
+	int kind;
+	void *part;
+	unsigned gen;      /* 创建时的 Gfx_DeviceGeneration */
+	UiColor ink;
+	int shown;         /* -1 = 未初始化; 否则为当前呈现状态 */
+	DWORD seenAt;
+} CtrlPart;
+
+/* 圆点: 冒出轻微过冲再回落 (Q 弹); 缩回直接收敛. */
+static const GfxScaleKey ctrl_pop_in[] = {
+	{ 0.00f, 0.00f, 0.00f },
+	{ 0.55f, 1.14f, 1.14f },
+	{ 0.80f, 0.97f, 0.97f },
+	{ 1.00f, 1.00f, 1.00f }
+};
+static const GfxScaleKey ctrl_pop_out[] = {
+	{ 0.00f, 1.00f, 1.00f },
+	{ 1.00f, 0.00f, 0.00f }
+};
+
+static void ctrl_glyph_draw(Gfx *g, void *user)
+{
+	CtrlPart *cp = (CtrlPart *)user;
+	Gfx_FillEllipse(g, 5.0f, 5.0f, 4.0f, 4.0f, cp->ink);
+}
+
+static unsigned ctrl_part_ops;
+
+static void ctrl_part_sweep(UiContext *ui)
+{
+	CtrlPart **pp = (CtrlPart **)&ui->ctrlParts;
+	DWORD now = GetTickCount();
+	while (*pp) {
+		CtrlPart *cp = *pp;
+		if ((int)(now - cp->seenAt) > CTRL_PART_IDLE_MS) {
+			if (cp->part && ui->gfx &&
+				cp->gen == Gfx_DeviceGeneration(ui->gfx))
+				Gfx_PartDestroy((GfxPart *)cp->part);
+			*pp = cp->next;
+			free(cp);
+			continue;
+		}
+		pp = &cp->next;
+	}
+}
+
+void Ui_CtrlPartsFree(UiContext *ctx)
+{
+	CtrlPart *cp, *n;
+	if (!ctx) return;
+	cp = (CtrlPart *)ctx->ctrlParts;
+	ctx->ctrlParts = NULL;
+	while (cp) {
+		n = cp->next;
+		if (cp->part && ctx->gfx &&
+			cp->gen == Gfx_DeviceGeneration(ctx->gfx))
+			Gfx_PartDestroy((GfxPart *)cp->part);
+		free(cp);
+		cp = n;
+	}
+}
+
+static CtrlPart *ctrl_part_get(UiContext *ui, UiId id, int kind,
+	float w, float h)
+{
+	CtrlPart *cp;
+	unsigned gen;
+	if (!ui || !ui->gfx || !id) return NULL;
+	gen = Gfx_DeviceGeneration(ui->gfx);
+	if (++ctrl_part_ops >= 256) {
+		ctrl_part_ops = 0;
+		ctrl_part_sweep(ui);
+	}
+	for (cp = (CtrlPart *)ui->ctrlParts; cp; cp = cp->next)
+		if (cp->id == id && cp->kind == kind) break;
+	if (!cp) {
+		cp = (CtrlPart *)malloc(sizeof(*cp));
+		if (!cp) return NULL;
+		ZeroMemory(cp, sizeof(*cp));
+		cp->id = id;
+		cp->kind = kind;
+		cp->shown = -1;
+		cp->next = (CtrlPart *)ui->ctrlParts;
+		ui->ctrlParts = cp;
+	}
+	if (cp->part && cp->gen != gen) {
+		/* 旧设备的部件已随 gfx 一起释放, 不能碰 */
+		cp->part = NULL;
+		cp->shown = -1;
+	}
+	if (!cp->part) {
+		cp->part = Gfx_PartCreate(ui->gfx, w, h, ctrl_glyph_draw, cp);
+		if (!cp->part) return NULL;
+		cp->gen = gen;
+		cp->shown = -1;
+		cp->ink = 0;
+	}
+	cp->seenAt = GetTickCount();
+	return cp;
+}
+
+static void ctrl_part_ink(CtrlPart *cp, UiColor ink)
+{
+	if (!cp || !cp->part || cp->ink == ink) return;
+	cp->ink = ink;
+	Gfx_PartUpdate((GfxPart *)cp->part);
+}
+
+/* 补间采样 (CPU 回退): 与 gfx 侧 PartScaleAxisNow 同一 smoothstep. */
+static void ctrl_keys_sample(const GfxScaleKey *k, int n, float p,
+	float *sx, float *sy)
+{
+	int i;
+	if (p <= 0.0f) { *sx = k[0].sx; *sy = k[0].sy; return; }
+	if (p >= 1.0f) { *sx = k[n - 1].sx; *sy = k[n - 1].sy; return; }
+	for (i = 1; i < n; i++) {
+		if (p <= k[i].t) {
+			float t0 = k[i - 1].t, t1 = k[i].t;
+			float u = t1 > t0 ? (p - t0) / (t1 - t0) : 1.0f;
+			float w = u * u * (3.0f - 2.0f * u);
+			*sx = k[i - 1].sx + (k[i].sx - k[i - 1].sx) * w;
+			*sy = k[i - 1].sy + (k[i].sy - k[i - 1].sy) * w;
+			return;
+		}
+	}
+}
+
+/* 幂等的 0..1 补间: 每帧声明"应处的状态", 目标不变不重启.
+ * 合成器路径直接返回终点 (过渡由快照/部件负责). */
+static float ctrl_tween01(UiContext *ui, UiId id, int ch, int on, int ms,
+	int ease)
+{
+	float target = on ? 1.0f : 0.0f;
+	if (Ui_FxActive(ui)) return target;
+	Ui_AnimTweenTo(ui, id, ch, target, ms, ease);
+	return Ui_AnimGet(ui, id, ch, target);
+}
+
+static void ctrl_dot_place(UiContext *ui, CtrlPart *cp, UiRect box, int on)
+{
+	GfxPart *p = (GfxPart *)cp->part;
+	float cx = box.x + box.w * 0.5f, cy = box.y + box.h * 0.5f;
+	if (!p) return;
+	if (cp->shown < 0 || ui->animReduced) {
+		cp->shown = on;
+		Gfx_PartSetScale(p, on ? 1.0f : 0.0f, on ? 1.0f : 0.0f);
+	} else if (cp->shown != on) {
+		GfxScaleKey keys[GFX_PART_SCALE_KEYS];
+		const GfxScaleKey *src = on ? ctrl_pop_in : ctrl_pop_out;
+		int n = on ? 4 : 2, i;
+		float sx, sy;
+		for (i = 0; i < n; i++) keys[i] = src[i];
+		Gfx_PartScale(p, &sx, &sy);
+		keys[0].sx = sx;
+		keys[0].sy = sy;
+		Gfx_PartAnimateScaleKeys(p, keys, n,
+			on ? CTRL_POP_IN_MS : CTRL_POP_OUT_MS);
+		cp->shown = on;
+	}
+	Ui_PartPlace(ui, p, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
 }
 
 static void draw_check_box(UiContext *ui, UiRect rc, int enabled,
@@ -111,7 +293,8 @@ static void draw_check_box(UiContext *ui, UiRect rc, int enabled,
 }
 
 static void draw_radio_dot(UiContext *ui, UiRect rc, int selected,
-	int enabled, float hover, int focused, float on)
+	int enabled, float hover, int focused, float on, float dotScale,
+	int drawDot)
 {
 	UiTheme *t = ui->theme;
 	Gfx *g = ui->gfx;
@@ -132,11 +315,14 @@ static void draw_radio_dot(UiContext *ui, UiRect rc, int selected,
 		: t->neutral.border;
 	Gfx_FillEllipse(g, cx, cy, r, r, enabled ? t->neutral.base : t->neutral.soft);
 	Gfx_StrokeEllipse(g, cx, cy, r, border, 1.0f);
-	if (enabled && alpha > 0) {
+	if (drawDot && enabled) {
 		dot = Ui_ColorAlpha(t->primary.base, alpha);
-		Gfx_FillEllipse(g, cx, cy, 4.0f, 4.0f, dot);
-	} else if (!enabled && selected) {
-		Gfx_FillEllipse(g, cx, cy, 4.0f, 4.0f, t->btnDisabledText);
+		if (alpha > 0)
+			Gfx_FillEllipse(g, cx, cy, 4.0f * dotScale,
+				4.0f * dotScale, dot);
+	} else if (drawDot && !enabled && selected) {
+		Gfx_FillEllipse(g, cx, cy, 4.0f * dotScale, 4.0f * dotScale,
+			t->btnDisabledText);
 	}
 }
 
@@ -466,8 +652,8 @@ static int radio_select(UiRadioGroup *g, UiContext *ui, int index)
 	old = g->selectedId;
 	g->selectedId = g->focusId;
 	g->changed = 1;
-	if (old) Ui_FxChange(ui, old, Ui_AnimFxMs(UI_AN_USER));
-	Ui_FxChange(ui, g->selectedId, Ui_AnimFxMs(UI_AN_USER));
+	if (old) Ui_FxChange(ui, old, CTRL_TOGGLE_MS);
+	Ui_FxChange(ui, g->selectedId, CTRL_TOGGLE_MS);
 	return 1;
 }
 
@@ -490,12 +676,13 @@ void Ui_Radio(UiRadio *item, UiRadioGroup *g, UiContext *ui, UiRect rc,
 	UiWidgetState st;
 	UiRect dot;
 	UiColor col;
-	float onT;
-	int enabled, focus;
+	float onT, dotScale;
+	int enabled, focus, on, drawDot;
 	if (!item || !g || !ui || !ui->theme || !ui->gfx ||
 		rc.w <= 0.0f || rc.h <= 0.0f) return;
 	t = ui->theme;
 	enabled = item->enabled != 0;
+	on = g->selectedId == item->id;
 	st = Ui_State(ui, item->id, rc, enabled);
 	if (enabled) {
 		/* 一个组只有一个 Tab 停靠点: 首个启用项的矩形. */
@@ -503,17 +690,34 @@ void Ui_Radio(UiRadio *item, UiRadioGroup *g, UiContext *ui, UiRect rc,
 			Ui_RegisterNavTarget(ui, g->id, rc);
 		Ui_SetClickFn(ui, item->id, radio_click_cb, g);
 	}
-	onT = ctrl_state_t(ui, item->id, UI_AN_USER,
-		g->selectedId == item->id);
+	onT = ctrl_state_t(ui, item->id, UI_AN_USER, on);
 	dot = Ui_Rect(rc.x, rc.y + (rc.h - 18.0f) * 0.5f, 18.0f, 18.0f);
 	focus = ui->navFocusVisible && ui->navId == g->id &&
 		g->focusId == item->id;
+	{
+		float p = ctrl_tween01(ui, item->id, UI_AN_USER + 2, on,
+			on ? CTRL_POP_IN_MS : CTRL_POP_OUT_MS, UI_AN_EASE_LINEAR);
+		dotScale = 1.0f;
+		ctrl_keys_sample(on ? ctrl_pop_in : ctrl_pop_out,
+			on ? 4 : 2, p, &dotScale, &dotScale);
+	}
+	drawDot = 1;
+	if (Ui_FxActive(ui)) {
+		CtrlPart *cp = ctrl_part_get(ui, item->id, CTRL_KIND_DOT,
+			10.0f, 10.0f);
+		if (cp) {
+			ctrl_part_ink(cp, enabled ? t->primary.base
+				: t->btnDisabledText);
+			ctrl_dot_place(ui, cp, dot, on);
+			drawDot = 0;   /* 部件接管 */
+		}
+	}
 	if (enabled && st.hover > 0.004f)
 		ctrl_fill_bg(ui, ctrl_bg_rect(rc, dot),
 			(int)(st.hover * 16.0f), 4.0f);
 	if (focus) ctrl_fill_bg(ui, ctrl_bg_rect(rc, dot), 26, 4.0f);
-	draw_radio_dot(ui, dot, g->selectedId == item->id, enabled,
-		st.hover, focus, onT);
+	draw_radio_dot(ui, dot, on, enabled, st.hover, focus, onT, dotScale,
+		drawDot);
 	if (label && label[0]) {
 		col = enabled ? t->text2 : t->btnDisabledText;
 		if (enabled && st.hover > 0.004f)

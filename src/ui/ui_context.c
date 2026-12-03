@@ -139,6 +139,7 @@ void Ui_ContextInit(UiContext *ctx, HWND hwnd, Gfx *gfx, UiTheme *theme)
 void Ui_ContextShutdown(UiContext *ctx)
 {
 	if (!ctx) return;
+	Ui_CtrlPartsFree(ctx);
 	if (ctx->widgets) {
 		free(ctx->widgets);
 		ctx->widgets = NULL;

@@ -3107,10 +3107,18 @@ struct GfxPart {
 	float appliedW;
 	IDCompositionRectangleClip *clip;
 	IDCompositionRotateTransform *rot;
+	IDCompositionScaleTransform *scl;
+	IDCompositionTransform *xfGroup;       /* scl + rot 组合, 固定顺序 */
 	float ang, angFrom, angTo;
 	double rotStart;
 	int rotDur;
 	int rotAnim;
+	float sx, sy;            /* 静态缩放 (1 = 原样) */
+	GfxScaleKey skeys[GFX_PART_SCALE_KEYS];
+	int skeysN;
+	int scaleAnim;
+	int scaleDur;
+	double scaleStart;
 	int spinning;            /* 连续匀速旋转 (Gfx_PartSpin) */
 	float spinSpeed;         /* 度/秒 */
 	float spinPhase;         /* 重锚时刻相位 (度) */
@@ -3188,6 +3196,31 @@ float Gfx_PartRotation(const GfxPart *p)
 	return PartRotNow((GfxPart *)p, FxNow());
 }
 
+/* 旋转与缩放各自带中心锚点, 同时存在时挂到同一个 transform group:
+ * 先缩放后旋转, 两者中心相同, 顺序对呈现无影响, 但必须固定. */
+static void PartApplyTransform(GfxPart *p)
+{
+	if (!p || !p->vis) return;
+	if (p->rot && p->scl) {
+		if (!p->xfGroup) {
+			IDCompositionTransform *tr[2];
+			tr[0] = (IDCompositionTransform *)p->scl;
+			tr[1] = (IDCompositionTransform *)p->rot;
+			if (FAILED(p->g->compDevice->CreateTransformGroup(tr, 2,
+				&p->xfGroup)) || !p->xfGroup) {
+				p->xfGroup = NULL;
+				p->vis->SetTransform(p->rot);
+				return;
+			}
+		}
+		p->vis->SetTransform(p->xfGroup);
+	} else if (p->rot) {
+		p->vis->SetTransform(p->rot);
+	} else if (p->scl) {
+		p->vis->SetTransform(p->scl);
+	}
+}
+
 static int PartEnsureRot(GfxPart *p)
 {
 	Gfx *g;
@@ -3199,7 +3232,7 @@ static int PartEnsureRot(GfxPart *p)
 	p->rot->SetCenterX(p->pw * 0.5f);
 	p->rot->SetCenterY(p->ph * 0.5f);
 	p->rot->SetAngle(0.0f);
-	p->vis->SetTransform(p->rot);
+	PartApplyTransform(p);
 	return 1;
 }
 
@@ -3317,6 +3350,147 @@ void Gfx_PartSpinStop(GfxPart *p)
 	}
 }
 
+static int PartEnsureScale(GfxPart *p)
+{
+	Gfx *g;
+	if (!p || !p->g || !p->vis) return 0;
+	g = p->g;
+	if (!p->scl) {
+		if (FAILED(g->compDevice->CreateScaleTransform(&p->scl)) || !p->scl)
+			return 0;
+		p->scl->SetCenterX(p->pw * 0.5f);
+		p->scl->SetCenterY(p->ph * 0.5f);
+		p->scl->SetScaleX(1.0f);
+		p->scl->SetScaleY(1.0f);
+		p->sx = p->sy = 1.0f;
+	}
+	PartApplyTransform(p);
+	return 1;
+}
+
+/* 段内 smoothstep (3u²-2u³): 与调用方 CPU 采样 ctrl_keys_sample 同一条曲线,
+ * 中断续接时两边呈现值一致. */
+static float PartScaleAxisNow(const GfxPart *p, double now, int axis)
+{
+	const GfxScaleKey *k = p->skeys;
+	int n = p->skeysN, i;
+	double q;
+	if (!p->scaleAnim) return axis ? p->sy : p->sx;
+	if (n < 1) return axis ? p->sy : p->sx;
+	if (n < 2 || p->scaleDur <= 0)
+		return axis ? k[n - 1].sy : k[n - 1].sx;
+	q = (now - p->scaleStart) / (double)p->scaleDur;
+	if (q <= 0.0) return axis ? k[0].sy : k[0].sx;
+	if (q >= 1.0) return axis ? k[n - 1].sy : k[n - 1].sx;
+	for (i = 1; i < n; i++) {
+		if (q <= (double)k[i].t) {
+			double t0 = k[i - 1].t, t1 = k[i].t;
+			double s = t1 > t0 ? (q - t0) / (t1 - t0) : 1.0;
+			float u = (float)s;
+			float w = u * u * (3.0f - 2.0f * u);
+			float v0 = axis ? k[i - 1].sy : k[i - 1].sx;
+			float v1 = axis ? k[i].sy : k[i].sx;
+			return v0 + (v1 - v0) * w;
+		}
+	}
+	return axis ? k[n - 1].sy : k[n - 1].sx;
+}
+
+void Gfx_PartScale(const GfxPart *p, float *sx, float *sy)
+{
+	double now = FxNow();
+	if (sx) *sx = 1.0f;
+	if (sy) *sy = 1.0f;
+	if (!p) return;
+	if (sx) *sx = PartScaleAxisNow(p, now, 0);
+	if (sy) *sy = PartScaleAxisNow(p, now, 1);
+}
+
+void Gfx_PartSetScale(GfxPart *p, float sx, float sy)
+{
+	Gfx *g;
+	if (!p || !p->g) return;
+	g = p->g;
+	if (!PartEnsureScale(p)) return;
+	p->scaleAnim = 0;
+	p->sx = sx;
+	p->sy = sy;
+	p->scl->SetScaleX(sx);
+	p->scl->SetScaleY(sy);
+	if (g->compDevice) g->compDevice->Commit();
+}
+
+/* 一段 smoothstep: v = v0 + dv*(3u²-2u³), u = (t-t0)/(t1-t0).
+ * τ 相对段起点, 系数为 (0, 3dv/T², -2dv/T³). */
+static void PartAddScaleSeg(IDCompositionAnimation *a, float t0, float t1,
+	float v0, float v1, double d)
+{
+	double T = ((double)t1 - (double)t0) * d;
+	double dv = (double)v1 - (double)v0;
+	if (T <= 0.0) return;
+	a->AddCubic((double)t0 * d, v0, 0.0f,
+		(float)(dv * 3.0 / (T * T)),
+		(float)(dv * -2.0 / (T * T * T)));
+}
+
+void Gfx_PartAnimateScaleKeys(GfxPart *p, const GfxScaleKey *keys, int n,
+	int durMs)
+{
+	Gfx *g;
+	IDCompositionAnimation *ax = NULL;
+	IDCompositionAnimation *ay = NULL;
+	double d;
+	int i;
+	if (!p || !p->g || !keys) return;
+	if (n > GFX_PART_SCALE_KEYS) n = GFX_PART_SCALE_KEYS;
+	if (n <= 0) return;
+	g = p->g;
+	if (!PartEnsureScale(p)) return;
+	if (n < 2 || durMs <= 0) {
+		Gfx_PartSetScale(p, keys[n - 1].sx, keys[n - 1].sy);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		p->skeys[i] = keys[i];
+		if (i > 0 && p->skeys[i].t < p->skeys[i - 1].t)
+			p->skeys[i].t = p->skeys[i - 1].t;
+		if (p->skeys[i].t > 1.0f) p->skeys[i].t = 1.0f;
+	}
+	p->skeys[0].t = 0.0f;
+	p->skeysN = n;
+	p->scaleStart = FxNow();
+	p->scaleDur = durMs;
+	p->scaleAnim = 1;
+	p->sx = keys[0].sx;
+	p->sy = keys[0].sy;
+	d = (double)durMs / 1000.0;
+	if (FAILED(g->compDevice->CreateAnimation(&ax)) || !ax ||
+		FAILED(g->compDevice->CreateAnimation(&ay)) || !ay) {
+		SAFE_RELEASE(ax);
+		SAFE_RELEASE(ay);
+		p->scaleAnim = 0;
+		p->sx = p->skeys[n - 1].sx;
+		p->sy = p->skeys[n - 1].sy;
+		p->scl->SetScaleX(p->sx);
+		p->scl->SetScaleY(p->sy);
+		if (g->compDevice) g->compDevice->Commit();
+		return;
+	}
+	for (i = 1; i < n; i++) {
+		PartAddScaleSeg(ax, p->skeys[i - 1].t, p->skeys[i].t,
+			p->skeys[i - 1].sx, p->skeys[i].sx, d);
+		PartAddScaleSeg(ay, p->skeys[i - 1].t, p->skeys[i].t,
+			p->skeys[i - 1].sy, p->skeys[i].sy, d);
+	}
+	ax->End(d, p->skeys[n - 1].sx);
+	ay->End(d, p->skeys[n - 1].sy);
+	p->scl->SetScaleX(ax);
+	p->scl->SetScaleY(ay);
+	ax->Release();
+	ay->Release();
+	if (g->compDevice) g->compDevice->Commit();
+}
+
 void Gfx_PartUpdate(GfxPart *p)
 {
 	if (p) p->needDraw = 1;
@@ -3431,7 +3605,9 @@ static void PartsFree(Gfx *g)
 			else if (g->compVisual)
 				g->compVisual->RemoveVisual(p->vis);
 		}
+		SAFE_RELEASE(p->xfGroup);
 		SAFE_RELEASE(p->rot);
+		SAFE_RELEASE(p->scl);
 		SAFE_RELEASE(p->clip);
 		SAFE_RELEASE(p->vis);
 		SAFE_RELEASE(p->surf);
@@ -3777,7 +3953,9 @@ void Gfx_PartDestroy(GfxPart *p)
 				g->compVisual->RemoveVisual(p->vis);
 		}
 	}
+	SAFE_RELEASE(p->xfGroup);
 	SAFE_RELEASE(p->rot);
+	SAFE_RELEASE(p->scl);
 	SAFE_RELEASE(p->clip);
 	SAFE_RELEASE(p->vis);
 	SAFE_RELEASE(p->surf);
