@@ -306,6 +306,12 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 	}
 	if (n->type == UI_FN_IMAGE && n->fit != UI_IMG_FIT_CONTAIN) ds_addf(s, ", .fit=%d", n->fit);
 	if (n->type == UI_FN_CODEEDIT && !n->syntax) ds_add(s, ", .syntax=0");
+	if (n->type == UI_FN_TABS) {
+		if (n->tabAnimAxis) ds_addf(s, ", .tabAnimAxis=%d", n->tabAnimAxis);
+		if (n->tabAnimFade) ds_add(s, ", .tabAnimFade=1");
+		if (n->tabAnimReverse) ds_add(s, ", .tabAnimReverse=1");
+		if (n->tabAnimMs != 260.0f) { ds_add(s, ", .tabAnimMs="); cg_num(s, n->tabAnimMs); }
+	}
 	if (n->tip[0]) { ds_add(s, ", .tip="); cg_quote(s, n->tip); }
 	if (n->type == UI_FN_RADIO && n->radioGroupUid) ds_addf(s, ", .radioGroupUid=%u", n->radioGroupUid);
 	if ((n->type == UI_FN_BUTTON || n->type == UI_FN_TABS || n->type == UI_FN_BUTTONGROUP)
@@ -550,6 +556,7 @@ static void cg_emit_statics(UiDStr *c, const UiFormDoc *doc, const int *rev,
 		case UI_FN_RINGPROGRESS: ds_addf(c, "static UiRingProgress w_%s_%d;\n", ws, l); break;
 		case UI_FN_TABS:
 			ds_addf(c, "static UiTabBar w_%s_%d;\n", ws, l);
+			ds_addf(c, "static UiTabPager pg_%s_%d;\n", ws, l);
 			ds_addf(c, "static const char **tab_%s_%d;\n", ws, l);
 			ds_addf(c, "static int tabcap_%s_%d;\n", ws, l);
 			break;
@@ -707,6 +714,8 @@ static void cg_emit_init_node(UiDStr *c, const UiFormDoc *doc, int gidx,
 	case UI_FN_TABS:
 		ds_addf(c, "    UiTabBar_Init(&w_%s_%d, s_%s_ids[%d], kNodes[%d].childCount);\n", ws, l, ws, l, l);
 		ds_addf(c, "    if (kNodes[%d].selected >= 0 && kNodes[%d].selected < kNodes[%d].childCount) UiTabBar_SetSelected(&w_%s_%d, kNodes[%d].selected);\n", l, l, l, ws, l, l);
+		ds_addf(c, "    { UiTabPagerConfig pc; pc.axis = kNodes[%d].tabAnimAxis > 0 ? kNodes[%d].tabAnimAxis : UI_TAB_AXIS_HORIZONTAL; pc.fade = kNodes[%d].tabAnimFade; pc.reverse = kNodes[%d].tabAnimReverse; pc.durationMs = kNodes[%d].tabAnimMs > 0.0f ? kNodes[%d].tabAnimMs : 260.0f; UiTabPager_Init(&pg_%s_%d, s_%s_ids[%d], &pc); }\n", l, l, l, l, l, l, ws, l, ws, l);
+		ds_addf(c, "    if (w_%s_%d.selected >= 0) UiTabPager_GoTo(&pg_%s_%d, ui, w_%s_%d.selected, 0);\n", ws, l, ws, l, ws, l);
 		break;
 	case UI_FN_IMAGE:
 		ds_addf(c, "    img_%s_%d = UiImage_Create(ui->gfx, NULL);\n", ws, l);
@@ -762,18 +771,50 @@ static void cg_emit_init_node(UiDStr *c, const UiFormDoc *doc, int gidx,
 	}
 }
 
+/* 转场时临时平移整棵页面子树的 rect; 页面回调画完立即还原. */
+static void cg_emit_shift_list(UiDStr *c, const UiFormDoc *doc, int gidx,
+	const int *nmap, const char *ws)
+{
+	int i, cl = nmap[gidx];
+	if (cl < 0) return;
+	ds_addf(c, "        s_%s_rects[%d].x += dx; s_%s_rects[%d].y += dy;\n",
+		ws, cl, ws, cl);
+	for (i = 0; i < doc->nodes[gidx].childCount; i++)
+		cg_emit_shift_list(c, doc, doc->nodes[gidx].children[i], nmap, ws);
+}
+
 /* 逐节点绘制函数 d_<ws>_<l>: 类型已解析, 直调控件 + 内联事件. */
 static void cg_emit_draw_node(UiDStr *c, const UiFormDoc *doc, int gidx,
 	int l, const char *ws, const int *nmap)
 {
 	const UiFormNode *n = &doc->nodes[gidx];
 	int i;
+	if (n->type == UI_FN_TABS) {
+		int cnt = n->childCount;
+		ds_addf(c, "static void pg_%s_%d_shift(int page, float dx, float dy)\n{\n    switch (page) {\n", ws, l);
+		for (i = 0; i < cnt; i++) {
+			ds_addf(c, "    case %d:\n", i);
+			cg_emit_shift_list(c, doc, n->children[i], nmap, ws);
+			ds_add(c, "        break;\n");
+		}
+		ds_add(c, "    default: break;\n    }\n}\n\n");
+		ds_addf(c, "static void pg_%s_%d_page(UiContext *ui, void *user, int index, UiRect rc, int interactive)\n{\n", ws, l);
+		ds_add(c, "    float dx, dy;\n    (void)user; (void)interactive;\n    switch (index) {\n");
+		for (i = 0; i < cnt; i++) {
+			int cl = nmap[n->children[i]];
+			ds_addf(c, "    case %d: {\n        dx = rc.x - s_%s_rects[%d].x; dy = rc.y - s_%s_rects[%d].y;\n", i, ws, cl, ws, cl);
+			ds_addf(c, "        if (dx != 0.0f || dy != 0.0f) pg_%s_%d_shift(index, dx, dy);\n", ws, l);
+			ds_addf(c, "        d_%s_%d(ui, s_%s_rects[%d]);\n", ws, cl, ws, cl);
+			ds_addf(c, "        if (dx != 0.0f || dy != 0.0f) pg_%s_%d_shift(index, -dx, -dy);\n", ws, l);
+			ds_add(c, "    } break;\n");
+		}
+		ds_add(c, "    default: break;\n    }\n}\n\n");
+	}
 	ds_addf(c, "static void d_%s_%d(UiContext *ui, UiRect r)\n{\n", ws, l);
 	ds_add(c, "    UiTheme *t = ui->theme; Gfx *g = ui->gfx;\n");
 	ds_addf(c, "    UiPopupManager *pm = s_%s_pm;\n", ws);
 	ds_addf(c, "    if (!kNodes[%d].visible || r.w <= 0.0f || r.h <= 0.0f) return;\n", l);
 	if (n->type == UI_FN_TABS) {
-		int cnt = n->childCount;
 		ds_add(c, "    const char **labels; UiTabStyle stl; UiRect inner, page; float hh; int sel, ci;\n");
 		ds_addf(c, "    int cnt = kNodes[%d].childCount;\n", l);
 		ds_addf(c, "    if (cnt > tabcap_%s_%d) { const char **nx = (const char **)realloc(tab_%s_%d, (size_t)cnt * sizeof(*nx)); if (!nx) return; tab_%s_%d = nx; tabcap_%s_%d = cnt; }\n", ws, l, ws, l, ws, l, ws, l);
@@ -785,20 +826,16 @@ static void cg_emit_draw_node(UiDStr *c, const UiFormDoc *doc, int gidx,
 		ds_addf(c, "    dn_inset(r, kNodes[%d].padding, &inner);\n", l);
 		ds_addf(c, "    UiTabBar_SetSelected(&w_%s_%d, sel);\n", ws, l);
 		ds_addf(c, "    ci = UiTabBar_Draw(&w_%s_%d, ui, inner, labels, &stl, kNodes[%d].enabled);\n", ws, l, l);
-		ds_addf(c, "    if (ci >= 0) { kNodes[%d].selected = ci; ", l);
+		ds_addf(c, "    if (ci >= 0) { kNodes[%d].selected = ci; if (kNodes[%d].tabAnimAxis > 0 && kNodes[%d].tabAnimMs > 0.0f) UiTabPager_GoTo(&pg_%s_%d, ui, ci, 1); else UiTabPager_GoTo(&pg_%s_%d, ui, ci, 0); ", l, l, l, ws, l, ws, l);
 		cg_event(c, n, ws, l, 2);
 		ds_add(c, "}\n");
 		ds_addf(c, "    hh = dn_tabs_header_h(kNodes[%d].variant); if (hh > inner.h) hh = inner.h;\n", l);
 		ds_add(c, "    page = Ui_Rect(inner.x, inner.y + hh, inner.w, inner.h - hh); if (page.h < 0.0f) page.h = 0.0f;\n");
 		ds_addf(c, "    if (kNodes[%d].variant == 2 && page.w > 0.0f && page.h > 0.0f) Gfx_FillRect(g, page, stl.contentBg ? stl.contentBg : t->card);\n", l);
 		ds_addf(c, "    sel = kNodes[%d].selected; if (sel < 0) sel = 0; if (sel >= cnt) sel = cnt > 0 ? cnt - 1 : -1;\n", l);
-		ds_add(c, "    switch (sel) {\n");
-		for (i = 0; i < cnt; i++) {
-			int cl = nmap[n->children[i]];
-			ds_addf(c, "    case %d: d_%s_%d(ui, s_%s_rects[%d]); break;\n", i, ws, cl, ws, cl);
-		}
-		ds_add(c, "    default: Gfx_Text(g, t->fSmall, \"标签页: 无子页\", page, t->text4, GFX_TEXT_CENTER | GFX_TEXT_VCENTER); break;\n");
-		ds_add(c, "    }\n");
+		ds_addf(c, "    if (sel >= 0 && pg_%s_%d.to != sel) UiTabPager_GoTo(&pg_%s_%d, ui, sel, 0);\n", ws, l, ws, l);
+		ds_addf(c, "    if (sel >= 0) UiTabPager_Draw(&pg_%s_%d, ui, page, pg_%s_%d_page, NULL);\n", ws, l, ws, l);
+		ds_add(c, "    else Gfx_Text(g, t->fSmall, \"标签页: 无子页\", page, t->text4, GFX_TEXT_CENTER | GFX_TEXT_VCENTER);\n");
 		ds_addf(c, "    UiTabBar_DrawActive(&w_%s_%d, ui, labels, &stl);\n", ws, l);
 		ds_add(c, "    return;\n}\n\n");
 		return;
@@ -1071,7 +1108,7 @@ static void cg_accessors(UiDStr *c, UiDStr *h, const char *prefix,
 			if (n->type == UI_FN_SELECT)
 				ds_addf(c, "    kNodes[%d].selected = i; UiSelect_SetSelected(&w_%s_%d, i);\n", l, ws, l);
 			else if (n->type == UI_FN_TABS)
-				ds_addf(c, "    if (i < kNodes[%d].childCount) { kNodes[%d].selected = i; UiTabBar_SetSelected(&w_%s_%d, i); }\n", l, l, ws, l);
+				ds_addf(c, "    if (i < kNodes[%d].childCount) { kNodes[%d].selected = i; UiTabBar_SetSelected(&w_%s_%d, i); UiTabPager_GoTo(&pg_%s_%d, s_%s_ui, i, 0); }\n", l, l, ws, l, ws, l, ws);
 			else if (n->type == UI_FN_BUTTONGROUP)
 				ds_addf(c, "    kNodes[%d].selected = i; UiButtonGroup_SetSelected(&w_%s_%d, i);\n", l, ws, l);
 			else if (n->type == UI_FN_NAVBAR)
@@ -1233,6 +1270,8 @@ static void cg_emit_host(UiDStr *c, const char *prefix, const char *ws,
 		} else if (n->type == UI_FN_LOADING) {
 			ds_addf(c, "    if (kNodes[%d].visible) UiLoading_Show(&w_%s_%d); else UiLoading_Hide(&w_%s_%d);\n", l, ws, l, ws, l);
 			ds_addf(c, "    UiLoading_Tick(&w_%s_%d, now);\n", ws, l);
+		} else if (n->type == UI_FN_TABS && n->visible) {
+			ds_addf(c, "    UiTabPager_Tick(&pg_%s_%d, ui, dt);\n", ws, l);
 		}
 	}
 	dn_free(sub); sub = NULL;
@@ -1316,7 +1355,7 @@ static void cg_emit_host(UiDStr *c, const char *prefix, const char *ws,
 		case UI_FN_TEXTAREA:
 			ds_addf(c, "    if (UiTextArea_Key(&w_%s_%d, ui, vk)) return 1;\n", ws, l); break;
 		case UI_FN_TABS:
-			ds_addf(c, "    { int before = w_%s_%d.selected; if (UiTabBar_Key(&w_%s_%d, ui, vk)) { if (w_%s_%d.selected != before) { kNodes[%d].selected = w_%s_%d.selected; ", ws, l, ws, l, ws, l, l, ws, l);
+			ds_addf(c, "    { int before = w_%s_%d.selected; if (UiTabBar_Key(&w_%s_%d, ui, vk)) { if (w_%s_%d.selected != before) { kNodes[%d].selected = w_%s_%d.selected; UiTabPager_GoTo(&pg_%s_%d, ui, kNodes[%d].selected, kNodes[%d].tabAnimAxis > 0 && kNodes[%d].tabAnimMs > 0.0f); ", ws, l, ws, l, ws, l, l, ws, l, ws, l, l, l, l);
 			cg_event(c, n, ws, l, 2);
 			ds_add(c, "} return 1; } }\n");
 			break;
@@ -1523,6 +1562,8 @@ static void cg_emit_host(UiDStr *c, const char *prefix, const char *ws,
 			ds_addf(c, "    if (UiLoading_Shown(&w_%s_%d)) return 1;\n", ws, l); break;
 		case UI_FN_MENU:
 			ds_addf(c, "    if (pm && UiPopupManager_IsOpen(pm, s_%s_ids[%d])) return 1;\n", ws, l); break;
+		case UI_FN_TABS:
+			ds_addf(c, "    if (UiTabPager_Busy(&pg_%s_%d)) return 1;\n", ws, l); break;
 		case UI_FN_MARKDOWN:
 			ds_addf(c, "    if (md_%s_%d && UiMarkdown_Busy(md_%s_%d)) return 1;\n", ws, l, ws, l); break;
 		default: break;
@@ -1710,7 +1751,8 @@ static int cg_build_group(const UiFormDoc *doc, int group, int onlyHost,
 	ds_add(c, "    .gap=8.0f, .gridRows=1, .gridCols=1, .gridRow=-1, .gridCol=-1, .rowSpan=1, .colSpan=1, \\\n");
 	ds_add(c, "    .valueMin=0.0f, .valueMax=1.0f, .pageSize=10, .fit=UI_IMG_FIT_CONTAIN, .syntax=1, \\\n");
 	ds_add(c, "    .ringMax=100.0f, .ringWidth=14.0f, .ecc=UI_QR_ECC_M, \\\n");
-	ds_add(c, "    .logoRatio=UI_QR_LOGO_RATIO_DEFAULT, .qrPad=UI_QR_PAD_DEFAULT, .bgColor=0xFFFFFFFFu\n\n");
+	ds_add(c, "    .logoRatio=UI_QR_LOGO_RATIO_DEFAULT, .qrPad=UI_QR_PAD_DEFAULT, .bgColor=0xFFFFFFFFu, \\\n");
+	ds_add(c, "    .tabAnimMs=260.0f\n\n");
 	for (l = 0; l < count; l++) {
 		const UiFormNode *n = &doc->nodes[rev[l]];
 		if (n->childCount > 0) {

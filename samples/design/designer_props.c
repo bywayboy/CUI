@@ -862,6 +862,12 @@ static void d_build_node_props(void)
 			d_prop_add(DK_N_ADDPAGE, DPK_ENUM, "页面操作", "＋ 新增页");
 			d_prop_add(DK_N_VARIANT, DPK_ENUM, "页签样式",
 				n->variant == 1 ? "Pill" : (n->variant == 2 ? "Card" : "Line"));
+			d_prop_add(DK_N_TABANIM, DPK_ENUM, "切换动画",
+				n->tabAnimAxis == 1 ? "横向" : (n->tabAnimAxis == 2 ? "纵向" : "关闭"));
+			d_prop_add(DK_N_TABFADE, DPK_BOOL, "淡入淡出", n->tabAnimFade ? "1" : "0");
+			d_prop_add(DK_N_TABREVERSE, DPK_BOOL, "反向", n->tabAnimReverse ? "1" : "0");
+			d_fmt(b, sizeof(b), n->tabAnimMs);
+			d_prop_add(DK_N_TABMS, DPK_FLOAT, "时长 (ms)", b);
 			d_prop_add(DK_N_ENABLED, DPK_BOOL, "Enabled", n->enabled ? "1" : "0");
 			break;
 		case UI_FN_TEXTAREA:
@@ -1128,6 +1134,9 @@ static void d_cycle_node_key(int idx, int key)
 		else if (key == DK_N_TEXTALIGN) n->textAlign = (n->textAlign + 1) % 3;
 		else if (key == DK_N_TEXTVALIGN) n->textVAlign = (n->textVAlign + 1) % 3;
 		else if (key == DK_N_VARIANT) n->variant = (n->variant + 1) % 3;
+		else if (key == DK_N_TABANIM) n->tabAnimAxis = (n->tabAnimAxis + 1) % 3;
+		else if (key == DK_N_TABFADE) n->tabAnimFade = !n->tabAnimFade;
+		else if (key == DK_N_TABREVERSE) n->tabAnimReverse = !n->tabAnimReverse;
 		else if (key == DK_N_CHECKED) n->checked = !n->checked;
 		else if (key == DK_N_ENABLED) n->enabled = !n->enabled;
 		else if (key == DK_N_SELECTED) {
@@ -1272,6 +1281,12 @@ static void d_apply_node_text(int idx, int key, const char *text)
 			if (w < 2.0f) w = 2.0f;
 			if (w > 64.0f) w = 64.0f;
 			n->ringWidth = w;
+		}
+		else if (key == DK_N_TABMS) {
+			float ms = (float)d_atof(text);
+			if (ms < 0.0f) ms = 0.0f;
+			if (ms > 2000.0f) ms = 2000.0f;
+			n->tabAnimMs = ms;
 		}
 		else if (key == DK_N_SRC) UiDesign_SetString(&n->src, text);
 		else if (key == DK_N_TIP) UiDesign_SetString(&n->tip, text);

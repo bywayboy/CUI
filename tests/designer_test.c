@@ -21,7 +21,7 @@ static void out_(const char *s)
 #define CHECK(c) do { \
 	if (c) g_pass++; \
 	else { \
-		char b_[320]; \
+		static char b_[320]; \
 		g_fail++; \
 		sprintf(b_, "FAIL line %d: %s\n", __LINE__, #c); \
 		out_(b_); \
@@ -1629,6 +1629,81 @@ static void test_tabs_pages(void)
 	UiDesign_Free(&m);
 }
 
+static void test_tabs_anim(void)
+{
+	UiFormDoc d, r;
+	UiFormNode *n;
+	UiTabPagerConfig cfg;
+	char *json;
+	char report[256];
+	static char buf[65536];
+	WCHAR pc[MAX_PATH], ph[MAX_PATH];
+	int g, w, root, tabs;
+
+	UiDesign_Init(&d);
+	g = UiDesign_AddGroup(&d, "g", "G");
+	w = mk_view_host(&d, g, UI_FH_WINDOW, "win");
+	root = UiDesign_AddNode(&d, w, UI_FN_COLUMN, -1, "root", "Root");
+	UiDesign_View(&d, w)->root = root;
+	tabs = UiDesign_AddNode(&d, w, UI_FN_TABS, root, "tabs", "Tabs");
+	CHECK(UiDesign_TabsInsertPage(&d, tabs, 0, "p1", "P1") >= 0);
+	CHECK(UiDesign_TabsInsertPage(&d, tabs, 1, "p2", "P2") >= 0);
+	n = UiDesign_Node(&d, tabs);
+	CHECK(n->tabAnimAxis == 0 && n->tabAnimMs == 260.0f);
+	CHECK(!UiDesign_TabAnimEnabled(n));
+	UiDesign_TabAnimConfig(n, &cfg);
+	CHECK(cfg.axis == UI_TAB_AXIS_HORIZONTAL && cfg.durationMs == 260.0f);
+	CHECK(!cfg.fade && !cfg.reverse);
+
+	n->tabAnimAxis = UI_TAB_AXIS_VERTICAL;
+	n->tabAnimFade = 1;
+	n->tabAnimReverse = 1;
+	n->tabAnimMs = 180.0f;
+	CHECK(UiDesign_TabAnimEnabled(n));
+	UiDesign_TabAnimConfig(n, &cfg);
+	CHECK(cfg.axis == UI_TAB_AXIS_VERTICAL && cfg.fade && cfg.reverse);
+	CHECK(cfg.durationMs == 180.0f);
+
+	json = UiDesign_ToJson(&d);
+	CHECK(json && has_sub(json, "\"tabAnimAxis\":2"));
+	CHECK(json && has_sub(json, "\"tabAnimFade\":1"));
+	CHECK(json && has_sub(json, "\"tabAnimReverse\":1"));
+	CHECK(json && has_sub(json, "\"tabAnimMs\":180.000"));
+	UiDesign_Init(&r);
+	if (json && UiDesign_FromJson(&r, json)) {
+		int bt = UiDesign_FindNode(&r, 0, "tabs");
+		UiFormNode *bn = bt >= 0 ? UiDesign_Node(&r, bt) : NULL;
+		CHECK(bn && bn->tabAnimAxis == 2 && bn->tabAnimFade == 1);
+		CHECK(bn && bn->tabAnimReverse == 1 && bn->tabAnimMs == 180.0f);
+	} else {
+		CHECK(0);
+	}
+	if (json) HeapFree(GetProcessHeap(), 0, json);
+	UiDesign_Free(&r);
+
+	UiDesign_SetString(&d.groups[g].outputC, "designer_anim.ui.c");
+	UiDesign_SetString(&d.groups[g].outputH, "designer_anim.ui.h");
+	CreateDirectoryW(L"build\\gen", NULL);
+	lstrcpyW(pc, L"build\\gen\\designer_anim.ui.c");
+	lstrcpyW(ph, L"build\\gen\\designer_anim.ui.h");
+	DeleteFileW(pc);
+	DeleteFileW(ph);
+	CHECK(UiDesign_GenerateGroup(&d, g, L"build\\gen", report, sizeof(report)) == 2);
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, ".tabAnimAxis=2"));
+	CHECK(has_sub(buf, ".tabAnimFade=1"));
+	CHECK(has_sub(buf, ".tabAnimReverse=1"));
+	CHECK(has_sub(buf, ".tabAnimMs=180.000f"));
+	CHECK(has_sub(buf, "static UiTabPager pg_win_"));
+	CHECK(has_sub(buf, "UiTabPager_Init(&pg_win_"));
+	CHECK(has_sub(buf, "UiTabPager_Draw(&pg_win_"));
+	CHECK(has_sub(buf, "UiTabPager_Tick(&pg_win_"));
+	CHECK(has_sub(buf, "UiTabPager_Busy(&pg_win_"));
+	DeleteFileW(pc);
+	DeleteFileW(ph);
+	UiDesign_Free(&d);
+}
+
 static void test_ringprogress_node(void)
 {
 	UiFormDoc a, b;
@@ -2206,6 +2281,7 @@ void __stdcall startup(void)
 	test_radiogroup_capacities();
 	test_radiogroup_runtime();
 	test_tabs_pages();
+	test_tabs_anim();
 	test_qrcode_node();
 	test_ringprogress_node();
 	test_grid_columns();

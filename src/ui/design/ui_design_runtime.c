@@ -238,12 +238,18 @@ static void dn_state_init(UiDesignInstance *inst, int idx)
 		/* 设计器/生成界面是静态表单: 固定值不启动补间, 也无需宿主补调 EndFrame. */
 		UiRingProgress_SetDurationMs(&st->ring, 0);
 		break;
-	case UI_FN_TABS:
+	case UI_FN_TABS: {
+		UiTabPagerConfig pcfg;
 		st->barCount = n->childCount;
 		UiTabBar_Init(&st->bar, dn_widget_id(inst, idx, 6), st->barCount);
 		if (n->selected >= 0 && n->selected < st->barCount)
 			UiTabBar_SetSelected(&st->bar, n->selected);
+		UiDesign_TabAnimConfig(n, &pcfg);
+		UiTabPager_Init(&st->tabPager, dn_widget_id(inst, idx, 21), &pcfg);
+		if (st->bar.selected >= 0)
+			UiTabPager_GoTo(&st->tabPager, inst->ui, st->bar.selected, 0);
 		break;
+	}
 	case UI_FN_IMAGE:
 		st->image = UiImage_Create(inst->ui->gfx, NULL);
 		if (st->image) UiImage_SetContext(st->image, inst->ui);
@@ -670,13 +676,61 @@ static void dn_pager_take(UiDesignInstance *inst, int idx,
 	dn_emit_event(inst, idx, 2);
 }
 
-static void dn_shift_subtree(UiDesignInstance *inst, int idx, float dy)
+static void dn_offset_subtree(UiDesignInstance *inst, int idx, float dx, float dy)
 {
 	const UiFormNode *n = &inst->doc->nodes[idx];
 	int i;
+	inst->rects[idx].x += dx;
 	inst->rects[idx].y += dy;
 	for (i = 0; i < n->childCount; i++)
-		dn_shift_subtree(inst, n->children[i], dy);
+		dn_offset_subtree(inst, n->children[i], dx, dy);
+}
+
+static void dn_shift_subtree(UiDesignInstance *inst, int idx, float dy)
+{
+	dn_offset_subtree(inst, idx, 0.0f, dy);
+}
+
+static void dn_draw_node(UiDesignInstance *inst, int idx);
+
+typedef struct DnTabPageCtx {
+	UiDesignInstance *inst;
+	int tabs;
+	UiRect page;
+} DnTabPageCtx;
+
+static void dn_tabs_page_fn(UiContext *ui, void *user, int index,
+	UiRect rc, int interactive)
+{
+	DnTabPageCtx *c = (DnTabPageCtx *)user;
+	const UiFormNode *n;
+	int child;
+	float dx, dy;
+	(void)ui; (void)interactive;
+	if (!c || index < 0) return;
+	n = &c->inst->doc->nodes[c->tabs];
+	if (index >= n->childCount) return;
+	child = n->children[index];
+	dx = rc.x - c->page.x;
+	dy = rc.y - c->page.y;
+	if (dx == 0.0f && dy == 0.0f) {
+		dn_draw_node(c->inst, child);
+		return;
+	}
+	/* 页区 rect 是布局时的基准; 转场期间临时平移子树, 画完立即还原. */
+	dn_offset_subtree(c->inst, child, dx, dy);
+	dn_draw_node(c->inst, child);
+	dn_offset_subtree(c->inst, child, -dx, -dy);
+}
+
+static void dn_tabs_goto(UiDesignInstance *inst, int idx, int index)
+{
+	UiDesignNodeState *st = dn_state(inst, idx);
+	UiFormNode *n;
+	if (!st || !st->inited || index < 0) return;
+	n = &inst->doc->nodes[idx];
+	UiTabPager_GoTo(&st->tabPager, inst->ui, index,
+		UiDesign_TabAnimEnabled(n));
 }
 
 static void dn_draw_node(UiDesignInstance *inst, int idx)
@@ -724,6 +778,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		ci = UiTabBar_Draw(&st->bar, ui, inner, labels, &stl, n->enabled);
 		if (ci >= 0) {
 			n->selected = ci;
+			dn_tabs_goto(inst, idx, ci);
 			dn_emit_event(inst, idx, 2);
 		}
 		hh = dn_tabs_header_h(n->variant);
@@ -735,11 +790,18 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		sel = n->selected;
 		if (sel < 0) sel = 0;
 		if (sel >= cnt) sel = cnt > 0 ? cnt - 1 : -1;
-		if (sel >= 0)
-			dn_draw_node(inst, n->children[sel]);
-		else
+		if (sel >= 0 && st->tabPager.to != sel)
+			UiTabPager_GoTo(&st->tabPager, ui, sel, 0);
+		if (sel >= 0) {
+			DnTabPageCtx ctx;
+			ctx.inst = inst;
+			ctx.tabs = idx;
+			ctx.page = page;
+			UiTabPager_Draw(&st->tabPager, ui, page, dn_tabs_page_fn, &ctx);
+		} else {
 			Gfx_Text(g, t->fSmall, "标签页: 无子页", page, t->text4,
 				GFX_TEXT_CENTER | GFX_TEXT_VCENTER);
+		}
 		/* Card 的活动页签延迟到页面内容之后, 才能盖住页面上沿接缝. */
 		UiTabBar_DrawActive(&st->bar, ui, labels, &stl);
 		return;
@@ -1118,6 +1180,9 @@ void UiDesign_Draw(UiDesignInstance *inst, UiRect rc)
 			if (n->visible) UiLoading_Show(&st->loading);
 			else UiLoading_Hide(&st->loading);
 			UiLoading_Tick(&st->loading, now);
+		} else if (n->type == UI_FN_TABS && n->visible) {
+			dn_state_init(inst, i);
+			UiTabPager_Tick(&st->tabPager, inst->ui, dt);
 		}
 	}
 	dn_radio_prepare(inst);
@@ -1367,6 +1432,7 @@ int UiDesign_Key(UiDesignInstance *inst, UINT vk)
 			if (UiTabBar_Key(&st->bar, inst->ui, vk)) {
 				if (st->bar.selected != before) {
 					n->selected = st->bar.selected;
+					dn_tabs_goto(inst, i, n->selected);
 					dn_emit_event(inst, i, 2);
 				}
 				return 1;
@@ -1488,6 +1554,8 @@ int UiDesign_Busy(const UiDesignInstance *inst)
 			if (UiLoading_Shown(&st->loading)) return 1;
 		} else if (inst->doc->nodes[i].type == UI_FN_MENU) {
 			if (inst->pm && UiPopupManager_IsOpen(inst->pm, st->menu.id)) return 1;
+		} else if (inst->doc->nodes[i].type == UI_FN_TABS) {
+			if (UiTabPager_Busy(&st->tabPager)) return 1;
 		}
 	}
 	if (inst->dialogReady && UiDialog_Busy(&inst->dialog)) return 1;
@@ -1595,6 +1663,7 @@ int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 		n->selected = index;
 		dn_state_init(inst, idx);
 		UiTabBar_SetSelected(&inst->states[idx].bar, index);
+		UiTabPager_GoTo(&inst->states[idx].tabPager, inst->ui, index, 0);
 		return 1;
 	case UI_FN_BUTTONGROUP:
 		n->selected = index;

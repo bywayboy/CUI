@@ -79,6 +79,9 @@ int  UiDesign_TabsInsertPage(UiFormDoc *doc, int tabs, int pos,
 int  UiDesign_TabsRemovePage(UiFormDoc *doc, int tabs, int page);
 int  UiDesign_TabsMovePage(UiFormDoc *doc, int tabs, int from, int to);
 void UiDesign_TabsNormalize(UiFormDoc *doc, int tabs);
+/* Tabs 转场配置: tabAnimAxis 0 = 即时切换 (旧工程默认). */
+int  UiDesign_TabAnimEnabled(const UiFormNode *n);
+void UiDesign_TabAnimConfig(const UiFormNode *n, UiTabPagerConfig *cfg);
 
 int UiDesign_FindNode(const UiFormDoc *doc, int view, const char *id);
 int UiDesign_FindView(const UiFormDoc *doc, const char *id);
@@ -144,6 +147,7 @@ typedef struct UiDesignNodeState {
 	UiQrCode qr;
 	UiRingProgress ring;
 	UiTabBar bar;
+	UiTabPager tabPager;
 	int barCount;
 	const char **tabLabels;
 	int tabLabelCap;

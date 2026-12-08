@@ -129,6 +129,11 @@ static void ds_node(UiDStr *s, const UiFormDoc *doc, int index)
 		ds_addf(s, ",\"pageTotal\":%d,\"pageSize\":%d", n->pageTotal, n->pageSize);
 	if (n->type == UI_FN_CODEEDIT)
 		ds_addf(s, ",\"syntax\":%d", n->syntax);
+	if (n->type == UI_FN_TABS) {
+		ds_addf(s, ",\"tabAnimAxis\":%d,\"tabAnimFade\":%d,\"tabAnimReverse\":%d,\"tabAnimMs\":",
+			n->tabAnimAxis, n->tabAnimFade, n->tabAnimReverse);
+		ds_num(s, n->tabAnimMs);
+	}
 	ds_add(s, ",\"tip\":");
 	ds_json_str(s, n->tip);
 	ds_add(s, "},\"onClick\":");
@@ -652,6 +657,20 @@ static int jp_node(JP *j, UiFormDoc *doc, int win, int parent, int *outIndex)
 					jp_int(j, &doc->nodes[idx].fit);
 				} else if (strcmp(pk, "syntax") == 0) {
 					jp_int(j, &doc->nodes[idx].syntax);
+				} else if (strcmp(pk, "tabAnimAxis") == 0) {
+					jp_int(j, &doc->nodes[idx].tabAnimAxis);
+					if (doc->nodes[idx].tabAnimAxis < 0 ||
+					    doc->nodes[idx].tabAnimAxis > UI_TAB_AXIS_VERTICAL)
+						doc->nodes[idx].tabAnimAxis = 0;
+				} else if (strcmp(pk, "tabAnimFade") == 0) {
+					jp_bool(j, &doc->nodes[idx].tabAnimFade);
+				} else if (strcmp(pk, "tabAnimReverse") == 0) {
+					jp_bool(j, &doc->nodes[idx].tabAnimReverse);
+				} else if (strcmp(pk, "tabAnimMs") == 0) {
+					jp_number(j, &doc->nodes[idx].tabAnimMs);
+					if (doc->nodes[idx].tabAnimMs < 0.0f ||
+					    doc->nodes[idx].tabAnimMs > 2000.0f)
+						doc->nodes[idx].tabAnimMs = 0.0f;
 				} else if (strcmp(pk, "logoRatio") == 0) {
 					jp_number(j, &doc->nodes[idx].logoRatio);
 					gotLogoRatio = 1;

@@ -41,6 +41,8 @@ panels <- canvas <- input <- app
 - **预览切换**：进入/退出预览时用 `d_preview_capture_*` / `d_preview_restore_*`
   保存并还原 Tabs 选中页与单选组选中项；任何可能重建文档的路径都要先
   `d_preview_shutdown()`。
+- **Tabs 转场**：属性页的切换动画/淡入淡出/反向/时长只写节点模型；设计态即时切页，
+  动画只在预览与生成代码里由 `UiTabPager` 执行。
 - **布局缓存**：`g_d.layoutReady` 为唯一失效位；改节点几何/文本/边距后必须
   `g_d.layoutReady = 0` 并 `UiApp_Invalidate`，画布与属性面板都依赖它。
 - **选择一致**：`selKind` 与 `selWin/selView/selGroup/selNode/selRadioGroup`

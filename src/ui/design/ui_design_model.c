@@ -734,6 +734,8 @@ int UiDesign_AddNode(UiFormDoc *doc, int view, int type, int parent,
 	n->bgColor = 0xFFFFFFFFu;
 	n->ringMax = 100.0f;
 	n->ringWidth = 14.0f;
+	n->tabAnimAxis = 0;      /* 旧工程/新插入的 Tabs 默认即时切页 */
+	n->tabAnimMs = 260.0f;
 	if (type == UI_FN_RINGPROGRESS) n->checked = 1;
 	n->ecc = UI_QR_ECC_M;
 	n->logoRatio = UI_QR_LOGO_RATIO_DEFAULT;
@@ -807,6 +809,23 @@ static void dn_remove_subtree_groups(UiFormDoc *doc, int index)
 			UiDesign_RadioGroupNormalize(doc, g);
 	}
 	dn_free(before);
+}
+
+int UiDesign_TabAnimEnabled(const UiFormNode *n)
+{
+	return n && n->type == UI_FN_TABS && n->tabAnimAxis > 0 &&
+		n->tabAnimMs > 0.0f;
+}
+
+void UiDesign_TabAnimConfig(const UiFormNode *n, UiTabPagerConfig *cfg)
+{
+	if (!cfg) return;
+	memset(cfg, 0, sizeof(*cfg));
+	cfg->axis = n && n->tabAnimAxis > 0 && n->tabAnimAxis <= UI_TAB_AXIS_VERTICAL
+		? n->tabAnimAxis : UI_TAB_AXIS_HORIZONTAL;
+	cfg->fade = n && n->tabAnimFade ? 1 : 0;
+	cfg->reverse = n && n->tabAnimReverse ? 1 : 0;
+	cfg->durationMs = n && n->tabAnimMs > 0.0f ? n->tabAnimMs : 260.0f;
 }
 
 static UiFormNode *dn_tabs_node(UiFormDoc *doc, int tabs)

@@ -138,6 +138,11 @@ typedef struct UiFormNode {
 	int syntax;         /* CodeEdit: 0=off 1=C/C++ */
 	float ringMax;      /* RingProgress 数值范围上限 */
 	float ringWidth;    /* RingProgress 环宽 (DIP) */
+	/* Tabs 页面转场: axis 0=关闭, 1=横向, 2=纵向 (UI_TAB_AXIS_*) */
+	int tabAnimAxis;
+	int tabAnimFade;
+	int tabAnimReverse;
+	float tabAnimMs;
 	char *onClick;
 	char *onChange;
 } UiFormNode;
