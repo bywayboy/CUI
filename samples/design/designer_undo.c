@@ -17,6 +17,7 @@ void d_undo_free(void)
 	}
 	g_d.undoN = 0;
 	g_d.undoPos = -1;
+	g_d.undoSavedPos = -1;
 }
 
 static void d_undo_sel_capture(DUndoSel *s)
@@ -40,10 +41,16 @@ static void d_undo_sel_capture(DUndoSel *s)
 	}
 }
 
+void d_doc_touch(void)
+{
+	g_d.docRev++;
+}
+
 void d_undo_push(void)
 {
 	char *j;
 	int i;
+	d_doc_touch();
 	if (g_d.undoPos + 1 < g_d.undoN) {
 		for (i = g_d.undoPos + 1; i < g_d.undoN; i++) {
 			if (g_d.undo[i]) HeapFree(GetProcessHeap(), 0, g_d.undo[i]);
@@ -78,6 +85,7 @@ void d_undo_reset(void)
 {
 	d_undo_free();
 	d_undo_push();
+	g_d.undoSavedPos = g_d.undoPos;
 }
 
 static char *d_wtext_utf8_alloc(const wchar_t *text, int len)
@@ -108,29 +116,42 @@ char *d_edit_utf8_alloc(const UiEdit *e)
 	return e ? d_wtext_utf8_alloc(e->text, e->len) : NULL;
 }
 
-void d_after_edit(void)
+void d_edit_set_orig(const char *text)
 {
-	if (!g_d.editActive) return;
-	if (g_d.editMultiline) {
-		char *text = d_textarea_utf8_alloc(&g_d.propOptionsForm);
-		if (text) {
-			d_prop_apply_text(g_d.editKey, text);
-			HeapFree(GetProcessHeap(), 0, text);
-		}
-	} else {
-		char *text = d_edit_utf8_alloc(UiInput_Edit(&g_d.propForm, 0));
-		if (text) {
-			d_prop_apply_text(g_d.editKey, text);
-			HeapFree(GetProcessHeap(), 0, text);
-		}
-	}
+	if (g_d.editOrig) HeapFree(GetProcessHeap(), 0, g_d.editOrig);
+	g_d.editOrig = d_strdup(text ? text : "");
+	g_d.editApplied = 0;
+}
+
+static void d_edit_end(void)
+{
 	g_d.editActive = 0;
 	g_d.editMultiline = 0;
 	g_d.editInline = 0;
+	g_d.editApplied = 0;
 	g_d.propForm.focus = -1;
+	if (g_d.editOrig) HeapFree(GetProcessHeap(), 0, g_d.editOrig);
+	g_d.editOrig = NULL;
 	if (g_d.app) UiIme_SetFocus(&g_d.app->ime, NULL);
 	Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
-	d_undo_push();
+}
+
+void d_after_edit(void)
+{
+	if (!g_d.editActive) return;
+	d_prop_apply_edit();
+	if (g_d.editApplied) d_undo_push();
+	d_edit_end();
+}
+
+void d_edit_cancel(void)
+{
+	if (!g_d.editActive) return;
+	if (g_d.editApplied && g_d.editOrig)
+		d_prop_apply_text(g_d.editKey, g_d.editOrig);
+	d_edit_end();
+	if (g_d.undoPos == g_d.undoSavedPos) g_d.doc.dirty = 0;
+	if (g_d.app) UiApp_Invalidate(g_d.app);
 }
 
 int d_view_root(void)
@@ -170,6 +191,7 @@ void d_undo_step(int redo)
 		np = g_d.undoPos - 1;
 	}
 	if (!g_d.undo[np]) return;
+	d_interaction_cancel();
 	d_preview_shutdown();
 	if (!UiDesign_FromJson(&g_d.doc, g_d.undo[np])) {
 		d_error("撤销失败: 模型解析错误");
@@ -177,6 +199,8 @@ void d_undo_step(int redo)
 	}
 	d_normalize_modes();
 	g_d.undoPos = np;
+	g_d.doc.dirty = (np != g_d.undoSavedPos);
+	d_doc_touch();
 	if (g_d.selWin >= g_d.doc.hostCount) g_d.selWin = g_d.doc.hostCount > 0 ? 0 : -1;
 	if (g_d.selGroup >= g_d.doc.groupCount) g_d.selGroup = g_d.doc.groupCount > 0 ? 0 : -1;
 	if (g_d.selView >= g_d.doc.viewCount) g_d.selView = g_d.doc.viewCount > 0 ? 0 : -1;

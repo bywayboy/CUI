@@ -203,6 +203,24 @@ static void d_tree_drag_finish(void)
 	UiApp_Invalidate(g_d.app);
 }
 
+void d_interaction_cancel(void)
+{
+	g_d.dragging = 0;
+	g_d.dragHandle = 0;
+	g_d.dragMoved = 0;
+	g_d.dragClickNode = -1;
+	g_d.dragReorderParent = g_d.dragReorderPos = -1;
+	g_d.dragListN = 0;
+	g_d.marquee = 0;
+	g_d.snapX = g_d.snapY = 0;
+	g_d.panning = 0;
+	g_d.panelDrag = 0;
+	g_d.propDrag = 0;
+	g_d.treeDragIdx = -1;
+	g_d.treeDropIdx = -1;
+	g_d.treeDropMode = 0;
+}
+
 void d_mouse_down(float x, float y)
 {
 	UiFormNode *n;
@@ -818,7 +836,10 @@ int d_key(UINT vk)
 		}
 	}
 	if (vk == VK_F5) { d_code_build(1); return 1; }
-	if (ctrl && vk == 'B') { d_code_build(0); return 1; }
+	if (ctrl && vk == 'B' && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+		d_code_build(0);
+		return 1;
+	}
 	if (d_code_focused()) {
 		UiCodeEdit *ce = d_code_edit();
 		int passthru = vk == VK_F5 || (ctrl && (vk == 'O' || vk == 'N' ||
@@ -837,16 +858,11 @@ int d_key(UINT vk)
 		}
 	}
 	if (g_d.editActive) {
-		if (g_d.editInline && vk == VK_ESCAPE) {
-			g_d.editActive = 0;
-			g_d.editInline = 0;
-			g_d.propForm.focus = -1;
-			if (g_d.app) UiIme_SetFocus(&g_d.app->ime, NULL);
-			Ui_SetFocusId(&g_d.app->ui, UI_ID_NONE);
-			UiApp_Invalidate(g_d.app);
+		if (vk == VK_ESCAPE) {
+			d_edit_cancel();
 			return 1;
 		}
-		if (vk == VK_ESCAPE || vk == VK_TAB ||
+		if (vk == VK_TAB ||
 		    (vk == VK_RETURN && !(GetKeyState(VK_SHIFT) & 0x8000))) {
 			d_after_edit();
 			return 1;
@@ -860,6 +876,9 @@ int d_key(UINT vk)
 		d_status("选择工具");
 		return 1;
 	}
+	/* 之后的命令都会改文档或换文档: 先收掉进行中的拖拽/框选/面板拖动,
+	 * 否则残留的 dragList 索引会写到重建后的节点上. */
+	d_interaction_cancel();
 	if (ctrl && vk == 'S') {
 		d_save_file((GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0);
 		d_code_save_all();

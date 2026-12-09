@@ -1205,6 +1205,7 @@ void d_prop_apply_text(int key, const char *text)
 	}
 	g_d.doc.dirty = 1;
 	g_d.layoutReady = 0;
+	d_doc_touch();
 	if (g_d.app) UiApp_Invalidate(g_d.app);
 }
 
@@ -1332,7 +1333,7 @@ void d_prop_start_edit(int row)
 	d_after_edit();
 	g_d.editActive = 1;
 	g_d.editKey = p->key;
-	g_d.editChanged = 0;
+	d_edit_set_orig(p->valueRef ? p->valueRef : p->value);
 	g_d.editMultiline = p->kind == DPK_MULTILINE;
 	if (g_d.editMultiline) {
 		UiTextArea_SetTextUtf8(&g_d.propOptionsForm,
@@ -1360,7 +1361,7 @@ void d_inline_edit_start(int idx, int key)
 	g_d.editActive = 1;
 	g_d.editInline = 1;
 	g_d.editKey = key;
-	g_d.editChanged = 0;
+	d_edit_set_orig(key == DK_N_NAME ? n->name : n->text);
 	g_d.editMultiline = 0;
 	g_d.propForm.focus = 0;
 	g_d.propForm.blinkOn = 1;
@@ -1380,9 +1381,15 @@ void d_prop_apply_edit(void)
 		text = d_textarea_utf8_alloc(&g_d.propOptionsForm);
 	else
 		text = d_edit_utf8_alloc(UiInput_Edit(&g_d.propForm, 0));
-	if (text) {
+	if (!text) return;
+	/* 只在文本相对原值变化时写模型; 改回原值则回滚, 不留撤销记录. */
+	if (!g_d.editOrig || strcmp(text, g_d.editOrig) != 0) {
 		d_prop_apply_text(g_d.editKey, text);
-		HeapFree(GetProcessHeap(), 0, text);
+		g_d.editApplied = 1;
+	} else if (g_d.editApplied) {
+		d_prop_apply_text(g_d.editKey, text);
+		g_d.editApplied = 0;
 	}
+	HeapFree(GetProcessHeap(), 0, text);
 }
 

@@ -218,6 +218,11 @@ cui_configure(cui_zip)
 target_link_options(cui_zip PRIVATE ${CUI_LINK_OPTS} /SUBSYSTEM:CONSOLE)
 target_link_libraries(cui_zip PRIVATE kernel32 shell32)
 
+# 画廊全局搜索索引生成器: 扫公开头文件 -> samples\gallery_index_data.c
+#   bin\cui_gen_api.exe --check   漂移门禁 (表过期时非零退出)
+cui_src(GEN_API_SRC crtstub mem_avx2 ui_c_symbols gen_api_index)
+cui_target(cui_gen_api "" "cui" "${GEN_API_SRC}" "")
+
 set(APP_ZIP "${CUI_GEN}/app_res.zip")
 set(APP_RES_RC "${CUI_GEN}/app_res.rc")
 set(APP_RES_RES "${CUI_GEN}/app_res.res.obj")

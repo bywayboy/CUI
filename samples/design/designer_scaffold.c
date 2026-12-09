@@ -249,20 +249,30 @@ static int scaf_exists(const wchar_t *path)
 	return path && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+static wchar_t *scaf_path_suffix(const wchar_t *path, const wchar_t *suffix);
+
+/* 原子写: 先写 <path>.tmp 再 MoveFileEx 覆盖, 失败不留半截文件. */
 static int scaf_write_file(const wchar_t *path, const char *text, int len)
 {
 	HANDLE h;
 	DWORD wrote = 0;
+	wchar_t *tmp;
+	int ok = 0;
 	if (!path || !text || len < 0) return 0;
-	h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+	tmp = scaf_path_suffix(path, L".tmp");
+	if (!tmp) return 0;
+	h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 		FILE_ATTRIBUTE_NORMAL, NULL);
-	if (h == INVALID_HANDLE_VALUE) return 0;
-	if (len && !WriteFile(h, text, (DWORD)len, &wrote, NULL)) {
+	if (h != INVALID_HANDLE_VALUE) {
+		if (!len || (WriteFile(h, text, (DWORD)len, &wrote, NULL) &&
+			(int)wrote == len)) ok = 1;
 		CloseHandle(h);
-		return 0;
 	}
-	CloseHandle(h);
-	return (int)wrote == len;
+	if (ok && !MoveFileExW(tmp, path,
+		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = 0;
+	if (!ok) DeleteFileW(tmp);
+	sc_free(tmp);
+	return ok;
 }
 
 static int scaf_put(ScStr *s, const wchar_t *path, int overwrite,
@@ -1047,6 +1057,60 @@ static int scaf_migrate_app_c(const wchar_t *path, const UiFormDoc *doc)
 	}
 	{
 		scaf_backup_file(path, src);
+	}
+	if (!scaf_write_file(path, out.p ? out.p : "", out.n)) {
+		ss_free(&out);
+		sc_free(src);
+		return -1;
+	}
+	ss_free(&out);
+	sc_free(src);
+	return 1;
+}
+
+/* 已有 app.c 补桩: 事件新增后生成的 .ui.h 会声明 on_<id>, 不补就链接失败.
+ * 只在文件尾追加缺失的桩, 不动用户已有代码.
+ * 返回: 1=已补 0=无需 -1=读写失败. */
+static int scaf_patch_app_stubs(const wchar_t *path, ScafEv *evs, int evCount)
+{
+	char *src;
+	ScStr out;
+	int i, missing = 0;
+	if (!path || !evs || evCount <= 0) return 0;
+	src = scaf_read_all(path);
+	if (!src) return -1;
+	ss_init(&out);
+	ss_add(&out, src);
+	for (i = 0; i < evCount; i++) {
+		ScStr needle;
+		ss_init(&needle);
+		ss_add(&needle, "void on_");
+		ss_add(&needle, evs[i].id);
+		ss_add(&needle, "(");
+		if (needle.failed) {
+			ss_free(&needle);
+			ss_free(&out);
+			sc_free(src);
+			return -1;
+		}
+		if (strstr(src, needle.p)) {
+			ss_free(&needle);
+			continue;
+		}
+		ss_free(&needle);
+		if (out.n && out.p[out.n - 1] != '\n') ss_add(&out, "\n");
+		ss_add(&out, "void on_");
+		ss_add(&out, evs[i].id);
+		ss_add(&out, "(void *user, const char *nodeId)\n{\n"
+			"\t(void)user; (void)nodeId;\n"
+			"\t/* TODO: 实现业务; nodeId 为触发节点或 RadioGroup 的 ID. */\n}\n\n");
+		missing++;
+	}
+	if (!missing || out.failed) {
+		int r = out.failed ? -1 : 0;
+		ss_free(&out);
+		sc_free(src);
+		return r;
 	}
 	if (!scaf_write_file(path, out.p ? out.p : "", out.n)) {
 		ss_free(&out);
@@ -2271,6 +2335,7 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 	ScStr appC, appH, mk, cmd, readme, ign, rc;
 	int i, wrote = 0, skipped = 0, hostIdx = -1, ok = 1, migrated = 0;
 	int migratedBuild = 0;
+	int patchedStubs = 0;
 	int genCount = 0, genCap = 0, genWritten = 0;
 	int hasMd = 0, hasWeb = 0, winN = 0;
 	int *wins = NULL;
@@ -2485,7 +2550,12 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 				mig = scaf_migrate_app_c(path, doc);
 				if (mig < 0) ok = 0;
 				else if (mig > 0) { wrote++; migrated = 1; }
-				else skipped++;
+				else {
+					int patched = scaf_patch_app_stubs(path, evs, evCount);
+					if (patched < 0) ok = 0;
+					else if (patched > 0) { wrote++; patchedStubs = 1; }
+					else skipped++;
+				}
 			}
 		} else if (!scaf_put(&appC, path, 0, &wrote, &skipped)) ok = 0;
 		sc_free(path); path = NULL;
@@ -2570,9 +2640,10 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 		if (report) snprintf(report, cap, "脚手架写入失败");
 		goto fail;
 	}
-	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)%s%s",
+	if (report) snprintf(report, cap, "%s: %d 文件 (写入 %d, 跳过 %d)%s%s%s",
 		exeName, wrote + skipped, wrote, skipped,
 		migrated ? "; app.c 已迁移 (事件/标题)" : "",
+		patchedStubs ? "; app.c 已补事件桩" : "",
 		migratedBuild ? "; build 已迁移" : "");
 	ok = wrote + skipped;
 	goto done;

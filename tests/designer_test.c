@@ -376,6 +376,18 @@ static void check_radiogroup_geometry(const UiFormDoc *d, int view,
 	}
 }
 
+static int count_sub(const char *s, const char *needle)
+{
+	int n = 0;
+	const char *p = s;
+	size_t len = strlen(needle);
+	while (p && *p && (p = strstr(p, needle)) != NULL) {
+		n++;
+		p += len;
+	}
+	return n;
+}
+
 static int read_all(const wchar_t *path, char *buf, int cap)
 {
 	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -435,6 +447,53 @@ static void test_codegen(void)
 	CHECK(has_sub(buf, "Main_HOST_DIALOG1"));
 	DeleteFileW(pc);
 	DeleteFileW(ph);
+	UiDesign_Free(&d);
+}
+
+/* 生成的静态表不能留 NULL 字符串: 悬停/图片/选项等分支会直接解引用. */
+static void test_gen_no_null_strings(void)
+{
+	UiFormDoc d;
+	UiFormGroup *g;
+	char report[256];
+	static char buf[65536];
+	int r, view, root, img, web, sel, dp, qr, grid;
+	WCHAR pc[MAX_PATH];
+
+	UiDesign_Init(&d);
+	UiDesign_DefaultDoc(&d);
+	g = &d.groups[0];
+	view = mk_view_host(&d, 0, UI_FH_WINDOW, "win2");
+	root = UiDesign_AddNode(&d, view, UI_FN_COLUMN, -1, "r2", "Root");
+	UiDesign_View(&d, view)->root = root;
+	img = UiDesign_AddNode(&d, view, UI_FN_IMAGE, root, "img", "Img");
+	web = UiDesign_AddNode(&d, view, UI_FN_WEBVIEW, root, "web", "Web");
+	sel = UiDesign_AddNode(&d, view, UI_FN_SELECT, root, "sel", "Sel");
+	dp = UiDesign_AddNode(&d, view, UI_FN_DATEPICKER, root, "dp", "Dp");
+	qr = UiDesign_AddNode(&d, view, UI_FN_QRCODE, root, "qr", "Qr");
+	grid = UiDesign_AddNode(&d, view, UI_FN_GRID, root, "grid", "Grid");
+	CHECK(img >= 0 && web >= 0 && sel >= 0 && dp >= 0 && qr >= 0 && grid >= 0);
+	UiDesign_SetString(&g->outputC, "designer_null.ui.c");
+	UiDesign_SetString(&g->outputH, "designer_null.ui.h");
+	CreateDirectoryW(L"build\\gen", NULL);
+	r = UiDesign_GenerateGroup(&d, 0, L"build\\gen", report, sizeof(report));
+	CHECK(r == 2);
+	lstrcpyW(pc, L"build\\gen\\designer_null.ui.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	/* 每个节点一行, 每行都必须带 tip; 相关类型还必须带 src/options/logoSrc/轨道. */
+	CHECK(count_sub(buf, ".tip=\"") == d.nodeCount);
+	CHECK(count_sub(buf, ".src=\"") == 2);
+	CHECK(count_sub(buf, ".options=\"") == 2);
+	CHECK(count_sub(buf, ".logoSrc=\"") == 1);
+	CHECK(count_sub(buf, ".gridColTracks=\"") == 1);
+	CHECK(has_sub(buf, ".tip=\"\""));
+	CHECK(has_sub(buf, ".src=\"\""));
+	CHECK(has_sub(buf, ".options=\"\""));
+	CHECK(has_sub(buf, ".logoSrc=\"\""));
+	CHECK(has_sub(buf, ".gridColTracks=\"\""));
+	DeleteFileW(pc);
+	lstrcpyW(pc, L"build\\gen\\designer_null.ui.h");
+	DeleteFileW(pc);
 	UiDesign_Free(&d);
 }
 
@@ -2271,6 +2330,7 @@ void __stdcall startup(void)
 	test_json_roundtrip();
 	test_layout();
 	test_codegen();
+	test_gen_no_null_strings();
 	test_preview();
 	test_window_generate();
 	test_save_load();

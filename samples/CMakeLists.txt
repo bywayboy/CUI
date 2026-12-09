@@ -30,7 +30,7 @@ cui_target(cui_grid       WIN32 "cui" "${CUI_ROOT}/samples/grid.c;${APP_ICON_RES
 cui_target(cui_zipres WIN32 "cui"
   "${CUI_ROOT}/samples/zipres.c;${APP_RES_RES}" "")
 
-set(GALLERY_SRC "${CUI_ROOT}/samples/gallery.c;${CUI_ROOT}/samples/gallery_docs.c;${CUI_ROOT}/samples/gallery_icons.c;${APP_ICON_RES}")
+set(GALLERY_SRC "${CUI_ROOT}/samples/gallery.c;${CUI_ROOT}/samples/gallery_docs.c;${CUI_ROOT}/samples/gallery_icons.c;${CUI_ROOT}/samples/gallery_index.c;${CUI_ROOT}/samples/gallery_index_data.c;${APP_ICON_RES}")
 cui_target(cui_gallery WIN32 "cui" "${GALLERY_SRC}" "")
 
 cui_target(cui_webview WIN32 "cui"

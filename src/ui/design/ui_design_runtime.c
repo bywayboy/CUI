@@ -405,22 +405,12 @@ void UiDesignInstance_Shutdown(UiDesignInstance *inst)
 	memset(inst, 0, sizeof(*inst));
 }
 
-/* 绑定按 ID 全文档查找 (跨视图), 之后按节点索引直接调用. */
-static int dn_find_node_id(const UiFormDoc *doc, const char *id)
-{
-	int i;
-	if (!doc || !id) return -1;
-	for (i = 0; i < doc->nodeCount; i++)
-		if (strcmp(doc->nodes[i].id, id) == 0) return i;
-	return -1;
-}
-
 int UiDesign_BindClick(UiDesignInstance *inst, const char *nodeId,
 	UiDesignEventFn fn, void *user)
 {
 	int idx;
 	if (!inst) return 0;
-	idx = dn_find_node_id(inst->doc, nodeId);
+	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	inst->states[idx].clickFn = fn;
 	inst->states[idx].clickUser = user;
@@ -432,7 +422,7 @@ int UiDesign_BindChange(UiDesignInstance *inst, const char *nodeId,
 {
 	int idx;
 	if (!inst) return 0;
-	idx = dn_find_node_id(inst->doc, nodeId);
+	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	inst->states[idx].changeFn = fn;
 	inst->states[idx].changeUser = user;
@@ -445,7 +435,8 @@ int UiDesign_BindRadioChange(UiDesignInstance *inst, const char *groupId,
 	int g;
 	if (!inst || !groupId) return 0;
 	for (g = 0; g < inst->radioStateCount && g < inst->doc->radioGroupCount; g++)
-		if (strcmp(inst->doc->radioGroups[g].id, groupId) == 0) {
+		if (inst->doc->radioGroups[g].owner == inst->view &&
+		    strcmp(inst->doc->radioGroups[g].id, groupId) == 0) {
 			inst->radioStates[g].changeFn = fn;
 			inst->radioStates[g].changeUser = user;
 			return 1;
@@ -492,6 +483,7 @@ void UiDesign_SetTextValue(UiDesignInstance *inst, const char *nodeId,
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return;
 	UiDesign_NodeSetText(&inst->doc->nodes[idx], text);
+	inst->doc->dirty = 1;
 	if (!inst->states[idx].inited)
 		dn_state_init(inst, idx);
 	st = &inst->states[idx];
@@ -603,6 +595,7 @@ static void dn_radio_sync(UiDesignInstance *inst)
 		if (!rg->selectedRadioId[0] ||
 		    strcmp(rg->selectedRadioId, inst->doc->nodes[node].id) != 0) {
 			UiDesign_SetString(&rg->selectedRadioId, inst->doc->nodes[node].id);
+			inst->doc->dirty = 1;
 			dn_radio_group_event(inst, g);
 		}
 	}
@@ -778,6 +771,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		ci = UiTabBar_Draw(&st->bar, ui, inner, labels, &stl, n->enabled);
 		if (ci >= 0) {
 			n->selected = ci;
+			inst->doc->dirty = 1;
 			dn_tabs_goto(inst, idx, ci);
 			dn_emit_event(inst, idx, 2);
 		}
@@ -867,6 +861,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		if (strcmp(buf, st->text) != 0) {
 			char *next = dn_strdup(buf);
 			if (next && UiDesign_NodeSetText(n, buf)) {
+				inst->doc->dirty = 1;
 				dn_free(st->text);
 				st->text = next;
 				dn_emit_event(inst, idx, 2);
@@ -879,6 +874,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		if (!st) break;
 		if (Ui_Checkbox(&st->checkbox, ui, r, n->text, n->enabled)) {
 			n->checked = st->checkbox.checked;
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -887,6 +883,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		if (!st) break;
 		if (Ui_Switch(&st->sw, ui, r, n->text, n->enabled)) {
 			n->checked = st->sw.on;
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -901,6 +898,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		}
 		if (Ui_Slider(&st->slider, ui, r, NULL, n->enabled)) {
 			n->value = lo + st->slider.value * (hi - lo);
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -915,6 +913,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			n->hint[0] ? n->hint : "请选择", n->enabled) ||
 			n->selected != st->select.selected) {
 			n->selected = st->select.selected;
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -967,6 +966,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			if (buf) {
 				char *next = dn_strdup(buf);
 				if (next && UiDesign_NodeSetText(n, buf)) {
+					inst->doc->dirty = 1;
 					dn_free(st->text);
 					st->text = next;
 					dn_emit_event(inst, idx, 2);
@@ -993,6 +993,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			}
 			st->dp.changed = 0;
 			st->dp.committed = 0;
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -1000,11 +1001,13 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		if (!st) break;
 		if (UiColorSelect_Draw(&st->cs, inst->pm, ui, r, n->enabled)) {
 			n->color = UiColorSelect_GetColor(&st->cs);
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		if (st->cs.committed) {
 			st->cs.committed = 0;
 			n->color = UiColorSelect_GetColor(&st->cs);
+			inst->doc->dirty = 1;
 		}
 		break;
 	case UI_FN_SEPARATOR:
@@ -1045,6 +1048,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 		if (st->menu.changed) {
 			st->menu.changed = 0;
 			n->selected = st->menu.item;
+			inst->doc->dirty = 1;
 			dn_emit_event(inst, idx, 2);
 		}
 		break;
@@ -1092,6 +1096,7 @@ static void dn_draw_node(UiDesignInstance *inst, int idx)
 			if (buf) {
 				char *next = dn_strdup(buf);
 				if (next && UiDesign_NodeSetText(n, buf)) {
+					inst->doc->dirty = 1;
 					dn_free(st->text);
 					st->text = next;
 					dn_emit_event(inst, idx, 2);
@@ -1432,6 +1437,7 @@ int UiDesign_Key(UiDesignInstance *inst, UINT vk)
 			if (UiTabBar_Key(&st->bar, inst->ui, vk)) {
 				if (st->bar.selected != before) {
 					n->selected = st->bar.selected;
+					inst->doc->dirty = 1;
 					dn_tabs_goto(inst, i, n->selected);
 					dn_emit_event(inst, i, 2);
 				}
@@ -1586,6 +1592,7 @@ int UiDesign_SetValue(UiDesignInstance *inst, const char *nodeId, float v)
 		int page = (int)v;
 		if (page < 0) page = 0;
 		n->value = (float)page;
+		inst->doc->dirty = 1;
 		dn_state_init(inst, idx);
 		UiPagination_SetPage(&inst->states[idx].pager, inst->ui, page);
 		return 1;
@@ -1595,6 +1602,7 @@ int UiDesign_SetValue(UiDesignInstance *inst, const char *nodeId, float v)
 			n->valueMax : n->valueMin + 1.0f);
 	else v = dn_clampf(v, 0.0f, 1.0f);
 	n->value = v;
+	inst->doc->dirty = 1;
 	if (n->type == UI_FN_SLIDER) {
 		dn_state_init(inst, idx);
 		st = &inst->states[idx];
@@ -1624,6 +1632,7 @@ int UiDesign_SetChecked(UiDesignInstance *inst, const char *nodeId, int on)
 	n = &inst->doc->nodes[idx];
 	if (n->type != UI_FN_CHECKBOX && n->type != UI_FN_SWITCH) return 0;
 	n->checked = on ? 1 : 0;
+	inst->doc->dirty = 1;
 	dn_state_init(inst, idx);
 	st = &inst->states[idx];
 	if (n->type == UI_FN_CHECKBOX) st->checkbox.checked = n->checked;
@@ -1655,18 +1664,21 @@ int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 	switch (n->type) {
 	case UI_FN_SELECT:
 		n->selected = index;
+		inst->doc->dirty = 1;
 		dn_state_init(inst, idx);
 		UiSelect_SetSelected(&inst->states[idx].select, index);
 		return 1;
 	case UI_FN_TABS:
 		if (index >= n->childCount) return 0;
 		n->selected = index;
+		inst->doc->dirty = 1;
 		dn_state_init(inst, idx);
 		UiTabBar_SetSelected(&inst->states[idx].bar, index);
 		UiTabPager_GoTo(&inst->states[idx].tabPager, inst->ui, index, 0);
 		return 1;
 	case UI_FN_BUTTONGROUP:
 		n->selected = index;
+		inst->doc->dirty = 1;
 		dn_state_init(inst, idx);
 		UiButtonGroup_SetSelected(&inst->states[idx].bgroup, index);
 		return 1;
@@ -1678,6 +1690,7 @@ int UiDesign_SetSelected(UiDesignInstance *inst, const char *nodeId, int index)
 		dn_nav_sync(inst, idx, st);
 		if (index >= st->options.count) return 0;
 		n->selected = index;
+		inst->doc->dirty = 1;
 		path[0] = st->navItems[index].id;
 		UiNavBar_SetSelected(&st->nav, path, 1);
 		return 1;
@@ -1708,6 +1721,7 @@ int UiDesign_SetVisible(UiDesignInstance *inst, const char *nodeId, int on)
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	inst->doc->nodes[idx].visible = on ? 1 : 0;
+	inst->doc->dirty = 1;
 	return 1;
 }
 
@@ -1718,6 +1732,7 @@ int UiDesign_SetEnabled(UiDesignInstance *inst, const char *nodeId, int on)
 	idx = UiDesign_FindNode(inst->doc, inst->view, nodeId);
 	if (idx < 0) return 0;
 	inst->doc->nodes[idx].enabled = on ? 1 : 0;
+	inst->doc->dirty = 1;
 	return 1;
 }
 

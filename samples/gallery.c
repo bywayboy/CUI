@@ -43,10 +43,12 @@
 #include "ui/ui_feecard.h"
 #include "net/ui_net.h"
 #include "net/ui_ws_server.h"
+#include "net/ui_udp.h"
 #include "ui/ui_webview.h"
 #include "edit.h"
 #include "gallery_docs.h"
 #include "gallery_icons.h"
+#include "gallery_index.h"
 
 /* crtstub(0CRT) 提供 snprintf(支持 %f); wsprintfA 不支持浮点格式 */
 int snprintf(char *buf, size_t cap, const char *fmt, ...);
@@ -91,6 +93,7 @@ static const GalleryPage kPages[PG_COUNT];
 
 static void load_abort(Gallery *g);
 static void cs_close(Gallery *g);
+static void switch_page(Gallery *g, int pg);
 
 /* 命令行直跳页 (cui_gallery.exe wssrv); WinMain 解析后赋值 */
 static int g_startPage = PG_WELCOME;
@@ -290,7 +293,7 @@ typedef struct Gallery {
 	/* Grid */
 	struct {
 		UiSlider gap;
-		UiCheckbox wide, tall, dense;
+		UiCheckbox wide, tall;
 	} grid;
 
 	/* Dialog */
@@ -460,6 +463,37 @@ typedef struct Gallery {
 		int saving;
 		uint64_t saveTimer;
 	} fee;
+
+	/* UDP 回环: 服务端 + 客户端, 默认互发到 127.0.0.1 */
+	struct {
+		UiUdpServer *srv;
+		void *cli;
+		UiInput form;
+		int fPort;
+		int fTarget;
+		int fMsg;
+		UiUdpPeer *peers[8];
+		int peerN;
+		int echo;
+		int srvPort;
+		int cliPort;
+		char log[2048];
+		int logLen;
+	} udp;
+
+	/* 顶栏全局搜索: 符号名/声明原文 + 组件页别名 */
+	struct {
+		UiInput form;
+		int field;
+		char last[128];
+		GalleryApiHit hits[12];
+		int hitN;
+		int hot;
+		int open;
+	} search;
+
+	/* 最近一次收到鼠标事件的页面表单: 搜索框抢焦点时要把它的焦点收回来 */
+	UiInput *pageForm;
 } Gallery;
 
 static Gallery g_gl;
@@ -654,8 +688,11 @@ static void draw_event_log(Gallery *g, UiRect rc)
 }
 
 /* 表单(单行编辑)鼠标转发 */
-static void form_mouse(UiInput *form, UiApp *app, int msg, float x, float y)
+/* 页面表单的鼠标转发; 顺带记录当前表单, 供顶栏搜索框抢焦点时收回 */
+static void form_mouse(Gallery *g, UiInput *form, UiApp *app, int msg,
+	float x, float y)
 {
+	g->pageForm = form;
 	if (msg == UI_APP_MOUSE_DOWN)
 		UiInput_MouseDown(form, Ui_HitTest(&app->ui, x, y), x);
 	else if (msg == UI_APP_MOUSE_MOVE)
@@ -718,6 +755,7 @@ static const SideRow kSide[] = {
 	{ NULL, PG_NET },
 	{ NULL, PG_WS },
 	{ NULL, PG_WSSRV },
+	{ NULL, PG_UDP },
 	{ NULL, PG_WEBVIEW },
 	{ NULL, PG_APP },
 };
@@ -752,6 +790,137 @@ static void draw_md_doc(Gallery *g, UiRect rc, int slot)
 	Ui_Markdown(g->md, &g->app->ui, rc);
 }
 
+/* ── 顶栏全局搜索 ──────────────────────────────────────────────────── */
+
+#define SEARCH_W   300.0f
+#define SEARCH_PW  460.0f
+#define SEARCH_ROW 40.0f
+#define SEARCH_MAX 8
+
+static UiRect search_box_rc(UiApp *app)
+{
+	return Ui_Rect(app->w - 128.0f - SEARCH_W, 8.0f, SEARCH_W, 30.0f);
+}
+
+static UiId search_field_id(Gallery *g)
+{
+	UiInputField *f = UiInput_Field(&g->search.form, g->search.field);
+	return f ? f->id : UI_ID_NONE;
+}
+
+static void search_init(Gallery *g)
+{
+	UiInput_Init(&g->search.form, &g->app->ui, &g->app->ime);
+	g->search.field = UiInput_Add(&g->search.form,
+		Ui_Id("gl.search.q", 0, 0), 127, 0, NULL,
+		L"搜索 API / 组件, 如 udp、按钮");
+	g->search.last[0] = 0;
+	g->search.hitN = 0;
+	g->search.hot = 0;
+	g->search.open = 0;
+}
+
+/* 查询文本没变就不重搜: 846 条符号的打分只在输入时跑一次 */
+static void search_refilter(Gallery *g)
+{
+	char q[128];
+	q[0] = 0;
+	Edit_TextUtf8(UiInput_Edit(&g->search.form, g->search.field), q,
+		(int)sizeof(q));
+	if (lstrcmpA(q, g->search.last) == 0) return;
+	lstrcpynA(g->search.last, q, (int)sizeof(g->search.last));
+	g->search.hitN = GalleryApi_Search(q, g->search.hits, SEARCH_MAX);
+	g->search.hot = 0;
+	g->search.open = g->search.hitN > 0;
+	UiApp_Invalidate(g->app);
+}
+
+static void search_go(Gallery *g, int row)
+{
+	GalleryApiHit *h;
+	if (row < 0 || row >= g->search.hitN) return;
+	h = &g->search.hits[row];
+	if (h->page < 0 || h->page >= PG_COUNT) return;
+	switch_page(g, h->page);
+	/* 符号命中落到 API 标签; 页面别名落到演示标签 */
+	g->subTab[h->page] = h->sym ? 3 : 0;
+	set_status(g, h->sym ? h->sym->name : kPages[h->page].label);
+	UiApp_Invalidate(g->app);
+}
+
+static void draw_search_results(Gallery *g)
+{
+	UiApp *app = g->app;
+	UiTheme *t = &app->theme;
+	UiContext *ui = &app->ui;
+	Gfx *gfx = app->gfx;
+	UiRect box = search_box_rc(app), panel, row;
+	GfxFont *codeF = g->fCode ? g->fCode : t->fSmall;
+	float ph = 26.0f + (float)g->search.hitN * SEARCH_ROW + 8.0f;
+	float px = box.x + box.w - SEARCH_PW;
+	int i;
+
+	if (!g->search.open || g->search.hitN <= 0) return;
+	if (px < 12.0f) px = 12.0f;
+	if (box.y + box.h + 6.0f + ph > app->h - STATUS_H)
+		ph = app->h - STATUS_H - (box.y + box.h + 6.0f);
+	if (ph < 60.0f) return;
+	panel = Ui_Rect(px, box.y + box.h + 6.0f,
+		px == 12.0f ? app->w - 24.0f : SEARCH_PW, ph);
+
+	Gfx_FillRoundRect(gfx, panel, 10.0f, t->card);
+	Gfx_StrokeRoundRect(gfx, panel, 10.0f, t->frame, 1.0f);
+	{
+		char buf[96];
+		wsprintfA(buf, "%d 条结果 · 上下键选择 · Enter 跳转",
+			g->search.hitN);
+		Gfx_Text(gfx, t->fSmall, buf,
+			Ui_Rect(panel.x + 14.0f, panel.y, panel.w - 28.0f, 26.0f),
+			t->text3, GFX_TEXT_VCENTER);
+	}
+	for (i = 0; i < g->search.hitN; i++) {
+		GalleryApiHit *h = &g->search.hits[i];
+		UiId id = Ui_IdIndex("gl.search.row", 0, 0, i);
+		UiWidgetState st;
+		int hot = i == g->search.hot;
+		row = Ui_Rect(panel.x + 6.0f,
+			panel.y + 26.0f + (float)i * SEARCH_ROW,
+			panel.w - 12.0f, SEARCH_ROW - 2.0f);
+		st = Ui_State(ui, id, row, 1);
+		if (hot || st.hovered)
+			Gfx_FillRoundRect(gfx, row, 7.0f, hot ? t->primary.soft
+				: Ui_ColorAlpha(t->text3, 18));
+		if (h->sym) {
+			Gfx_Text(gfx, t->fBtn, h->sym->name,
+				Ui_Rect(row.x + 10.0f, row.y + 3.0f,
+					row.w - 200.0f, 17.0f),
+				t->text, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+			{
+				char loc[112];
+				wsprintfA(loc, "%s:%d", h->sym->header, h->sym->line);
+				Gfx_Text(gfx, t->fSmall, loc,
+					Ui_Rect(row.x + row.w - 190.0f, row.y + 3.0f,
+						180.0f, 17.0f),
+					t->text4, GFX_TEXT_RIGHT | GFX_TEXT_VCENTER);
+			}
+			Gfx_Text(gfx, codeF, h->sym->sig,
+				Ui_Rect(row.x + 10.0f, row.y + 20.0f,
+					row.w - 20.0f, 16.0f),
+				t->text2, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+		} else {
+			Gfx_Text(gfx, t->fBtn, kPages[h->page].label,
+				Ui_Rect(row.x + 10.0f, row.y + 3.0f,
+					row.w - 20.0f, 17.0f),
+				t->text, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
+			Gfx_Text(gfx, t->fSmall, "组件页",
+				Ui_Rect(row.x + 10.0f, row.y + 20.0f,
+					row.w - 20.0f, 16.0f),
+				t->text3, GFX_TEXT_VCENTER);
+		}
+		if (ui->clicked == id) search_go(g, i);
+	}
+}
+
 /* ── 顶栏 ──────────────────────────────────────────────────────────── */
 
 static void draw_topbar(Gallery *g)
@@ -772,6 +941,11 @@ static void draw_topbar(Gallery *g)
 		Ui_Rect(24.0f, 8.0f, 320.0f, 30.0f), t->text, GFX_TEXT_VCENTER);
 	Gfx_Text(gfx, t->fSmall, "即时模式 · Direct2D · 0CRT · 全组件演示",
 		Ui_Rect(26.0f, 0.0f, 400.0f, 0.0f), t->hint, 0);
+
+	/* 全局搜索: 只画输入区; 结果面板在帧末覆盖内容区 (draw_search_results) */
+	search_refilter(g);
+	UiInput_SetRect(&g->search.form, g->search.field, search_box_rc(app));
+	UiInput_Draw(&g->search.form, g->search.field);
 
 	if (t->fIcon) {
 		UiIcon ic = UiIcon_Glyph(t->fIcon, dark ? 0xE706u : 0xE708u);
@@ -1223,7 +1397,7 @@ static void button_blink(Gallery *g)
 
 static void button_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->button.form, g->app, msg, x, y);
+	form_mouse(g, &g->button.form, g->app, msg, x, y);
 }
 
 /* ── ButtonGroup ───────────────────────────────────────────────────── */
@@ -1890,7 +2064,7 @@ static void icon_blink(Gallery *g)
 
 static void icon_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->icon.form, g->app, msg, x, y);
+	form_mouse(g, &g->icon.form, g->app, msg, x, y);
 }
 
 /* ── Input ─────────────────────────────────────────────────────────── */
@@ -2054,7 +2228,7 @@ static void input_blink(Gallery *g)
 
 static void input_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->input.form, g->app, msg, x, y);
+	form_mouse(g, &g->input.form, g->app, msg, x, y);
 }
 
 /* ── TextArea ──────────────────────────────────────────────────────── */
@@ -2574,7 +2748,7 @@ static void checks_blink(Gallery *g)
 
 static void checks_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->checks.form, g->app, msg, x, y);
+	form_mouse(g, &g->checks.form, g->app, msg, x, y);
 }
 
 /* ── Radio ─────────────────────────────────────────────────────────── */
@@ -4583,9 +4757,9 @@ static int scroll_anim(Gallery *g)
 static LayoutCard kLcHead = { "表头 (跨 3 列)", "fixed / auto / fr 轨道", 80.0f, 44.0f };
 static LayoutCard kLcA = { "卡片 A", "auto 内容", 80.0f, 64.0f };
 static LayoutCard kLcB = { "高卡片 B", "rowSpan 2", 80.0f, 64.0f };
-static LayoutCard kLcC = { "卡片 C", NULL, 80.0f, 64.0f };
-static LayoutCard kLcD = { "卡片 D", NULL, 80.0f, 64.0f };
-static LayoutCard kLcE = { "自动回填 E", "row=-1 (dense 回填)", 80.0f, 64.0f };
+static LayoutCard kLcC = { "卡片 C", "colSpan 补满行", 80.0f, 64.0f };
+static LayoutCard kLcD = { "自动 D", "colSpan=2", 80.0f, 64.0f };
+static LayoutCard kLcE = { "自动 E", "row=-1 自动落位", 80.0f, 64.0f };
 
 static void layout_measure(void *user, UiMeasure *m)
 {
@@ -5083,12 +5257,12 @@ static void grid_demo(Gallery *g, UiRect rc)
 	Ui_StackBeginPad(&col, rc, UI_COLUMN, 0.0f, 4.0f, 10.0f, 4.0f, 10.0f);
 
 	lbl(gfx, t, Ui_StackTake(&col, 18.0f),
-		"Ui_GridLayout: fixed / auto / fr 轨道 · span · dense");
+		"Ui_GridLayout: fixed / auto / fr 轨道 · span · 自动落位");
 	Ui_StackSkip(&col, 4.0f);
 	trackRc = Ui_StackTake(&col, 44.0f);
 	Gfx_Text(gfx, t->fMini,
 		"轨道: [FIXED 110] [AUTO minmax(90,190)] [FR 1·min 80]   "
-		"自动放置 row=-1 col=-1 · dense 时 E 抢占最早空位",
+		"D 跨两列 · 自动项顺序落满末行",
 		trackRc, t->hint, GFX_TEXT_VCENTER | GFX_TEXT_ELLIPSIS);
 	Ui_StackSkip(&col, 8.0f);
 	gridRc = Ui_StackTakeFill(&col);   /* 最后: 吃掉剩余高度 */
@@ -5102,12 +5276,11 @@ static void grid_demo(Gallery *g, UiRect rc)
 		float rowH;
 		int wide = g->grid.wide.checked;
 		int tall = g->grid.tall.checked;
-		/* 属性页预览高度较矮: 按实际行数压缩卡片, 避免网格溢出面板.
-		 * tall 时 B 跨两行且 E 自动回填会用到第 4 行. */
-		{
-			float rows = tall ? 4.0f : 3.0f;
-			rowH = (gridRc.h - gap * (rows - 1.0f)) / rows;
-		}
+		/* 4 行全部占满: 表头 / A·B / C / D·E. A·B 的列宽随 wide 互换, C 的
+		 * colSpan 随 wide·tall 自适应, 保证显式区不留洞 —— 留洞在 sparse 下
+		 * 就是可见空白, 而无缝隙布局里 dense 本就无洞可回填, 二者不可兼得.
+		 * 属性页预览较矮: 按行数压卡片, 避免网格溢出面板. */
+		rowH = (gridRc.h - gap * 3.0f) / 4.0f;
 		if (rowH < 36.0f) rowH = 36.0f;
 		if (rowH > 64.0f) rowH = 64.0f;
 		lc[0] = kLcHead; lc[1] = kLcA; lc[2] = kLcB;
@@ -5117,7 +5290,7 @@ static void grid_demo(Gallery *g, UiRect rc)
 		grid.cols = 3;
 		grid.rowGap = gap;
 		grid.colGap = gap;
-		grid.dense = g->grid.dense.checked;
+		grid.dense = 0;
 		cols[0].kind = UI_GRID_FIXED; cols[0].value = 110.0f;
 		cols[0].minSize = 0.0f; cols[0].maxSize = 0.0f;
 		cols[1].kind = UI_GRID_AUTO;  cols[1].value = 0.0f;
@@ -5128,9 +5301,10 @@ static void grid_demo(Gallery *g, UiRect rc)
 		gridItems[0] = layout_item(&lc[0], 0, 0, 1, 3);
 		gridItems[1] = layout_item(&lc[1], 1, 0, 1, wide ? 2 : 1);
 		gridItems[2] = layout_item(&lc[2], 1, wide ? 2 : 1,
-			tall ? 2 : 1, 1);
-		gridItems[3] = layout_item(&lc[3], 2, 0, 1, 1);
-		gridItems[4] = layout_item(&lc[4], 2, 1, 1, 1);
+			tall ? 2 : 1, wide ? 1 : 2);
+		gridItems[3] = layout_item(&lc[3], 2, 0, 1,
+			tall ? (wide ? 2 : 1) : 3);
+		gridItems[4] = layout_item(&lc[4], -1, -1, 1, 2);
 		gridItems[5] = layout_item(&lc[5], -1, -1, 1, 1);
 		if (Ui_GridLayout(gridRc, &grid, cols, NULL, gridItems, 6, cell)) {
 			UiColor accents[6];
@@ -5161,9 +5335,9 @@ static void grid_props(Gallery *g, UiRect rc)
 	/* 实时代码 */
 	{
 		snprintf(g->codeText, sizeof(g->codeText),
-			"/* Grid: 显式轨道 + minmax + span + dense */\n"
+			"/* Grid: 显式轨道 + minmax + span + 自动落位 */\n"
 			"UiGrid g = { .rows=0, .cols=3,\n"
-			"    .rowGap=%.0f, .colGap=%.0f, .dense=%d };\n"
+			"    .rowGap=%.0f, .colGap=%.0f, .dense=0 };\n"
 			"UiGridTrack cols[3] = {\n"
 			"    { UI_GRID_FIXED, 110, 0, 0 },\n"
 			"    { UI_GRID_AUTO, 0, 90, 190 },   /* minmax */\n"
@@ -5171,8 +5345,7 @@ static void grid_props(Gallery *g, UiRect rc)
 			"UiGridItem items[6];   /* row/col=-1 自动放置 */\n"
 			"Ui_GridLayout(inner, &g, cols, NULL, items, 6, out);\n",
 			4.0f + g->grid.gap.value * 24.0f,
-			4.0f + g->grid.gap.value * 24.0f,
-			g->grid.dense.checked);
+			4.0f + g->grid.gap.value * 24.0f);
 	}
 
 	props_split(g, ui, rc, &ed, &pv);
@@ -5185,13 +5358,10 @@ static void grid_props(Gallery *g, UiRect rc)
 	Ui_StackSkip(&col, 10.0f);
 
 	Ui_Checkbox(&g->grid.wide, ui, Ui_StackTake(&col, 26.0f),
-		"卡片 A 跨两列 (colSpan=2)", 1);
+		"卡片 A 跨两列 (B 随之让位)", 1);
 	Ui_StackSkip(&col, 6.0f);
 	Ui_Checkbox(&g->grid.tall, ui, Ui_StackTake(&col, 26.0f),
 		"高卡片 B 跨两行 (rowSpan=2)", 1);
-	Ui_StackSkip(&col, 6.0f);
-	Ui_Checkbox(&g->grid.dense, ui, Ui_StackTake(&col, 26.0f),
-		"dense 紧凑回填 (E 抢占空位)", 1);
 
 	{
 		UiRect area = pane_in(pv, 12.0f);
@@ -5204,7 +5374,6 @@ static void grid_init(Gallery *g)
 	UiSlider_Init(&g->grid.gap, Ui_Id("gl.gr.gap", 0, 0), 0.35f);
 	UiCheckbox_Init(&g->grid.wide, Ui_Id("gl.gr.wide", 0, 0), 1);
 	UiCheckbox_Init(&g->grid.tall, Ui_Id("gl.gr.tall", 0, 0), 1);
-	UiCheckbox_Init(&g->grid.dense, Ui_Id("gl.gr.dense", 0, 0), 0);
 }
 
 /* ── Dialog ────────────────────────────────────────────────────────── */
@@ -5800,7 +5969,7 @@ static void toast_blink(Gallery *g)
 
 static void toast_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->toastP.form, g->app, msg, x, y);
+	form_mouse(g, &g->toastP.form, g->app, msg, x, y);
 }
 
 /* ── Loading 页 ────────────────────────────────────────────────────── */
@@ -7778,30 +7947,37 @@ static void net_blink(Gallery *g)
 
 static void net_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->netp.form, g->app, msg, x, y);
+	form_mouse(g, &g->netp.form, g->app, msg, x, y);
 }
 
 /* ════════════════════════════════════════════════════════════════════
  * WebSocket 客户端 / 服务端 / App 框架页
  * ════════════════════════════════════════════════════════════════════ */
 
-static void wsc_log(Gallery *g, const char *s)
+/* 追加一行日志: 容量不够时从中间砍掉最旧的若干行 (砍到换行处对齐) */
+static void log_append(char *buf, int cap, int *len, const char *s)
 {
 	int n = lstrlenA(s);
 	if (n <= 0) return;
-	if (g->wsc.logLen + n + 2 > (int)sizeof(g->wsc.log)) {
-		int cut = g->wsc.logLen / 2;
-		while (cut < g->wsc.logLen && g->wsc.log[cut] != '\n') cut++;
-		if (cut < g->wsc.logLen) cut++;
-		memmove(g->wsc.log, g->wsc.log + cut, (size_t)(g->wsc.logLen - cut));
-		g->wsc.logLen -= cut;
+	if (*len + n + 2 > cap) {
+		int cut = *len / 2;
+		while (cut < *len && buf[cut] != '\n') cut++;
+		if (cut < *len) cut++;
+		memmove(buf, buf + cut, (size_t)(*len - cut));
+		*len -= cut;
 	}
-	if (g->wsc.logLen + n + 1 > (int)sizeof(g->wsc.log))
-		n = (int)sizeof(g->wsc.log) - g->wsc.logLen - 1;
-	memcpy(g->wsc.log + g->wsc.logLen, s, (size_t)n);
-	g->wsc.logLen += n;
-	g->wsc.log[g->wsc.logLen++] = '\n';
-	g->wsc.log[g->wsc.logLen] = '\0';
+	if (*len + n + 2 > cap) n = cap - *len - 2;
+	if (n < 0) n = 0;
+	memcpy(buf + *len, s, (size_t)n);
+	*len += n;
+	buf[*len] = '\n';
+	(*len)++;
+	buf[*len] = '\0';
+}
+
+static void wsc_log(Gallery *g, const char *s)
+{
+	log_append(g->wsc.log, (int)sizeof(g->wsc.log), &g->wsc.logLen, s);
 	if (g->app) UiApp_Invalidate(g->app);
 }
 
@@ -8053,7 +8229,7 @@ static void wsc_blink(Gallery *g)
 
 static void wsc_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->wsc.form, g->app, msg, x, y);
+	form_mouse(g, &g->wsc.form, g->app, msg, x, y);
 }
 
 static void wsc_shutdown(Gallery *g)
@@ -8068,21 +8244,7 @@ static void wsc_shutdown(Gallery *g)
 
 static void wss_log(Gallery *g, const char *s)
 {
-	int n = lstrlenA(s);
-	if (n <= 0) return;
-	if (g->wss.logLen + n + 2 > (int)sizeof(g->wss.log)) {
-		int cut = g->wss.logLen / 2;
-		while (cut < g->wss.logLen && g->wss.log[cut] != '\n') cut++;
-		if (cut < g->wss.logLen) cut++;
-		memmove(g->wss.log, g->wss.log + cut, (size_t)(g->wss.logLen - cut));
-		g->wss.logLen -= cut;
-	}
-	if (g->wss.logLen + n + 1 > (int)sizeof(g->wss.log))
-		n = (int)sizeof(g->wss.log) - g->wss.logLen - 1;
-	memcpy(g->wss.log + g->wss.logLen, s, (size_t)n);
-	g->wss.logLen += n;
-	g->wss.log[g->wss.logLen++] = '\n';
-	g->wss.log[g->wss.logLen] = '\0';
+	log_append(g->wss.log, (int)sizeof(g->wss.log), &g->wss.logLen, s);
 	if (g->app) UiApp_Invalidate(g->app);
 }
 
@@ -8351,12 +8513,438 @@ static void wss_blink(Gallery *g)
 
 static void wss_mouse(Gallery *g, int msg, float x, float y)
 {
-	form_mouse(&g->wss.form, g->app, msg, x, y);
+	form_mouse(g, &g->wss.form, g->app, msg, x, y);
 }
 
 static void wss_shutdown(Gallery *g)
 {
 	wss_stop(g);
+}
+
+/* ── UDP 回环: 服务端 + 客户端 ─────────────────────────────────────── */
+
+#define UDP_PEER_MAX  8
+#define UDP_PEER_ROWS 4
+
+static void udp_log(Gallery *g, const char *s)
+{
+	log_append(g->udp.log, (int)sizeof(g->udp.log), &g->udp.logLen, s);
+	if (g->app) UiApp_Invalidate(g->app);
+}
+
+static void udp_srv_listening(void *user, int port)
+{
+	Gallery *g = (Gallery *)user;
+	char b[96];
+	g->udp.srvPort = port;
+	wsprintfA(b, "[srv] 监听 0.0.0.0:%d", port);
+	udp_log(g, b);
+	set_status(g, b);
+}
+
+static void udp_srv_peer_open(void *user, UiUdpPeer *p, const char *peer)
+{
+	Gallery *g = (Gallery *)user;
+	char b[128];
+	int i;
+	for (i = 0; i < g->udp.peerN; i++)
+		if (g->udp.peers[i] == p) return;
+	if (g->udp.peerN < UDP_PEER_MAX) g->udp.peers[g->udp.peerN++] = p;
+	wsprintfA(b, "[srv] 对端接入 %s", peer ? peer : "?");
+	udp_log(g, b);
+}
+
+static void udp_srv_message(void *user, UiUdpPeer *p, const void *data, int len)
+{
+	Gallery *g = (Gallery *)user;
+	char b[320];
+	int head, i, n = len < 150 ? len : 150;
+	head = wsprintfA(b, "[srv] 收到 %s %d 字节: ",
+		UiUdpPeer_Addr(p), len);
+	for (i = 0; i < n; i++) {
+		unsigned char c = ((const unsigned char *)data)[i];
+		b[head + i] = (c >= 0x20 || c == '\t') ? (char)c : '.';
+	}
+	b[head + n] = 0;
+	udp_log(g, b);
+	if (g->udp.echo && g->udp.srv &&
+	    !UiUdpServer_Send(g->udp.srv, p, data, len))
+		udp_log(g, "[srv] 回显入队失败 (在途已满?)");
+}
+
+static void udp_srv_peer_close(void *user, UiUdpPeer *p, int reason)
+{
+	Gallery *g = (Gallery *)user;
+	char b[128];
+	int i, at = -1;
+	for (i = 0; i < g->udp.peerN; i++)
+		if (g->udp.peers[i] == p) { at = i; break; }
+	if (at >= 0) {
+		memmove(g->udp.peers + at, g->udp.peers + at + 1,
+			(size_t)(g->udp.peerN - at - 1) * sizeof(UiUdpPeer *));
+		g->udp.peerN--;
+	}
+	wsprintfA(b, "[srv] 对端离开 %s (%s)", UiUdpPeer_Addr(p),
+		reason == 0 ? "空闲过期" : reason == 1 ? "超出上限"
+		: reason == 2 ? "被踢出" : "服务端停止");
+	udp_log(g, b);
+}
+
+static void udp_srv_error(void *user, int err, const char *msg)
+{
+	Gallery *g = (Gallery *)user;
+	char b[192];
+	wsprintfA(b, "[srv] 错误 %s: %s", UiNet_StrError(err), msg ? msg : "");
+	udp_log(g, b);
+}
+
+static const UiUdpServerCallbacks kUdpSrvCb = {
+	udp_srv_listening, udp_srv_peer_open, udp_srv_message,
+	udp_srv_peer_close, udp_srv_error
+};
+
+static void udp_cli_ready(void *user, int localPort)
+{
+	Gallery *g = (Gallery *)user;
+	char b[96];
+	g->udp.cliPort = localPort;
+	wsprintfA(b, "[cli] 就绪, 本地端口 %d", localPort);
+	udp_log(g, b);
+}
+
+static void udp_cli_message(void *user, const void *data, int len)
+{
+	Gallery *g = (Gallery *)user;
+	char b[320];
+	int head, i, n = len < 150 ? len : 150;
+	head = wsprintfA(b, "[cli] 收到 %d 字节: ", len);
+	for (i = 0; i < n; i++) {
+		unsigned char c = ((const unsigned char *)data)[i];
+		b[head + i] = (c >= 0x20 || c == '\t') ? (char)c : '.';
+	}
+	b[head + n] = 0;
+	udp_log(g, b);
+}
+
+static void udp_cli_error(void *user, int err, const char *msg)
+{
+	Gallery *g = (Gallery *)user;
+	char b[192];
+	wsprintfA(b, "[cli] 错误 %s: %s", UiNet_StrError(err), msg ? msg : "");
+	udp_log(g, b);
+}
+
+static const UiUdpCallbacks kUdpCliCb = {
+	udp_cli_ready, udp_cli_message, udp_cli_error
+};
+
+static void udp_srv_start(Gallery *g)
+{
+	UiUdpServerConfig cfg;
+	char port[16];
+	if (g->udp.srv) return;
+	port[0] = 0;
+	Edit_TextUtf8(UiInput_Edit(&g->udp.form, g->udp.fPort), port,
+		(int)sizeof(port));
+	ZeroMemory(&cfg, sizeof(cfg));
+	cfg.port = port[0] ? atoi(port) : 18123;
+	if (cfg.port <= 0 || cfg.port > 65535) cfg.port = 18123;
+	cfg.maxPeers = UDP_PEER_MAX;
+	cfg.peerIdleMs = 30000;
+	g->udp.srv = UiUdpServer_Create(g->net, &cfg, &kUdpSrvCb, g);
+	if (!g->udp.srv) udp_log(g, "[srv] Create 失败 (参数非法?)");
+}
+
+static void udp_srv_stop(Gallery *g)
+{
+	if (!g->udp.srv) return;
+	udp_log(g, "[srv] 停止监听并关闭全部对端");
+	UiUdpServer_Destroy(g->udp.srv);
+	g->udp.srv = NULL;
+	g->udp.srvPort = 0;
+	g->udp.peerN = 0;
+}
+
+static void udp_cli_start(Gallery *g)
+{
+	UiUdpOptions opt;
+	char target[96], host[64];
+	int len, at = -1, port = 0, i, hl;
+	if (g->udp.cli) return;
+	target[0] = 0;
+	Edit_TextUtf8(UiInput_Edit(&g->udp.form, g->udp.fTarget), target,
+		(int)sizeof(target));
+	len = (int)lstrlenA(target);
+	for (i = len - 1; i >= 0; i--)
+		if (target[i] == ':') { at = i; break; }
+	if (at > 0) {
+		hl = at < 63 ? at : 63;
+		memcpy(host, target, (size_t)hl);
+		host[hl] = 0;
+		port = atoi(target + at + 1);
+	} else {
+		lstrcpynA(host, target, (int)sizeof(host));
+		port = g->udp.srvPort;
+	}
+	if (!host[0]) lstrcpynA(host, "127.0.0.1", (int)sizeof(host));
+	if (port <= 0 || port > 65535) {
+		udp_log(g, "[cli] 目标端口非法 (写 host:port 或先启动服务端)");
+		return;
+	}
+	ZeroMemory(&opt, sizeof(opt));
+	opt.maxDatagram = 2048;
+	g->udp.cli = UiUdp_Open(g->net, host, port, &opt, &kUdpCliCb, g);
+	if (!g->udp.cli) udp_log(g, "[cli] Open 失败");
+}
+
+static void udp_cli_stop(Gallery *g)
+{
+	if (!g->udp.cli) return;
+	udp_log(g, "[cli] 关闭会话");
+	UiUdp_Close(g->udp.cli);
+	g->udp.cli = NULL;
+	g->udp.cliPort = 0;
+}
+
+static void udp_cli_send(Gallery *g)
+{
+	char msg[128];
+	msg[0] = 0;
+	Edit_TextUtf8(UiInput_Edit(&g->udp.form, g->udp.fMsg), msg,
+		(int)sizeof(msg));
+	if (!msg[0]) return;
+	if (!g->udp.cli) { udp_log(g, "[cli] 未连接"); return; }
+	if (!UiUdp_Send(g->udp.cli, msg, (int)lstrlenA(msg)))
+		udp_log(g, "[cli] 发送被拒 (未就绪或在途已满)");
+}
+
+static void udp_init(Gallery *g)
+{
+	UiInput_Init(&g->udp.form, &g->app->ui, &g->app->ime);
+	g->udp.fPort = UiInput_Add(&g->udp.form, Ui_Id("gl.udp.port", 0, 0),
+		15, 0, NULL, L"服务端端口");
+	Edit_SetTextUtf8(UiInput_Edit(&g->udp.form, g->udp.fPort), "18123");
+	g->udp.fTarget = UiInput_Add(&g->udp.form,
+		Ui_Id("gl.udp.target", 0, 0), 95, 0, NULL, L"客户端目标 host:port");
+	Edit_SetTextUtf8(UiInput_Edit(&g->udp.form, g->udp.fTarget),
+		"127.0.0.1:18123");
+	g->udp.fMsg = UiInput_Add(&g->udp.form, Ui_Id("gl.udp.msg", 0, 0),
+		127, 0, NULL, L"发送内容");
+	Edit_SetTextUtf8(UiInput_Edit(&g->udp.form, g->udp.fMsg), "你好 UDP");
+	g->udp.logLen = 0;
+	g->udp.log[0] = 0;
+	g->udp.peerN = 0;
+}
+
+static void udp_demo(Gallery *g, UiRect rc)
+{
+	UiApp *app = g->app;
+	UiTheme *t = &app->theme;
+	UiContext *ui = &app->ui;
+	Gfx *gfx = app->gfx;
+	UiStack col;
+	UiRect logRc;
+	char buf[192];
+	int i;
+
+	Ui_StackBeginPad(&col, rc, UI_COLUMN, 0.0f, 4.0f, 10.0f, 4.0f, 10.0f);
+
+	/* 服务端开关 */
+	{
+		UiRect row = Ui_StackTake(&col, 36.0f);
+		if (Ui_Button(ui, Ui_Id("gl.udp.srv", 0, 0),
+				Ui_Rect(row.x, row.y, 110.0f, 32.0f),
+				g->udp.srv ? "停止服务" : "启动服务",
+				g->udp.srv ? UI_BTN_DANGER : UI_BTN_PRIMARY, 1)) {
+			if (g->udp.srv) udp_srv_stop(g);
+			else udp_srv_start(g);
+		}
+		if (Ui_Button(ui, Ui_Id("gl.udp.echo", 0, 0),
+				Ui_Rect(row.x + 118.0f, row.y, 96.0f, 32.0f),
+				g->udp.echo ? "回显: 开" : "回显: 关",
+				UI_BTN_SECONDARY, 1))
+			g->udp.echo = !g->udp.echo;
+		wsprintfA(buf, "监听 0.0.0.0:%d · 对端 %d",
+			g->udp.srvPort,
+			g->udp.srv ? UiUdpServer_PeerCount(g->udp.srv) : 0);
+		small_txt(gfx, t,
+			Ui_Rect(row.x + 226.0f, row.y, row.w - 226.0f, row.h), buf);
+	}
+
+	/* 客户端连接 */
+	{
+		UiRect row = Ui_StackTake(&col, 36.0f);
+		UiInput_BeginFrame(&g->udp.form);
+		UiInput_SetRect(&g->udp.form, g->udp.fTarget,
+			Ui_Rect(row.x, row.y, 220.0f, row.h));
+		UiInput_Draw(&g->udp.form, g->udp.fTarget);
+		if (Ui_Button(ui, Ui_Id("gl.udp.cli", 0, 0),
+				Ui_Rect(row.x + 228.0f, row.y, 110.0f, 32.0f),
+				g->udp.cli ? "断开" : "连接",
+				g->udp.cli ? UI_BTN_DANGER : UI_BTN_PRIMARY, 1)) {
+			if (g->udp.cli) udp_cli_stop(g);
+			else udp_cli_start(g);
+		}
+		wsprintfA(buf, "本地端口 %d · 状态 %d",
+			g->udp.cli ? UiUdp_Port(g->udp.cli) : 0,
+			g->udp.cli ? UiUdp_State(g->udp.cli) : -1);
+		small_txt(gfx, t,
+			Ui_Rect(row.x + 348.0f, row.y, row.w - 348.0f, row.h), buf);
+	}
+
+	/* 发送一行 */
+	{
+		UiRect row = Ui_StackTake(&col, 36.0f);
+		UiInput_BeginFrame(&g->udp.form);
+		UiInput_SetRect(&g->udp.form, g->udp.fMsg,
+			Ui_Rect(row.x, row.y, row.w - 110.0f, row.h));
+		UiInput_Draw(&g->udp.form, g->udp.fMsg);
+		if (Ui_Button(ui, Ui_Id("gl.udp.send", 0, 0),
+				Ui_Rect(row.x + row.w - 102.0f, row.y, 102.0f, 32.0f),
+				"发送", UI_BTN_PRIMARY, g->udp.cli != NULL))
+			udp_cli_send(g);
+	}
+
+	/* 对端表 */
+	{
+		UiRect block = Ui_StackTake(&col,
+			22.0f + (float)UDP_PEER_ROWS * 26.0f);
+		wsprintfA(buf, "服务端对端表 (UiUdpPeer) · 共 %d", g->udp.peerN);
+		small_txt(gfx, t, Ui_Rect(block.x, block.y, block.w, 20.0f), buf);
+		for (i = 0; i < UDP_PEER_ROWS; i++) {
+			UiRect row = Ui_Rect(block.x, block.y + 22.0f +
+				(float)i * 26.0f, block.w, 24.0f);
+			uint64_t rx = 0, tx = 0, seen = 0;
+			if (i < g->udp.peerN) {
+				UiUdpPeer *p = g->udp.peers[i];
+				char line[192];
+				UiUdpPeer_Stats(p, &rx, &tx, &seen);
+				/* lastSeen 是 GetTickCount64 基准, 静默要自己减 */
+				wsprintfA(line, "%s    收 %I64u · 发 %I64u · 静默 %I64u ms",
+					UiUdpPeer_Addr(p), rx, tx,
+					GetTickCount64() - seen);
+				small_txt(gfx, t,
+					Ui_Rect(row.x + 4.0f, row.y,
+						row.w - 110.0f, row.h), line);
+				if (Ui_Button(ui, Ui_IdIndex("gl.udp.drop", 0, 0, i),
+						Ui_Rect(row.x + row.w - 102.0f, row.y,
+							98.0f, 24.0f),
+						"踢出", UI_BTN_SECONDARY, 1)) {
+					UiUdpServer_Drop(g->udp.srv, p);
+					udp_log(g, "[srv] 已请求踢出该对端");
+				}
+			} else {
+				small_txt(gfx, t,
+					Ui_Rect(row.x + 4.0f, row.y,
+						row.w - 8.0f, row.h), "—");
+			}
+		}
+	}
+
+	Ui_StackSkip(&col, 8.0f);
+	logRc = Ui_StackTakeFill(&col);
+	Gfx_FillRoundRect(gfx, logRc, 10.0f, t->card);
+	Gfx_StrokeRoundRect(gfx, logRc, 10.0f, t->frame, 1.0f);
+	{
+		UiRect area = Ui_RectInset(logRc, 10.0f);
+		area.y += 6.0f;
+		area.h -= 10.0f;
+		const char *p = g->udp.log;
+		float y = area.y;
+		while (*p && y + 16.0f <= area.y + area.h) {
+			const char *nl = p;
+			while (*nl && *nl != '\n') nl++;
+			Gfx_Text(gfx, g->fCode ? g->fCode : t->fSmall, p,
+				Ui_Rect(area.x, y, area.w, 15.0f),
+				t->text2, GFX_TEXT_ELLIPSIS);
+			y += 16.0f;
+			p = (*nl == '\n') ? nl + 1 : nl;
+		}
+	}
+}
+
+static void udp_props(Gallery *g, UiRect rc)
+{
+	UiTheme *t = &g->app->theme;
+	UiContext *ui = &g->app->ui;
+	Gfx *gfx = g->app->gfx;
+	UiRect ed, pv;
+	UiStack col;
+
+	snprintf(g->codeText, sizeof(g->codeText),
+		"/* 客户端: connect 一个固定对端 */\n"
+		"UiUdpOptions opt;  /* 全 0 = 用默认 */\n"
+		"h = UiUdp_Open(net, \"127.0.0.1\", 18123, &opt, &cb, user);\n"
+		"UiUdp_Send(h, buf, len);\n"
+		"UiUdp_Close(h);\n"
+		"\n"
+		"/* 服务端: 固定本机端口, 按源地址维护 peer 表 */\n"
+		"UiUdpServerConfig cfg;\n"
+		"cfg.port = 18123;  cfg.maxPeers = 8;\n"
+		"srv = UiUdpServer_Create(net, &cfg, &scb, user);\n"
+		"UiUdpServer_Send(srv, peer, buf, len);\n"
+		"UiUdpServer_Drop(srv, peer);\n"
+		"UiUdpServer_Destroy(srv);\n");
+
+	props_split(g, ui, rc, &ed, &pv);
+	Ui_StackBeginPad(&col, pane_in(ed, 16.0f), UI_COLUMN, 0.0f,
+		16.0f, 14.0f, 16.0f, 14.0f);
+
+	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "服务端监听端口");
+	Ui_StackSkip(&col, 4.0f);
+	UiInput_BeginFrame(&g->udp.form);
+	UiInput_SetRect(&g->udp.form, g->udp.fPort, Ui_StackTake(&col, 34.0f));
+	UiInput_Draw(&g->udp.form, g->udp.fPort);
+	Ui_StackSkip(&col, 12.0f);
+
+	lbl(gfx, t, Ui_StackTake(&col, 18.0f), "客户端目标 (host:port)");
+	Ui_StackSkip(&col, 4.0f);
+	UiInput_BeginFrame(&g->udp.form);
+	UiInput_SetRect(&g->udp.form, g->udp.fTarget, Ui_StackTake(&col, 34.0f));
+	UiInput_Draw(&g->udp.form, g->udp.fTarget);
+	Ui_StackSkip(&col, 10.0f);
+	note_txt(gfx, t, Ui_StackTakeFill(&col),
+		"端口改动在下次「启动服务」时生效。\n"
+		"客户端目标只写 host 时, 端口取服务端当前监听端口; "
+		"留空则按 127.0.0.1 处理。\n"
+		"maxDatagram 上限 65507, 超出会被判截断后丢弃。");
+
+	{
+		UiRect area = pane_in(pv, 20.0f);
+		small_txt(gfx, t, Ui_Rect(area.x, area.y, area.w, 20.0f),
+			"演示页即完整回路: 启服务端 → 连客户端 → 双向收发");
+	}
+}
+
+static int udp_key(Gallery *g, UINT vk)
+{
+	return UiInput_Key(&g->udp.form, g->app->hwnd, vk);
+}
+
+static int udp_chr(Gallery *g, wchar_t ch)
+{
+	return UiInput_Char(&g->udp.form, ch);
+}
+
+static void udp_ime(Gallery *g)
+{
+	UiInput_OnIme(&g->udp.form);
+}
+
+static void udp_blink(Gallery *g)
+{
+	UiInput_Blink(&g->udp.form);
+}
+
+static void udp_mouse(Gallery *g, int msg, float x, float y)
+{
+	form_mouse(g, &g->udp.form, g->app, msg, x, y);
+}
+
+static void udp_shutdown(Gallery *g)
+{
+	udp_cli_stop(g);
+	udp_srv_stop(g);
 }
 
 /* ── App 框架 (回调监视器) ──────────────────────────────────────────── */
@@ -9008,7 +9596,7 @@ static const GalleryPage kPages[PG_COUNT] = {
 		flex_init, flex_demo, flex_props, NULL, NULL, NULL, NULL,
 		NULL, NULL, NULL, NULL },
 	/* PG_GRID */
-	{ "Grid 网格布局", "Grid 网格布局", "fixed / auto / fr · span · dense",
+	{ "Grid 网格布局", "Grid 网格布局", "fixed / auto / fr · span · 自动落位",
 		grid_init, grid_demo, grid_props, NULL, NULL, NULL, NULL,
 		NULL, NULL, NULL, NULL },
 	/* PG_DIALOG */
@@ -9067,6 +9655,10 @@ static const GalleryPage kPages[PG_COUNT] = {
 	{ "WS 服务端", "WebSocket 服务端", "UiWsServer · 监听 / 广播 / 回显",
 		wss_init, wss_demo, wss_props, wss_key, wss_chr, wss_ime,
 		wss_blink, wss_mouse, NULL, NULL, NULL },
+	/* PG_UDP */
+	{ "UDP", "UDP 数据报", "UiUdp 客户端 / UiUdpServer 对端表 · 同页回环",
+		udp_init, udp_demo, udp_props, udp_key, udp_chr, udp_ime,
+		udp_blink, udp_mouse, NULL, NULL, NULL },
 	/* PG_WEBVIEW */
 	{ "WebView2 网页", "WebView2 网页宿主",
 		"纯 C COM · DComp 视觉托管 / ULW 回退 · 默认百度",
@@ -9125,6 +9717,9 @@ static void on_init(UiApp *app, void *user)
 	UiScrollView_Init(&g->sideSv, Ui_Id("gl.side.sv", 0, 0), &sideCfg,
 		&sideBar);
 
+	search_init(g);
+	g->pageForm = NULL;
+
 	UiTabBar_Init(&g->subTabs, Ui_Id("gl.subtab", 0, 0), 6);
 	g->pill = UiTabStyle_Pill();
 
@@ -9178,6 +9773,7 @@ static void on_frame(UiApp *app, void *user)
 	draw_sidebar(g);
 	draw_content(g);
 	draw_status(g);
+	draw_search_results(g);
 
 	/* Toast (含遮罩) */
 	UiToast_Draw(&app->ui, &g->toast, UiFrame_Now(), app->w, app->h);
@@ -9191,6 +9787,11 @@ static void on_frame(UiApp *app, void *user)
 
 	/* Tooltip 最后 (最上层) */
 	UiTooltip_Draw(&g->tip, &app->ui);
+
+	/* 搜索框持有焦点时帧末补一次 BeginFrame: 页面表单的 BeginFrame 在内容区
+	 * 已经跑过, 焦点环要在整帧画完后才归位到搜索框。 */
+	if (UiInput_Focused(&g->search.form) >= 0)
+		UiInput_BeginFrame(&g->search.form);
 }
 
 static void on_after_frame(UiApp *app, void *user)
@@ -9251,8 +9852,21 @@ static void on_mouse(UiApp *app, int msg, float x, float y, void *user)
 {
 	Gallery *g = (Gallery *)user;
 	const GalleryPage *p = &kPages[g->page];
+	UiId hit;
 	g->appf.mouse++;
 	if (p->mouse) p->mouse(g, msg, x, y);
+	/* 顶栏搜索框与页面表单互斥: 点到搜索框时先收回页面表单的焦点, 否则两个
+	 * 编辑框都会画光标。页面表单由 form_mouse 记录在 g->pageForm。 */
+	hit = Ui_HitTest(&app->ui, x, y);
+	if (msg == UI_APP_MOUSE_DOWN && hit == search_field_id(g)) {
+		if (g->pageForm && g->pageForm != &g->search.form)
+			UiInput_MouseDown(g->pageForm, UI_ID_NONE, 0);
+		UiInput_MouseDown(&g->search.form, hit, x);
+	} else if (msg == UI_APP_MOUSE_MOVE) {
+		UiInput_MouseMove(&g->search.form, x);
+	} else if (msg == UI_APP_MOUSE_UP) {
+		UiInput_MouseUp(&g->search.form);
+	}
 }
 
 static void on_wheel(UiApp *app, float x, float y, float delta, void *user)
@@ -9281,6 +9895,24 @@ static int on_key(UiApp *app, UINT vk, void *user)
 		UiApp_Invalidate(app);
 		return 1;
 	}
+	/* 搜索框持有焦点时优先: 上下键选行, Enter 跳转, 其余交给编辑框 */
+	if (UiInput_Focused(&g->search.form) >= 0) {
+		if (g->search.hitN > 0 &&
+		    (vk == VK_DOWN || vk == VK_UP || vk == VK_RETURN)) {
+			if (vk == VK_RETURN) search_go(g, g->search.hot);
+			else if (vk == VK_DOWN)
+				g->search.hot = (g->search.hot + 1) % g->search.hitN;
+			else
+				g->search.hot = (g->search.hot + g->search.hitN - 1)
+					% g->search.hitN;
+			UiApp_Invalidate(app);
+			return 1;
+		}
+		if (UiInput_Key(&g->search.form, app->hwnd, vk)) {
+			UiApp_Invalidate(app);
+			return 1;
+		}
+	}
 	p = &kPages[g->page];
 	if (p->key && p->key(g, vk)) {
 		UiApp_Invalidate(app);
@@ -9302,6 +9934,8 @@ static int on_chr(UiApp *app, wchar_t ch, void *user)
 	const GalleryPage *p = &kPages[g->page];
 	g->appf.chr++;
 	if (UiToast_IsVisible(&g->toast)) return 1;
+	if (UiInput_Focused(&g->search.form) >= 0 &&
+	    UiInput_Char(&g->search.form, ch)) return 1;
 	if (p->chr && p->chr(g, ch)) return 1;
 	return 0;
 }
@@ -9311,6 +9945,8 @@ static void on_ime(UiApp *app, void *user)
 	Gallery *g = (Gallery *)user;
 	const GalleryPage *p = &kPages[g->page];
 	g->appf.ime++;
+	if (UiInput_Focused(&g->search.form) >= 0)
+		UiInput_OnIme(&g->search.form);
 	if (p->ime) p->ime(g);
 }
 
@@ -9319,6 +9955,8 @@ static void on_timer(UiApp *app, void *user)
 	Gallery *g = (Gallery *)user;
 	const GalleryPage *p = &kPages[g->page];
 	g->appf.timer++;
+	if (UiInput_Focused(&g->search.form) >= 0)
+		UiInput_Blink(&g->search.form);
 	if (UiToast_IsVisible(&g->toast)) return;
 	if (p->blink) p->blink(g);
 }
@@ -9350,6 +9988,7 @@ static void on_shutdown(UiApp *app, void *user)
 	net_shutdown(g);
 	wsc_shutdown(g);
 	wss_shutdown(g);
+	udp_shutdown(g);
 	if (g->md) {
 		UiMarkdown_Destroy(g->md);
 		g->md = NULL;
@@ -9397,6 +10036,7 @@ static int page_from_cmd(const char *name)
 		{ "qr", PG_QRCODE }, { "qrcode", PG_QRCODE },
 		{ "theme", PG_THEME }, { "net", PG_NET },
 		{ "ws", PG_WS }, { "wssrv", PG_WSSRV },
+		{ "udp", PG_UDP }, { "datagram", PG_UDP },
 		{ "webview", PG_WEBVIEW },
 		{ "svg", PG_SVGEDIT }, { "svgedit", PG_SVGEDIT },
 		{ "fee", PG_FEECARD }, { "feecard", PG_FEECARD },

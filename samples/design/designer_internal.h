@@ -140,15 +140,6 @@ typedef struct DTreeRow {
 	int group;           /* DROW_RADIOGROUP: 单选组索引 */
 } DTreeRow;
 
-typedef struct DPreviewTab {
-	int node, sel;
-} DPreviewTab;
-
-typedef struct DPreviewRadio {
-	unsigned uid;        /* 单选组元数据 uid */
-	char *selectedRadioId;
-} DPreviewRadio;
-
 #define D_CODE_TAB_MAX 8
 typedef struct DCodeTab {
 	UiCodeEdit ce;
@@ -210,15 +201,17 @@ typedef struct Designer {
 	UiDesignInstance inst;
 	int instReady;
 	int previewDialogTried;
-	DPreviewTab *previewTabs;
-	int previewTabN, previewTabCap;
-	DPreviewRadio *previewRadios;
-	int previewRadioN, previewRadioCap;
+	/* 预览跑在文档副本上: 运行时写入 (文本/选中/单选) 不会污染工程与撤销栈. */
+	UiFormDoc previewDoc;
+	int previewDocReady;
+	int docRev;              /* 文档每变一次 +1, 预览据此重建副本 */
+	int previewRev;
 
 	UiInput propForm;
 	UiTextArea propOptionsForm;
 	int propField;
-	int editActive, editKey, editChanged, editMultiline;
+	int editActive, editKey, editApplied, editMultiline;
+	char *editOrig;          /* 进入编辑时的原值 (UTF-8), ESC 回滚用 */
 	int propDrag, propDragKey;
 	float propDragX, propDragVal;
 	int propDragIsInt;
@@ -288,6 +281,7 @@ typedef struct Designer {
 	char *undo[40];
 	DUndoSel undoSel[40];
 	int undoN, undoPos;
+	int undoSavedPos;        /* 最近一次保存/载入时的栈位置, 用于重算 dirty */
 
 	/* 剪贴板 (子树 JSON) 与就地编辑 */
 	char *clipboard;
@@ -351,6 +345,9 @@ typedef struct Designer {
 	float leftW, rightW;     /* 可调面板宽度 */
 	int panelDrag;           /* 0=无 1=左分隔条 2=右分隔条 */
 	float panelDragX, panelDragBase;
+
+	/* 自动备份 */
+	double autosaveMs;
 } Designer;
 extern Designer g_d;
 extern const DToolItem kToolbarItems[38];
@@ -381,6 +378,8 @@ wchar_t *d_wstrdup(const WCHAR *s);
 
 /* designer_undo.c */
 void d_after_edit(void);
+void d_edit_cancel(void);
+void d_edit_set_orig(const char *text);
 char *d_edit_utf8_alloc(const UiEdit *e);
 int d_mode_index(int mode);
 void d_normalize_modes(void);
@@ -391,6 +390,7 @@ void d_undo_reset(void);
 void d_undo_step(int redo);
 void d_undo_command(int redo);
 int d_view_root(void);
+void d_doc_touch(void);
 
 /* designer_file.c */
 int d_confirm_discard(void);
@@ -401,14 +401,14 @@ void d_generate_commit(void);
 void d_generate_window(void);
 void d_new_doc(void);
 void d_open_file(void);
-void d_preview_capture_radios(void);
-void d_preview_capture_tabs(void);
-void d_preview_restore_radios(void);
-void d_preview_restore_tabs(void);
 void d_preview_shutdown(void);
 void d_preview_update(void);
 void d_reset_selection(void);
 void d_save_file(int saveAs);
+void d_autosave_tick(double dtMs);
+void d_autosave_clear(void);
+int d_autosave_recover(void);
+int d_atomic_write(const WCHAR *path, const char *data, int len);
 
 /* designer_scaffold.c: 由 .cui 生成可编译的应用工程 (应用层, 不进 ui_design) */
 enum {
@@ -427,6 +427,8 @@ int d_scaffold_generate(const UiFormDoc *doc, const wchar_t *dir,
 	char *report, int cap);
 /* 保存 .cui 并生成 UI 应用脚手架; 1 = 成功. */
 int d_generate_app_prepare(void);
+/* 构建用: 直接从内存文档生成脚手架, 不写 .cui, 不动撤销栈. */
+int d_generate_app_build(void);
 /* 定位 CUI 源码根 (设计器在 bin 或源码根运行). */
 int d_scaffold_root_dir(WCHAR *out, int cap);
 
@@ -572,6 +574,7 @@ int d_key(UINT vk);
 void d_mouse_down(float x, float y);
 void d_mouse_move(float x, float y);
 void d_mouse_up(void);
+void d_interaction_cancel(void);
 float d_round4(float v);
 float fabsf_local(float v);
 

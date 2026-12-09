@@ -399,6 +399,56 @@ static void test_events_and_hosts(void)
 	UiDesign_Free(&d);
 }
 
+/* 已有 app.c: 新增事件只追加缺失的桩, 用户代码原样保留; 原子写不留 .tmp. */
+static void test_patch_stubs(void)
+{
+	UiFormDoc d;
+	char report[256];
+	static char buf[65536];
+	int g, v, h, root, btn;
+	WCHAR pc[512];
+	const wchar_t *dir = L"build\\gen\\scaf_patch";
+
+	CreateDirectoryW(L"build\\gen", NULL);
+	clean_dir(dir);
+	UiDesign_Init(&d);
+	g = UiDesign_AddGroup(&d, "main", "main");
+	v = UiDesign_AddView(&d, "main", "main");
+	UiDesign_View(&d, v)->group = g;
+	root = UiDesign_AddNode(&d, v, UI_FN_COLUMN, -1, "root", "Root");
+	UiDesign_View(&d, v)->root = root;
+	btn = UiDesign_AddNode(&d, v, UI_FN_BUTTON, root, "ok", "OK");
+	h = UiDesign_AddHost(&d, "win", "win", UI_FH_WINDOW, g);
+	UiDesign_Host(&d, h)->view = v;
+	CHECK(d_scaffold_generate(&d, dir, "Patch", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(!has_sub(buf, "void on_Save("));
+
+	/* 用户把 app.c 换成自己的实现 (结尾无换行), 再给按钮加事件. */
+	CHECK(write_text(pc, "/* USER_KEEP */"));
+	CHECK(UiDesign_SetString(&UiDesign_Node(&d, btn)->onClick, "Save"));
+	CHECK(d_scaffold_generate(&d, dir, "Patch", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	CHECK(has_sub(report, "已补事件桩"));
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(has_sub(buf, "/* USER_KEEP */"));
+	CHECK(has_sub(buf, "void on_Save(void *user, const char *nodeId)"));
+	CHECK(count_sub(buf, "void on_Save(") == 1);
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c.tmp");
+	CHECK(GetFileAttributesW(pc) == INVALID_FILE_ATTRIBUTES);
+
+	/* 桩已存在: 不重复追加, 也不报补桩. */
+	CHECK(d_scaffold_generate(&d, dir, "Patch", g_root, D_SCAFFOLD_UI,
+		report, sizeof(report)) > 0);
+	CHECK(!has_sub(report, "已补事件桩"));
+	lstrcpyW(pc, dir); lstrcatW(pc, L"\\app.c");
+	CHECK(read_all(pc, buf, sizeof(buf)) == 1);
+	CHECK(count_sub(buf, "void on_Save(") == 1);
+	UiDesign_Free(&d);
+}
+
 /* 单 Window + Dialog: 真实实例/打开函数/输入路由; Panel 给嵌入示例. */
 static void test_dialog_single(void)
 {
@@ -861,6 +911,7 @@ void __stdcall startup(void)
 	test_resources();
 	test_heavy_modules();
 	test_migrate_legacy_app();
+	test_patch_stubs();
 	test_title_escapes();
 	test_dir_from_file();
 	test_invalid();

@@ -784,18 +784,6 @@ static int d_code_find(const char *s, int len, const char *needle, int *lineOut)
 	return 0;
 }
 
-static void d_cstr_escape(char *out, int cap, const char *s)
-{
-	int n = 0;
-	for (; s && *s && n < cap - 3; s++) {
-		unsigned char c = (unsigned char)*s;
-		if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
-		else if (c == '\n') { out[n++] = '\\'; out[n++] = 'n'; }
-		else out[n++] = (char)c;
-	}
-	if (cap > 0) out[n] = 0;
-}
-
 static int d_line_of(const char *s, int pos)
 {
 	int i, line = 1;
@@ -805,90 +793,44 @@ static int d_line_of(const char *s, int pos)
 }
 
 /* app.c 是在首次生成时写出的 (之后不覆盖). 新接入的事件在这里补:
- * 缺 on_<action> 函数就插到 on_init 前; 缺绑定就在 on_init 的绑定标记
- * 行后插一行 UiDesign_BindClick/BindChange/BindRadioChange.
- * kind: 1=click, 2=change, 3=RadioGroup change. */
-static const char kBindMark[] = "/* 设计器补桩: 新事件绑定插在本行之后 */";
-
-static void d_bind_line(char *out, int cap, int kind, const char *targetId,
-	const char *fn)
-{
-	char esc[400];
-	const char *api = kind == 3 ? "UiDesign_BindRadioChange" :
-		(kind == 1 ? "UiDesign_BindClick" : "UiDesign_BindChange");
-	d_cstr_escape(esc, sizeof(esc), targetId);
-	snprintf(out, (size_t)cap, "\t%s(&a->inst, \"%s\", %s, a);\n",
-		api, esc, fn);
-}
-
-static int d_app_patch_stub(const WCHAR *path, const char *fn,
-	const char *targetId, int kind, int *lineOut)
+ * 缺 on_<action> 就插到 on_init 前. 编译式生成的 .ui.c 直接调用
+ * on_<ident>(user, nodeId), 所以桩必须是非 static 的同一签名. */
+static int d_app_patch_stub(const WCHAR *path, const char *fn, int *lineOut)
 {
 	char *text, *out;
-	const char *p1c, *mark;
-	char bind[700], stub[900], needle[240];
-	int len = 0, p1, p2, stubLen, bindLen, needStub, needBind, newLen;
+	const char *p1c;
+	char stub[900], needle[240];
+	int len = 0, p1, stubLen, newLen;
 	text = d_read_utf8(path, &len);
 	if (!text) return 0;
-	snprintf(needle, sizeof(needle), "static void %s(", fn);
-	needStub = strstr(text, needle) == NULL;
-	d_bind_line(bind, sizeof(bind), kind, targetId, fn);
-	needBind = strstr(text, bind) == NULL;
-	if (!needStub && !needBind) {
+	snprintf(needle, sizeof(needle), "void %s(", fn);
+	if (strstr(text, needle)) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	p1c = needStub ? strstr(text, "static void on_init(") : NULL;
-	mark = strstr(text, kBindMark);
-	if ((needStub && !p1c) || (needBind && !mark)) {
+	p1c = strstr(text, "static void on_init(");
+	if (!p1c) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	p1 = needStub ? (int)(p1c - text) : -1;
-	if (needStub) while (p1 > 0 && text[p1 - 1] != '\n') p1--;
-	/* 绑定插在标记行之后; 标记行可能没有换行 (文件尾). */
-	p2 = mark ? (int)(mark - text) : -1;
-	if (needBind) {
-		while (p2 < len && text[p2] != '\n') p2++;
-		if (p2 < len) p2++;
-	}
-	snprintf(stub, sizeof(stub), "static void %s(void *user, const char *nodeId)\n"
-		"{\n\tApp *a = (App *)user;\n\t(void)a; (void)nodeId;\n"
-		"\t/* TODO: 实现业务; nodeId 为触发节点 ID. */\n}\n\n",
+	p1 = (int)(p1c - text);
+	while (p1 > 0 && text[p1 - 1] != '\n') p1--;
+	snprintf(stub, sizeof(stub), "void %s(void *user, const char *nodeId)\n"
+		"{\n\t(void)user; (void)nodeId;\n"
+		"\t/* TODO: 实现业务; nodeId 为触发节点或 RadioGroup 的 ID. */\n}\n\n",
 		fn);
-	stubLen = needStub ? (int)strlen(stub) : 0;
-	bindLen = needBind ? (int)strlen(bind) : 0;
-	newLen = len + stubLen + bindLen;
+	stubLen = (int)strlen(stub);
+	newLen = len + stubLen;
 	out = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)newLen + 1);
 	if (!out) {
 		HeapFree(GetProcessHeap(), 0, text);
 		return 0;
 	}
-	{
-		int pos = 0, src = 0;
-		/* on_init 在标记行之前, 先插桩再插绑定. */
-		if (needStub) {
-			memcpy(out + pos, text + src, (size_t)(p1 - src));
-			pos += p1 - src; src = p1;
-			memcpy(out + pos, stub, (size_t)stubLen);
-			pos += stubLen;
-		}
-		if (needBind) {
-			memcpy(out + pos, text + src, (size_t)(p2 - src));
-			pos += p2 - src; src = p2;
-			memcpy(out + pos, bind, (size_t)bindLen);
-			pos += bindLen;
-		}
-		memcpy(out + pos, text + src, (size_t)(len - src));
-		pos += len - src;
-		out[pos] = 0;
-		newLen = pos;
-	}
-	{
-		int stubPosOut = p1;
-		int bindPosOut = needStub ? p2 + stubLen : p2;
-		*lineOut = d_line_of(out, needStub ? stubPosOut : bindPosOut);
-	}
+	memcpy(out, text, (size_t)p1);
+	memcpy(out + p1, stub, (size_t)stubLen);
+	memcpy(out + p1 + stubLen, text + p1, (size_t)(len - p1));
+	out[newLen] = 0;
+	*lineOut = d_line_of(out, p1);
 	HeapFree(GetProcessHeap(), 0, text);
 	if (!d_write_utf8(path, out, newLen)) {
 		HeapFree(GetProcessHeap(), 0, out);
@@ -914,9 +856,7 @@ void d_code_jump_action(const char *action, int propKey)
 {
 	WCHAR path[900];
 	char fn[200], needle[240], title[300];
-	char target[300], bind[700];
-	int kind = 1;
-	int len = 0, line = 1, found = 0, hasBind = 0;
+	int len = 0, line = 1, found = 0;
 	char *text;
 	if (!action || !action[0]) {
 		d_error("该事件还没有名称");
@@ -926,34 +866,15 @@ void d_code_jump_action(const char *action, int propKey)
 		d_error("事件名无法生成 C 函数名");
 		return;
 	}
-	/* 绑定目标是事件所在的具体节点/单选组, 不是 action 文本. */
-	if (propKey == DK_RG_CHANGE) {
-		UiFormRadioGroup *rg = d_rg(g_d.selRadioGroup);
-		if (!rg) {
-			d_error("先选中单选组再跳转事件");
-			return;
-		}
-		snprintf(target, sizeof(target), "%s", rg->id);
-		kind = 3;
-	} else {
-		UiFormNode *n = d_selnode();
-		if (!n) {
-			d_error("先选中节点再跳转事件");
-			return;
-		}
-		snprintf(target, sizeof(target), "%s", n->id);
-		kind = propKey == DK_N_CHANGE ? 2 : 1;
-	}
+	(void)propKey;
 	if (!d_code_app_path(path, 900)) {
 		d_error("事件桩写在 app.c: 先“文件 > 生成应用”再跳转");
 		return;
 	}
-	snprintf(needle, sizeof(needle), "static void %s(", fn);
-	d_bind_line(bind, sizeof(bind), kind, target, fn);
+	snprintf(needle, sizeof(needle), "void %s(", fn);
 	text = d_read_utf8(path, &len);
 	if (text) {
 		found = d_code_find(text, len, needle, &line);
-		hasBind = strstr(text, bind) != NULL;
 		{
 			char oldSig[260];
 			snprintf(oldSig, sizeof(oldSig), "static void %s(App *", fn);
@@ -965,7 +886,7 @@ void d_code_jump_action(const char *action, int propKey)
 		}
 		HeapFree(GetProcessHeap(), 0, text);
 	}
-	if (!found || !hasBind) {
+	if (!found) {
 		char msg[420];
 		WCHAR wmsg[460];
 		int idx = d_tab_find(path);
@@ -974,19 +895,14 @@ void d_code_jump_action(const char *action, int propKey)
 			d_error("app.c 有未保存修改: 先保存 (Ctrl+S) 再跳转");
 			return;
 		}
-		if (!found)
-			snprintf(msg, sizeof(msg),
-				"app.c 缺少事件桩 %s()，是否自动添加函数并绑定节点 %s？",
-				fn, target);
-		else
-			snprintf(msg, sizeof(msg),
-				"app.c 未绑定节点 %s，是否自动补上绑定？", target);
+		snprintf(msg, sizeof(msg),
+			"app.c 缺少事件桩 %s()，是否自动添加？", fn);
 		if (MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, 460) <= 0)
 			lstrcpynW(wmsg, L"app.c 缺少事件桩，是否自动添加？", 460);
 		if (MessageBoxW(g_d.app ? g_d.app->hwnd : NULL, wmsg,
 		    L"CUI Designer", MB_YESNO | MB_ICONQUESTION) == IDYES &&
-		    d_app_patch_stub(path, fn, target, kind, &line)) {
-			snprintf(msg, sizeof(msg), "已添加事件绑定 %s · %d 行", fn, line);
+		    d_app_patch_stub(path, fn, &line)) {
+			snprintf(msg, sizeof(msg), "已添加事件桩 %s · %d 行", fn, line);
 			d_status(msg);
 			return;
 		}
@@ -1183,7 +1099,7 @@ void d_code_build(int runAfter)
 	if (g_d.buildRunning) { d_status("构建正在进行"); return; }
 	if (!g_d.codeReady) return;
 	if (!d_code_save_all()) return;
-	if (!d_generate_app_prepare()) return;
+	if (!d_generate_app_build()) return;
 	if (!d_code_project_dir(dir, 600)) {
 		d_error("无法确定工程目录");
 		return;

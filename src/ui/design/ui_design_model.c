@@ -678,6 +678,7 @@ void UiDesign_NodeAddChild(UiFormDoc *doc, int parent, int child)
 	if (!doc || parent < 0 || child < 0 || parent >= doc->nodeCount ||
 	    child >= doc->nodeCount) return;
 	if (!UiForm_CanParent(doc->nodes[parent].type, doc->nodes[child].type)) return;
+	if (doc->nodes[child].owner < 0) return;   /* 已删除的节点不能复活 */
 	UiDesign_NodeDetach(doc, child);
 	p = &doc->nodes[parent];
 	if (!dn_reserve((void **)&p->children, &p->childCap,
@@ -767,6 +768,10 @@ static void dn_remove_subtree(UiFormDoc *doc, int index)
 	for (i = n->childCount - 1; i >= 0; i--)
 		dn_remove_subtree(doc, n->children[i]);
 	UiDesign_NodeDetach(doc, index);
+	/* 索引稳定不压缩, 但必须标记为死节点: owner=-1 让按视图/ID 的查找与
+	 * 画布命中都不再看到它, visible=0 让全文档遍历也不会当成可见节点. */
+	n->owner = -1;
+	n->visible = 0;
 }
 
 static void dn_clear_group_uid(UiFormDoc *doc, int index)
@@ -1004,6 +1009,7 @@ int UiDesign_NodeMove(UiFormDoc *doc, int index, int parent, int pos)
 	if (!doc || index < 0 || index >= doc->nodeCount ||
 	    parent < 0 || parent >= doc->nodeCount) return 0;
 	if (index == parent) return 0;
+	if (doc->nodes[index].owner < 0) return 0;   /* 已删除的节点不能复活 */
 	if (!UiForm_CanParent(doc->nodes[parent].type, doc->nodes[index].type)) return 0;
 	/* 禁止移到自己的子树 */
 	for (i = parent; i >= 0; i = doc->nodes[i].parent)

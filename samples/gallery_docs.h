@@ -44,6 +44,7 @@ enum {
 	PG_NET,
 	PG_WS,
 	PG_WSSRV,
+	PG_UDP,
 	PG_WEBVIEW,
 	PG_SVGEDIT,
 	PG_FEECARD,

@@ -296,9 +296,9 @@ static void d_draw_canvas(void)
 				}
 				if (g_d.dragging && g_d.snapX)
 					Gfx_Line(g, g_d.snapLineX, 0, g_d.snapLineX,
-						w->h, Ui_ColorAlpha(t->primary.base, 150), 1.0f);
+						dh, Ui_ColorAlpha(t->primary.base, 150), 1.0f);
 				if (g_d.dragging && g_d.snapY)
-					Gfx_Line(g, 0, g_d.snapLineY, w->w,
+					Gfx_Line(g, 0, g_d.snapLineY, dw,
 						g_d.snapLineY, Ui_ColorAlpha(t->primary.base, 150), 1.0f);
 				if (g_d.marquee) {
 					UiRect mr = Ui_Rect(
@@ -459,8 +459,6 @@ void d_toolbar_activate(const DToolItem *it)
 			} else {
 				g_d.preview = 1;
 				g_d.instReady = 0;
-				d_preview_capture_tabs();
-				d_preview_capture_radios();
 			}
 			d_status(g_d.preview ? "预览模式" : "设计模式");
 		}
@@ -498,9 +496,11 @@ static UiNavItem d_nav_leaf(const char *id, int kind, const char *label)
 	ZeroMemory(&it, sizeof(it));
 	it.id = Ui_Id(id, kind, 0);
 	it.label = label;
-	g_d.navAct[g_d.navActN] = it.id;
-	g_d.navActKind[g_d.navActN] = kind;
-	g_d.navActN++;
+	if (g_d.navActN < (int)(sizeof(g_d.navAct) / sizeof(g_d.navAct[0]))) {
+		g_d.navAct[g_d.navActN] = it.id;
+		g_d.navActKind[g_d.navActN] = kind;
+		g_d.navActN++;
+	}
 	return it;
 }
 
@@ -632,8 +632,6 @@ static void d_nav_do(int kind)
 		}
 		g_d.preview = 1;
 		g_d.instReady = 0;
-		d_preview_capture_tabs();
-		d_preview_capture_radios();
 		d_status("预览模式");
 		break;
 	case DNA_CODE: d_code_toggle(); break;

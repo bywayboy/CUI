@@ -80,20 +80,43 @@ char *dn_read_utf8(const wchar_t *path, int *outLen)
 	return buf;
 }
 
+static wchar_t *dn_path_suffix(const wchar_t *path, const wchar_t *suffix)
+{
+	int n, m;
+	wchar_t *out;
+	if (!path || !suffix) return NULL;
+	n = lstrlenW(path);
+	m = lstrlenW(suffix);
+	out = (wchar_t *)dn_alloc((size_t)(n + m + 1) * sizeof(wchar_t));
+	if (!out) return NULL;
+	memcpy(out, path, (size_t)n * sizeof(wchar_t));
+	memcpy(out + n, suffix, (size_t)(m + 1) * sizeof(wchar_t));
+	return out;
+}
+
+/* 原子写: 先写 <path>.tmp 再 MoveFileEx 覆盖, 中途失败不留半截文件. */
 int dn_write_utf8(const wchar_t *path, const char *text, int len)
 {
 	HANDLE h;
 	DWORD wrote = 0;
+	wchar_t *tmp;
+	int ok = 0;
 	if (!path || !text || len < 0) return 0;
-	h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+	tmp = dn_path_suffix(path, L".tmp");
+	if (!tmp) return 0;
+	h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 		FILE_ATTRIBUTE_NORMAL, NULL);
-	if (h == INVALID_HANDLE_VALUE) return 0;
-	if (len && !WriteFile(h, text, (DWORD)len, &wrote, NULL)) {
+	if (h != INVALID_HANDLE_VALUE) {
+		if (!len || (WriteFile(h, text, (DWORD)len, &wrote, NULL) &&
+		    (int)wrote == len))
+			ok = 1;
 		CloseHandle(h);
-		return 0;
 	}
-	CloseHandle(h);
-	return (int)wrote == len;
+	if (ok && !MoveFileExW(tmp, path,
+	    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = 0;
+	if (!ok) DeleteFileW(tmp);
+	dn_free(tmp);
+	return ok;
 }
 
 static char *dn_path_utf8(const wchar_t *path)
@@ -136,6 +159,14 @@ int UiDesign_SaveFile(UiFormDoc *doc, const wchar_t *path)
 	text = UiDesign_ToJson(doc);
 	if (!text) return 0;
 	len = (int)strlen(text);
+	{
+		/* 滚动备份: 覆盖前把上一版留成 <path>.bak (源不存在则保留旧 .bak). */
+		wchar_t *bak = dn_path_suffix(path, L".bak");
+		if (bak) {
+			CopyFileW(path, bak, FALSE);
+			dn_free(bak);
+		}
+	}
 	ok = dn_write_utf8(path, text, len);
 	dn_free(text);
 	if (ok) {

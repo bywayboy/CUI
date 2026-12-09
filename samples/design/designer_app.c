@@ -72,6 +72,7 @@ static void d_on_init(UiApp *app, void *user)
 			d_error("打开失败: .cui 解析错误");
 		}
 	}
+	d_autosave_recover();
 }
 
 static void d_on_frame(UiApp *app, void *user)
@@ -307,6 +308,7 @@ static void d_on_tick(UiApp *app, double dtMs, void *user)
 		UiDialog_Tick(&g_d.inst.dialog, &app->ui, dtMs);
 	if (!g_d.preview && g_d.leftPage == 2)
 		UiScrollView_Tick(&g_d.symbolScroll, &app->ui, (float)dtMs);
+	d_autosave_tick(dtMs);
 }
 
 static void d_on_shutdown(UiApp *app, void *user)
@@ -314,6 +316,7 @@ static void d_on_shutdown(UiApp *app, void *user)
 	int i;
 	(void)app; (void)user;
 	d_after_edit();
+	if (!g_d.doc.dirty) d_autosave_clear();
 	d_config_save();
 	for (i = 0; i < g_d.recentN; i++)
 		HeapFree(GetProcessHeap(), 0, g_d.recent[i]);
@@ -330,15 +333,12 @@ static void d_on_shutdown(UiApp *app, void *user)
 		UiSelect_Shutdown(&g_d.propRgSelect);
 		g_d.propRgReady = 0;
 	}
-	if (g_d.instReady) {
-		UiDesignInstance_Shutdown(&g_d.inst);
-		g_d.instReady = 0;
-	}
+	d_preview_shutdown();
+	if (g_d.editOrig) HeapFree(GetProcessHeap(), 0, g_d.editOrig);
+	g_d.editOrig = NULL;
 	UiInput_Shutdown(&g_d.propForm);
 	UiTextArea_Shutdown(&g_d.propOptionsForm);
 	d_code_shutdown();
-	d_preview_restore_tabs();
-	d_preview_restore_radios();
 	d_qr_slots_free();
 	UiDesign_Free(&g_d.doc);
 	d_undo_free();

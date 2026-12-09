@@ -3546,6 +3546,100 @@ static const char BEST_WSSRV[] =
 	"- [ ] wss 生产证书优先证书存储 (不落盘密码);\n"
 	"- [ ] 监听绑定内网地址, 需要外网走反代。\n";
 
+/* ── UDP ─────────────────────────────────────────────────────────── */
+
+static const char DOC_UDP[] =
+	"# UDP (UiUdp / UiUdpServer)\n"
+	"\n"
+	"两种形态, 共用一套 GUI 线程回调约定:\n"
+	"\n"
+	"- **`UiUdp_*` 固定对端**: connect 一个 `ip:port`, 本机端口临时,\n"
+	"  网卡自动选。Windows 上 connect 之后就不能再发往别处, 所以没有 SendTo。\n"
+	"- **`UiUdpServer_*` 固定本机端口**: 永不 connect, 按源地址维护 peer 表,\n"
+	"  也用来做广播 / 组播 (`port=0` 即临时源端口)。\n"
+	"\n"
+	"## UDP 不承诺什么\n"
+	"\n"
+	"不保证送达、不保证有序、不保证不重复、不分片。超过 `maxDatagram` 的收包\n"
+	"判截断后丢弃 (并回调 `error`), 超过 `maxDatagram` 的发送直接拒绝入队。\n"
+	"需要可靠语义请上 TCP / WebSocket。\n"
+	"\n"
+	"## 本页演示\n"
+	"\n"
+	"一个页面里跑完整回路: 「启动服务」监听 18123 → 「连接」把客户端连到\n"
+	"127.0.0.1:18123 → 输入框发消息双向收发。对端表显示每个 peer 的收发包数\n"
+	"与最后活跃时间, 可手动踢出 (触发 `peer_close(reason=2)`)。\n";
+
+static const char API_UDP[] =
+	"### 客户端\n"
+	"\n"
+	"| API | 说明 |\n"
+	"|---|---|\n"
+	"| `UiUdp_Open(net, host, port, &opt, &cb, user)` | host 可为 IP 字面量或域名 |\n"
+	"| `UiUdp_Send(h, data, len)` | 1=已交 IO 线程, 返回后 data 可释放 |\n"
+	"| `UiUdp_Close(h)` | 幂等; 不等远端确认, 返回后句柄失效 |\n"
+	"| `UiUdp_Port / State / Stats` | 端口 / 0未就绪1就绪2关闭 / 收发计数 |\n"
+	"\n"
+	"`UiUdpOptions`: `maxDatagram` (默认 8192, 上限 65507) /\n"
+	"`recvTimeoutMs` (0=不限) / `localIp` (NULL=自动选路) /\n"
+	"`maxSendPending` (默认 64, 满则丢弃并回调 LIMIT)。\n"
+	"\n"
+	"### 服务端\n"
+	"\n"
+	"| API | 说明 |\n"
+	"|---|---|\n"
+	"| `UiUdpServer_Create(net, &cfg, &cb, user)` | 同步等到 listening/error |\n"
+	"| `UiUdpServer_Destroy(srv)` | 停收+关全部 peer+等清理 |\n"
+	"| `UiUdpServer_Send(srv, p, data, len)` | 定向回包 |\n"
+	"| `UiUdpServer_SendTo(srv, \"ip:port\", ...)` | 无状态回包, 不建表项 |\n"
+	"| `UiUdpServer_Broadcast(srv, data, len)` | 向全部已知 peer 发 |\n"
+	"| `UiUdpServer_Drop(srv, p)` | 踢出, 触发 peer_close(2) |\n"
+	"| `UiUdpServer_Port / State / PeerCount` | 实际端口 / 状态 / peer 数 |\n"
+	"| `UiUdpPeer_Addr / Stats` | 源地址 / rx,tx,lastSeenMs |\n"
+	"\n"
+	"`UiUdpServerConfig` 关键: `bindHost / port / maxPeers (64)` /\n"
+	"`peerIdleMs (30000)` / `recvPending (4)` / `maxSendPending (64)` /\n"
+	"`multicast` + `multicastTtl` / `allowPeers` 白名单 / `broadcast` / `reuseAddr`。\n";
+
+static const char EVENTS_UDP[] =
+	"## 客户端回调\n"
+	"\n"
+	"```c\n"
+	"static const UiUdpCallbacks cb = {\n"
+	"    on_ready,    /* (user, localPort)      socket 就绪 */\n"
+	"    on_message,  /* (user, data, len)      一包一回调 */\n"
+	"    on_error     /* (user, err, msg) */\n"
+	"};\n"
+	"```\n"
+	"\n"
+	"致命错误 (DNS/CONNECT/CLOSED/OOM/PARAM, 或未就绪时的 TIMEOUT) 之后\n"
+	"会话结束: `State()`→2, `Send()`→0。非致命的收包超时 / 截断 / 背压\n"
+	"只走 `error`, 会话继续。\n"
+	"\n"
+	"## 服务端回调\n"
+	"\n"
+	"```c\n"
+	"static const UiUdpServerCallbacks cb = {\n"
+	"    on_listening,  /* (user, port)          端口已定 */\n"
+	"    on_peer_open,  /* (user, p, \"ip:port\") 首个数据报即出现 */\n"
+	"    on_message,    /* (user, p, data, len) */\n"
+	"    on_peer_close, /* (user, p, reason)    0空闲 1驱逐 2踢出 3停止 */\n"
+	"    on_error       /* (user, err, msg) */\n"
+	"};\n"
+	"```\n"
+	"\n"
+	"`peer_close` 之后 `p` 失效, 需要留存请记 `UiUdpPeer_Addr`。\n"
+	"全部回调 GUI 线程, **不得在回调里 Destroy**。\n";
+
+static const char BEST_UDP[] =
+	"- [x] 回调里不要 Destroy; 退出前显式 Close / Destroy;\n"
+	"- [x] message 的 data 仅回调期间有效, 要留存先拷走;\n"
+	"- [x] 包体控制在 maxDatagram 内 (以太网 1472 免分片最稳);\n"
+	"- [x] peer 表用 peerIdleMs 自动回收, 别自己遍历删;\n"
+	"- [ ] 广播 / 组播开 SO_BROADCAST 或 multicastTtl 控制范围;\n"
+	"- [ ] 多实例同收组播才设 reuseAddr;\n"
+	"- [ ] 需要有序可靠请换 TCP / WebSocket, 别在 UDP 上造。\n";
+
 /* ── App 框架 ───────────────────────────────────────────────────── */
 
 static const char DOC_APP[] =
@@ -3843,6 +3937,7 @@ static const GalleryDocText kDocs[PG_COUNT] = {
 	/* PG_NET       */ { 0, DOC_NET, API_NET, BEST_NET, EVENTS_NET },
 	/* PG_WS        */ { 0, DOC_WS, API_WS, BEST_WS, EVENTS_WS },
 	/* PG_WSSRV     */ { 0, DOC_WSSRV, API_WSSRV, BEST_WSSRV, EVENTS_WSSRV },
+	/* PG_UDP       */ { 0, DOC_UDP, API_UDP, BEST_UDP, EVENTS_UDP },
 	/* PG_WEBVIEW   */ { 0, DOC_WEBVIEW2, API_WEBVIEW2, BEST_WEBVIEW2, EVENTS_WEBVIEW2 },
 	/* PG_SVGEDIT   */ { 0, DOC_SVGEDIT, API_SVGEDIT, BEST_SVGEDIT, EVENTS_SVGEDIT },
 	/* PG_FEECARD   */ { 0, DOC_FEECARD, API_FEECARD, BEST_FEECARD, EVENTS_FEECARD },

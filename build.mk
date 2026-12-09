@@ -106,6 +106,7 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\ui_color_test.obj $(OBJ)\feecard_test.obj \
     $(OBJ)\qrcode_test.obj $(OBJ)\ring_progress_test.obj $(OBJ)\designer_test.obj \
     $(OBJ)\code_edit_test.obj $(OBJ)\code_intel_test.obj $(OBJ)\scaffold_test.obj \
+    $(OBJ)\designer_shell_test.obj \
     $(OBJ)\design_runtime_test.obj $(OBJ)\form_test.obj $(OBJ)\svc_test.obj \
     $(OBJ)\res_test.obj
 
@@ -128,8 +129,10 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
     $(BIN)\cui_code_edit_test.exe $(BIN)\cui_code_intel_test.exe $(BIN)\cui_scaffold_test.exe \
+    $(BIN)\cui_designer_shell_test.exe \
     $(BIN)\cui_design_runtime_test.exe $(BIN)\cui_form_test.exe \
-    $(BIN)\cui_gallery.exe $(BIN)\cui_webview.exe $(BIN)\cui_svgedit.exe \
+    $(BIN)\cui_gallery.exe $(BIN)\cui_gen_api.exe $(BIN)\cui_webview.exe \
+    $(BIN)\cui_svgedit.exe \
     $(BIN)\cui_service.exe $(BIN)\cui_svc_test.exe \
     $(BIN)\cui_res_test.exe $(BIN)\cui_zip.exe $(BIN)\cui_zipres.exe \
     $(BIN)\cui_designer.exe
@@ -321,7 +324,7 @@ $(BIN)\cui_grid.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\grid.obj
 	@echo [cui] link grid
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
 
-$(BIN)\cui_gallery.exe: $(CORE_OBJS) $(OPT_OBJS) $(WEBVIEW_OBJS) $(OBJ)\cui_app.res $(OBJ)\gallery.obj $(OBJ)\gallery_docs.obj $(OBJ)\gallery_icons.obj
+$(BIN)\cui_gallery.exe: $(CORE_OBJS) $(OPT_OBJS) $(WEBVIEW_OBJS) $(OBJ)\cui_app.res $(OBJ)\gallery.obj $(OBJ)\gallery_docs.obj $(OBJ)\gallery_icons.obj $(OBJ)\gallery_index.obj $(OBJ)\gallery_index_data.obj
 	@echo [cui] link gallery (optional module)
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
 
@@ -441,6 +444,17 @@ $(BIN)\cui_scaffold_test.exe: $(CORE_OBJS) $(OBJ)\designer_scaffold.obj $(OBJ)\s
 	@echo [cui] link scaffold_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
+# 外壳 headless: 除 designer_app.obj (WinMain/g_d) 外的全部外壳模块.
+$(BIN)\cui_designer_shell_test.exe: $(CORE_OBJS) $(OPT_OBJS) $(WEBVIEW_OBJS) \
+    $(CODE_INTEL_OBJS) $(OBJ)\ui_design_heavy.obj \
+    $(OBJ)\designer_util.obj $(OBJ)\designer_undo.obj $(OBJ)\designer_file.obj \
+    $(OBJ)\designer_props.obj $(OBJ)\designer_ops.obj $(OBJ)\designer_paint.obj \
+    $(OBJ)\designer_canvas.obj $(OBJ)\designer_panels.obj \
+    $(OBJ)\designer_input.obj $(OBJ)\designer_scaffold.obj \
+    $(OBJ)\designer_code.obj $(OBJ)\designer_shell_test.obj
+	@echo [cui] link designer_shell_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS) comdlg32.lib
+
 $(BIN)\cui_design_runtime_test.exe: $(CORE_OBJS) $(OBJ)\design_runtime_test.obj
 	@echo [cui] link design_runtime_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
@@ -476,6 +490,20 @@ $(BIN)\cui_zip.exe: $(OBJ)\crtstub.obj $(OBJ)\mem_avx2.obj \
     $(OBJ)\zip_pack.obj
 	@echo [cui] link cui_zip
 	@link $(LIBS_CON) /OUT:$@ $** kernel32.lib shell32.lib
+
+# --- gallery global search index ---------------------------------------------
+# Regenerate samples\gallery_index_data.c after adding public API:
+#   bin\cui_gen_api.exe --check          (drift gate, non-zero exit when stale)
+#   bin\cui_gen_api.exe                  (rewrite the table)
+
+$(OBJ)\gen_api_index.obj: tools\gen_api_index.c $(HEADERS) build.mk
+	@echo [cui] tools\gen_api_index.c
+	@cl $(CFLAGS) tools\gen_api_index.c /Fo$@
+
+$(BIN)\cui_gen_api.exe: $(OBJ)\crtstub.obj $(OBJ)\mem_avx2.obj \
+    $(OBJ)\ui_c_symbols.obj $(OBJ)\gen_api_index.obj
+	@echo [cui] link cui_gen_api
+	@link $(LIBS_CON) /OUT:$@ $** kernel32.lib user32.lib shell32.lib
 
 # Deterministic pack: res\app -> build\app_res.zip (fixed DOS timestamp).
 $(RES_ZIP): $(RES_FILES) $(BIN)\cui_zip.exe

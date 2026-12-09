@@ -747,10 +747,15 @@ int UiDesign_FromJson(UiFormDoc *doc, const char *text)
 {
 	JP j;
 	char key[64];
+	char *keepPath;
 	int version = 1;
 	if (!doc || !text) return 0;
+	/* 撤销/重做靠整文档重建, 磁盘路径不属于 JSON 内容, 必须保留. */
+	keepPath = doc->path;
+	doc->path = NULL;
 	UiDesign_Free(doc);
 	UiDesign_Init(doc);
+	doc->path = keepPath;
 	j.p = text;
 	j.end = text + strlen(text);
 	if (!jp_ch(&j, '{')) return 0;

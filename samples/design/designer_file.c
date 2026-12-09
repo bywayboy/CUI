@@ -52,85 +52,16 @@ static int d_save_dialog(WCHAR **file, const WCHAR *initial)
 	return 1;
 }
 
-void d_preview_capture_tabs(void)
-{
-	int i;
-	if (g_d.previewTabN > 0) return;
-	g_d.previewTabN = 0;
-	for (i = 0; i < g_d.doc.nodeCount; i++) {
-		UiFormNode *n = &g_d.doc.nodes[i];
-		if (n->type != UI_FN_TABS || n->parent < 0) continue;
-		if (!d_reserve((void **)&g_d.previewTabs, &g_d.previewTabCap,
-		    g_d.previewTabN + 1, sizeof(*g_d.previewTabs))) break;
-		g_d.previewTabs[g_d.previewTabN].node = i;
-		g_d.previewTabs[g_d.previewTabN].sel = n->selected;
-		g_d.previewTabN++;
-	}
-}
-
-void d_preview_restore_tabs(void)
-{
-	int i;
-	for (i = 0; i < g_d.previewTabN; i++) {
-		int idx = g_d.previewTabs[i].node;
-		if (idx >= 0 && idx < g_d.doc.nodeCount &&
-		    g_d.doc.nodes[idx].type == UI_FN_TABS) {
-			g_d.doc.nodes[idx].selected = g_d.previewTabs[i].sel;
-			UiDesign_TabsNormalize(&g_d.doc, idx);
-		}
-	}
-	HeapFree(GetProcessHeap(), 0, g_d.previewTabs);
-	g_d.previewTabs = NULL;
-	g_d.previewTabN = g_d.previewTabCap = 0;
-}
-
-void d_preview_capture_radios(void)
-{
-	int i;
-	if (g_d.previewRadioN > 0) return;
-	g_d.previewRadioN = 0;
-	for (i = 0; i < d_rg_count(); i++) {
-		UiFormRadioGroup *rg = d_rg(i);
-		DPreviewRadio *item;
-		char *selected;
-		if (!rg) continue;
-		if (!d_reserve((void **)&g_d.previewRadios, &g_d.previewRadioCap,
-		    g_d.previewRadioN + 1, sizeof(*g_d.previewRadios))) break;
-		selected = d_strdup(rg->selectedRadioId ? rg->selectedRadioId : "");
-		if (!selected) break;
-		item = &g_d.previewRadios[g_d.previewRadioN++];
-		item->uid = rg->uid;
-		item->selectedRadioId = selected;
-	}
-}
-
-void d_preview_restore_radios(void)
-{
-	int i;
-	for (i = 0; i < g_d.previewRadioN; i++) {
-		int gi = UiDesign_RadioGroupFind(&g_d.doc, g_d.previewRadios[i].uid);
-		UiFormRadioGroup *rg = d_rg(gi);
-		if (rg) {
-			/* 只恢复元数据, 不影响 dirty/撤销. */
-			UiDesign_SetString(&rg->selectedRadioId,
-				g_d.previewRadios[i].selectedRadioId);
-			UiDesign_RadioGroupNormalize(&g_d.doc, gi);
-		}
-		HeapFree(GetProcessHeap(), 0, g_d.previewRadios[i].selectedRadioId);
-	}
-	HeapFree(GetProcessHeap(), 0, g_d.previewRadios);
-	g_d.previewRadios = NULL;
-	g_d.previewRadioN = g_d.previewRadioCap = 0;
-}
-
 void d_preview_shutdown(void)
 {
 	if (g_d.instReady) {
 		UiDesignInstance_Shutdown(&g_d.inst);
 		g_d.instReady = 0;
 	}
-	d_preview_restore_tabs();
-	d_preview_restore_radios();
+	if (g_d.previewDocReady) {
+		UiDesign_Free(&g_d.previewDoc);
+		g_d.previewDocReady = 0;
+	}
 	g_d.previewDialogTried = 0;
 }
 
@@ -160,10 +91,19 @@ void d_reset_selection(void)
 
 int d_confirm_discard(void)
 {
+	int r;
 	if (!g_d.doc.dirty && !d_code_any_dirty()) return 1;
-	return MessageBoxW(g_d.app ? g_d.app->hwnd : NULL,
-		L"当前工程或代码有未保存的修改，是否放弃？", L"CUI Designer",
-		MB_YESNO | MB_ICONWARNING) == IDYES;
+	r = MessageBoxW(g_d.app ? g_d.app->hwnd : NULL,
+		L"当前工程或代码有未保存的修改。\n\n"
+		L"是 = 保存后继续\n否 = 放弃修改\n取消 = 返回",
+		L"CUI Designer", MB_YESNOCANCEL | MB_ICONWARNING);
+	if (r == IDCANCEL) return 0;
+	if (r == IDYES) {
+		d_save_file(0);
+		d_code_save_all();
+		if (g_d.doc.dirty || d_code_any_dirty()) return 0;
+	}
+	return 1;
 }
 
 /* ── 配置与最近文件 (%APPDATA%\cui_designer\config.txt) ─────────────── */
@@ -241,10 +181,8 @@ void d_config_load(void)
 void d_config_save(void)
 {
 	WCHAR path[1024];
-	HANDLE h;
 	char buf[8192];
 	int off, i;
-	DWORD wrote;
 	if (!d_config_path(path, 1024)) return;
 	off = snprintf(buf, sizeof(buf), "%d %d\n",
 		(int)g_d.leftW, (int)g_d.rightW);
@@ -254,10 +192,7 @@ void d_config_save(void)
 			sizeof(u8), NULL, NULL);
 		off += snprintf(buf + off, sizeof(buf) - off, "%s\n", u8);
 	}
-	h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-	if (h == INVALID_HANDLE_VALUE) return;
-	WriteFile(h, buf, (DWORD)off, &wrote, NULL);
-	CloseHandle(h);
+	d_atomic_write(path, buf, off);
 }
 
 void d_recent_add(const WCHAR *path)
@@ -374,7 +309,10 @@ void d_save_file(int saveAs)
 	d_set_dir(&g_d.lastDir, file);
 	d_recent_add(file);
 	HeapFree(GetProcessHeap(), 0, file);
-	d_undo_reset();
+	/* 保存不清空撤销栈: 只记下"已保存"位置, 撤销回该位置即视为未改动. */
+	g_d.undoSavedPos = g_d.undoPos;
+	g_d.doc.dirty = 0;
+	d_autosave_clear();
 	d_status("已保存 .cui");
 }
 
@@ -410,8 +348,9 @@ int d_scaffold_root_dir(WCHAR *out, int cap)
 	return 0;
 }
 
-/* 工程位置即 .cui 位置: 未保存先保存, 生成到同目录 (VB 式一键生成). */
-static int d_generate_app_kind(int kind)
+/* 工程位置即 .cui 位置: 未保存先保存, 生成到同目录 (VB 式一键生成).
+ * saveDoc=0 (构建) 时直接用内存文档生成, 不写 .cui, 不动撤销栈. */
+static int d_generate_app_kind(int kind, int saveDoc)
 {
 	WCHAR root[MAX_PATH];
 	WCHAR *file = NULL, *dir = NULL;
@@ -431,13 +370,17 @@ static int d_generate_app_kind(int kind)
 		return 0;
 	}
 	if (!g_d.doc.path || !g_d.doc.path[0]) {
+		if (!saveDoc) {
+			d_error("工程未保存: 请先保存 .cui 再构建");
+			return 0;
+		}
 		d_status("工程未保存: 请先保存 .cui，应用将生成到同目录");
 		d_save_file(1);
 		if (!g_d.doc.path || !g_d.doc.path[0]) {
 			d_error("已取消: 需保存 .cui 后才能生成应用");
 			return 0;
 		}
-	} else if (g_d.doc.dirty) {
+	} else if (saveDoc && g_d.doc.dirty) {
 		d_save_file(0);
 		if (g_d.doc.dirty) {
 			d_error("保存失败，已取消生成");
@@ -479,17 +422,22 @@ static int d_generate_app_kind(int kind)
 
 int d_generate_app_prepare(void)
 {
-	return d_generate_app_kind(D_SCAFFOLD_UI);
+	return d_generate_app_kind(D_SCAFFOLD_UI, 1);
+}
+
+int d_generate_app_build(void)
+{
+	return d_generate_app_kind(D_SCAFFOLD_UI, 0);
 }
 
 void d_generate_app(void)
 {
-	d_generate_app_kind(D_SCAFFOLD_UI);
+	d_generate_app_kind(D_SCAFFOLD_UI, 1);
 }
 
 void d_generate_app_net(void)
 {
-	d_generate_app_kind(D_SCAFFOLD_UI_NET);
+	d_generate_app_kind(D_SCAFFOLD_UI_NET, 1);
 }
 
 void d_generate_window(void)
@@ -610,6 +558,23 @@ void d_generate(void)
 
 /* ── 预览 ───────────────────────────────────────────────────────────── */
 
+/* 预览实例跑在文档副本上: 运行时对 text/value/checked/selected 的写入
+ * 只落在副本里, 退出预览即丢弃, 工程与撤销栈保持干净. */
+static int d_preview_doc_sync(void)
+{
+	char *json = UiDesign_ToJson(&g_d.doc);
+	if (!json) return 0;
+	if (!g_d.previewDocReady) UiDesign_Init(&g_d.previewDoc);
+	if (!UiDesign_FromJson(&g_d.previewDoc, json)) {
+		HeapFree(GetProcessHeap(), 0, json);
+		return 0;
+	}
+	HeapFree(GetProcessHeap(), 0, json);
+	g_d.previewDocReady = 1;
+	g_d.previewRev = g_d.docRev;
+	return 1;
+}
+
 void d_preview_update(void)
 {
 	if (!g_d.preview) {
@@ -619,12 +584,159 @@ void d_preview_update(void)
 	if (g_d.selWin < 0 || g_d.selWin >= g_d.doc.hostCount) return;
 	if (g_d.doc.hosts[g_d.selWin].view < 0 ||
 	    g_d.doc.hosts[g_d.selWin].view >= g_d.doc.viewCount) return;
-	if (!g_d.instReady || g_d.inst.host != g_d.selWin) {
-		if (g_d.instReady) UiDesignInstance_Shutdown(&g_d.inst);
-		if (UiDesignInstance_Init(&g_d.inst, &g_d.doc, g_d.selWin,
-			&g_d.app->ui, &g_d.pm, &g_d.app->ime))
-			g_d.instReady = 1;
-		g_d.previewDialogTried = 0;
+	if (g_d.instReady && g_d.inst.host == g_d.selWin &&
+	    g_d.previewRev == g_d.docRev) return;
+	if (g_d.instReady) {
+		UiDesignInstance_Shutdown(&g_d.inst);
+		g_d.instReady = 0;
 	}
+	if (!d_preview_doc_sync()) return;
+	if (UiDesignInstance_Init(&g_d.inst, &g_d.previewDoc, g_d.selWin,
+		&g_d.app->ui, &g_d.pm, &g_d.app->ime))
+		g_d.instReady = 1;
+	g_d.previewDialogTried = 0;
+}
+
+/* ── 自动备份 ───────────────────────────────────────────────────────── */
+
+/* 原子写: <path>.tmp 落盘后 MoveFileEx 覆盖, 崩溃不会留下半截文件. */
+int d_atomic_write(const WCHAR *path, const char *data, int len)
+{
+	WCHAR tmp[1024];
+	HANDLE h;
+	DWORD wrote = 0;
+	int ok = 0;
+	if (!path || !data || len < 0) return 0;
+	if (lstrlenW(path) + 5 >= (int)(sizeof(tmp) / sizeof(tmp[0]))) return 0;
+	lstrcpyW(tmp, path);
+	lstrcatW(tmp, L".tmp");
+	h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return 0;
+	if (!len || (WriteFile(h, data, (DWORD)len, &wrote, NULL) &&
+	    (int)wrote == len))
+		ok = 1;
+	CloseHandle(h);
+	if (ok && !MoveFileExW(tmp, path,
+	    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = 0;
+	if (!ok) DeleteFileW(tmp);
+	return ok;
+}
+
+static int d_autosave_path(WCHAR *out, int cap)
+{
+	if (g_d.doc.path && g_d.doc.path[0]) {
+		WCHAR *w = d_wide_alloc(g_d.doc.path);
+		int len;
+		if (!w) return 0;
+		len = lstrlenW(w);
+		if (len + 10 >= cap) { HeapFree(GetProcessHeap(), 0, w); return 0; }
+		lstrcpyW(out, w);
+		lstrcatW(out, L".autosave");
+		HeapFree(GetProcessHeap(), 0, w);
+		return 1;
+	}
+	{
+		WCHAR dir[MAX_PATH];
+		DWORD n = GetEnvironmentVariableW(L"APPDATA", dir, MAX_PATH);
+		if (n == 0 || n >= MAX_PATH - 40) return 0;
+		if (lstrlenW(dir) + 40 >= cap) return 0;
+		lstrcpyW(out, dir);
+		lstrcatW(out, L"\\cui_designer");
+		CreateDirectoryW(out, NULL);
+		lstrcatW(out, L"\\untitled.autosave");
+		return 1;
+	}
+}
+
+void d_autosave_clear(void)
+{
+	WCHAR path[1024];
+	if (!d_autosave_path(path, 1024)) return;
+	DeleteFileW(path);
+}
+
+void d_autosave_tick(double dtMs)
+{
+	WCHAR path[1024];
+	char *json;
+	int len;
+	g_d.autosaveMs += dtMs;
+	if (g_d.autosaveMs < 20000.0) return;
+	g_d.autosaveMs = 0.0;
+	if (!g_d.doc.dirty) {
+		d_autosave_clear();
+		return;
+	}
+	if (!d_autosave_path(path, 1024)) return;
+	json = UiDesign_ToJson(&g_d.doc);
+	if (!json) return;
+	len = (int)strlen(json);
+	d_atomic_write(path, json, len);
+	HeapFree(GetProcessHeap(), 0, json);
+}
+
+/* 启动/打开后调用: 有比 .cui 更新的自动备份时询问是否恢复. */
+int d_autosave_recover(void)
+{
+	WCHAR path[1024];
+	WIN32_FILE_ATTRIBUTE_DATA fa, fb;
+	char *text;
+	HANDLE h;
+	DWORD size, got = 0;
+	int ok;
+	if (!d_autosave_path(path, 1024)) return 0;
+	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa)) return 0;
+	if (g_d.doc.path && g_d.doc.path[0]) {
+		WCHAR *w = d_wide_alloc(g_d.doc.path);
+		int newer = 1;
+		if (w) {
+			if (GetFileAttributesExW(w, GetFileExInfoStandard, &fb))
+				newer = CompareFileTime(&fa.ftLastWriteTime,
+					&fb.ftLastWriteTime) > 0;
+			HeapFree(GetProcessHeap(), 0, w);
+		}
+		if (!newer) {
+			DeleteFileW(path);
+			return 0;
+		}
+	}
+	if (MessageBoxW(g_d.app ? g_d.app->hwnd : NULL,
+	    L"发现未保存的自动备份，是否恢复？\n\n是 = 恢复自动备份\n否 = 丢弃备份",
+	    L"CUI Designer", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+		DeleteFileW(path);
+		return 0;
+	}
+	h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return 0;
+	size = GetFileSize(h, NULL);
+	if (size == INVALID_FILE_SIZE || size > 32u * 1024u * 1024u) {
+		CloseHandle(h);
+		return 0;
+	}
+	text = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)size + 1);
+	if (!text) { CloseHandle(h); return 0; }
+	if (size && !ReadFile(h, text, size, &got, NULL)) {
+		HeapFree(GetProcessHeap(), 0, text);
+		CloseHandle(h);
+		return 0;
+	}
+	CloseHandle(h);
+	text[got] = 0;
+	ok = UiDesign_FromJson(&g_d.doc, text);
+	HeapFree(GetProcessHeap(), 0, text);
+	if (!ok) {
+		d_error("自动备份解析失败");
+		return 0;
+	}
+	d_normalize_modes();
+	d_reset_selection();
+	d_undo_reset();
+	g_d.undoSavedPos = -1;
+	g_d.doc.dirty = 1;
+	d_autosave_clear();
+	d_status("已恢复自动备份 (未保存)");
+	return 1;
 }
 

@@ -281,7 +281,7 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 		if (n->gridRows != 1) ds_addf(s, ", .gridRows=%d", n->gridRows);
 		if (n->gridRowGap != 0.0f) { ds_add(s, ", .gridRowGap="); cg_num(s, n->gridRowGap); }
 		if (n->gridColGap != 0.0f) { ds_add(s, ", .gridColGap="); cg_num(s, n->gridColGap); }
-		if (n->gridColTracks[0]) { ds_add(s, ", .gridColTracks="); cg_quote(s, n->gridColTracks); }
+		ds_add(s, ", .gridColTracks="); cg_quote(s, n->gridColTracks);
 	}
 	if (gridParent) {
 		if (n->gridRow != -1) ds_addf(s, ", .gridRow=%d", n->gridRow);
@@ -289,9 +289,9 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 		if (n->rowSpan != 1) ds_addf(s, ", .rowSpan=%d", n->rowSpan);
 		if (n->colSpan != 1) ds_addf(s, ", .colSpan=%d", n->colSpan);
 	}
-	if ((cg_uses_options(n->type) ||
-	    (n->type == UI_FN_DATEPICKER && n->mode >= UI_DP_RANGE_DATE)) &&
-	    n->options && n->options[0]) { ds_add(s, ", .options="); cg_quote(s, n->options); }
+	if (cg_uses_options(n->type) || n->type == UI_FN_DATEPICKER) {
+		ds_add(s, ", .options="); cg_quote(s, n->options);
+	}
 	if ((n->type == UI_FN_SLIDER || n->type == UI_FN_PROGRESS) &&
 	    (n->valueMin != 0.0f || n->valueMax != 1.0f)) {
 		ds_add(s, ", .valueMin="); cg_num(s, n->valueMin);
@@ -301,7 +301,7 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 		if (n->pageTotal != 0) ds_addf(s, ", .pageTotal=%d", n->pageTotal);
 		if (n->pageSize != 10) ds_addf(s, ", .pageSize=%d", n->pageSize);
 	}
-	if ((n->type == UI_FN_IMAGE || n->type == UI_FN_WEBVIEW) && n->src[0]) {
+	if (n->type == UI_FN_IMAGE || n->type == UI_FN_WEBVIEW) {
 		ds_add(s, ", .src="); cg_quote(s, n->src);
 	}
 	if (n->type == UI_FN_IMAGE && n->fit != UI_IMG_FIT_CONTAIN) ds_addf(s, ", .fit=%d", n->fit);
@@ -312,7 +312,7 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 		if (n->tabAnimReverse) ds_add(s, ", .tabAnimReverse=1");
 		if (n->tabAnimMs != 260.0f) { ds_add(s, ", .tabAnimMs="); cg_num(s, n->tabAnimMs); }
 	}
-	if (n->tip[0]) { ds_add(s, ", .tip="); cg_quote(s, n->tip); }
+	ds_add(s, ", .tip="); cg_quote(s, n->tip);
 	if (n->type == UI_FN_RADIO && n->radioGroupUid) ds_addf(s, ", .radioGroupUid=%u", n->radioGroupUid);
 	if ((n->type == UI_FN_BUTTON || n->type == UI_FN_TABS || n->type == UI_FN_BUTTONGROUP)
 	    && n->variant) ds_addf(s, ", .variant=%d", n->variant);
@@ -329,7 +329,7 @@ static void cg_row(UiDStr *s, const UiFormDoc *doc, int gidx,
 		if (n->bgColor != 0xFFFFFFFFu) ds_addf(s, ", .bgColor=0x%08Xu", n->bgColor);
 		if (n->logoRatio != UI_QR_LOGO_RATIO_DEFAULT) { ds_add(s, ", .logoRatio="); cg_num(s, n->logoRatio); }
 		if (n->qrPad != UI_QR_PAD_DEFAULT) { ds_add(s, ", .qrPad="); cg_num(s, n->qrPad); }
-		if (n->logoSrc[0]) { ds_add(s, ", .logoSrc="); cg_quote(s, n->logoSrc); }
+		ds_add(s, ", .logoSrc="); cg_quote(s, n->logoSrc);
 	}
 	if (cg_uses_click(n->type) && n->onClick[0]) { ds_add(s, ", .onClick="); cg_quote(s, n->onClick); }
 	if (cg_uses_change(n->type) && n->onChange[0]) { ds_add(s, ", .onChange="); cg_quote(s, n->onChange); }
@@ -1260,7 +1260,7 @@ static void cg_emit_host(UiDStr *c, const char *prefix, const char *ws,
 		if (n->type == UI_FN_SCROLL) {
 			int sn = 0, j;
 			ds_addf(c, "    if (kNodes[%d].visible) {\n", l);
-			ds_addf(c, "        sch_%s_%d = UiForm_ScrollContentH(&kDoc, %d);\n", ws, l, rev[l]);
+			ds_addf(c, "        sch_%s_%d = UiForm_ScrollContentH(&kDoc, %d);\n", ws, l, l);
 			ds_addf(c, "        UiScrollView_Tick(&w_%s_%d, ui, dt);\n", ws, l);
 			ds_addf(c, "        { float off = w_%s_%d.offset;\n", ws, l);
 			cg_subtree(doc, rev[l], nmap, sub, &sn, count);
