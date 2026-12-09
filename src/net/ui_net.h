@@ -35,7 +35,8 @@ typedef enum UiNetErr {
 	UI_NET_E_INTERNAL,
 	UI_NET_E_LISTEN,
 	UI_NET_E_CERT,
-	UI_NET_E_LIMIT
+	UI_NET_E_LIMIT,
+	UI_NET_E_ETW
 } UiNetErr;
 
 const char *UiNet_StrError(int err);

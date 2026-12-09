@@ -54,5 +54,8 @@ cui_target(cui_markdown WIN32 "cui"
 # --- 文件监控演示 (CONSOLE) ------------------------------------------------
 cui_target(cui_filetail "" "cui" "${CUI_ROOT}/samples/filetail.c" "")
 
+# --- 进程启停事件演示 (CONSOLE, 需管理员) ----------------------------------
+cui_target(cui_procevents "" "cui" "${CUI_ROOT}/samples/procevents.c" "")
+
 # --- 服务宿主 (CONSOLE) ----------------------------------------------------
 cui_target(cui_service "" "cui" "${CUI_ROOT}/samples/service.c" "${SVC_LIBS}")

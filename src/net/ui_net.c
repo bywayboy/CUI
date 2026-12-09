@@ -35,6 +35,7 @@ const char *UiNet_StrError(int err)
 	case UI_NET_E_LISTEN: return "listen failed";
 	case UI_NET_E_CERT: return "certificate failed";
 	case UI_NET_E_LIMIT: return "resource limit";
+	case UI_NET_E_ETW: return "etw failed";
 	default: return "unknown";
 	}
 }
@@ -47,6 +48,9 @@ NetUdpVtbl g_netUdp;
 
 /* 文件弱注册表: 由 net_file.c 在首个 UiFile_Open 时填充。 */
 NetFileVtbl g_netFile;
+
+/* ETW 弱注册表: 由 net_etw.c 在首个 UiEtw_Open 时填充。 */
+NetEtwVtbl g_netEtw;
 
 static char *dupstr_(const char *s)
 {
@@ -96,6 +100,8 @@ void net_ev_free(NetEv *ev)
 		free(ev->p);
 	} else if (ev->type >= NET_EV_FILE_FIRST && ev->type <= NET_EV_FILE_LAST) {
 		free(ev->p);             /* NetFileMsg / NetFileChange; ERROR 时 p=NULL */
+	} else if (ev->type >= NET_EV_ETW_FIRST && ev->type <= NET_EV_ETW_LAST) {
+		free(ev->p);             /* NetEtwPkt; OPENED/ERROR 时 p=NULL */
 	} else if (ev->type == NET_EV_SRV_OPEN) {
 		NetSrvOpen *o = (NetSrvOpen *)ev->p;
 		if (o) {
@@ -236,6 +242,8 @@ static void cmd_free_(NetCmd *c)
 		if (g_netUdp.cmd_free) g_netUdp.cmd_free(c);
 	} else if (c->type >= NET_CMD_FILE_FIRST && c->type <= NET_CMD_FILE_LAST) {
 		if (g_netFile.cmd_free) g_netFile.cmd_free(c);
+	} else if (c->type >= NET_CMD_ETW_FIRST && c->type <= NET_CMD_ETW_LAST) {
+		if (g_netEtw.cmd_free) g_netEtw.cmd_free(c);
 	}
 	free(c);
 }
@@ -749,6 +757,9 @@ static void io_handle_cmd(NetIo *io, NetCmd *c)
 		else if (g_netFile.on_cmd && c->type >= NET_CMD_FILE_FIRST &&
 		    c->type <= NET_CMD_FILE_LAST)
 			g_netFile.on_cmd(io, c);
+		else if (g_netEtw.on_cmd && c->type >= NET_CMD_ETW_FIRST &&
+		    c->type <= NET_CMD_ETW_LAST)
+			g_netEtw.on_cmd(io, c);
 		break;
 	}
 }
@@ -788,6 +799,8 @@ static void io_cleanup(NetIo *io)
 	net_srv_cancel_all(io);
 	if (g_netUdp.cancel_all) g_netUdp.cancel_all(io);
 	if (g_netFile.cancel_all) g_netFile.cancel_all(io);
+	/* ETW 必须先 join 消费线程, 保证排空完成包前不再有新的投递 */
+	if (g_netEtw.cancel_all) g_netEtw.cancel_all(io);
 	while (c) {
 		NetConn *next = c->next;
 		if (c->s != INVALID_SOCKET) {
@@ -822,6 +835,9 @@ static void io_cleanup(NetIo *io)
 						} else if (op->kind >= NET_OP_FILE_FIRST && op->kind <= NET_OP_FILE_LAST) {
 							if (g_netFile.cleanup_op) g_netFile.cleanup_op(op);
 							else if (op->buf) free(op->buf);
+						} else if (op->kind >= NET_OP_ETW_FIRST && op->kind <= NET_OP_ETW_LAST) {
+							if (g_netEtw.cleanup_op) g_netEtw.cleanup_op(op);
+							else if (op->buf) free(op->buf);
 						} else if (op->kind >= NET_OP_SRV_ACCEPT) net_srv_cleanup_op(op);
 						else if (op->buf) free(op->buf);
 						free(op);
@@ -855,6 +871,7 @@ static void io_cleanup(NetIo *io)
 	net_srv_free_all(io);
 	if (g_netUdp.free_all) g_netUdp.free_all(io);
 	if (g_netFile.free_all) g_netFile.free_all(io);
+	if (g_netEtw.free_all) g_netEtw.free_all(io);
 	UiHeap_Free(&io->timers);
 	net_dns_cache_free(io);
 	if (io->sslCredOk) FreeCredentialsHandle(&io->sslCred);
@@ -995,6 +1012,8 @@ static void gui_dispatch_(UiNet *net, NetEv *ev)
 	    ev->type <= NET_EV_UDP_LAST && g_netUdp.gui_dispatch(net, ev)) return;
 	if (g_netFile.gui_dispatch && ev->type >= NET_EV_FILE_FIRST &&
 	    ev->type <= NET_EV_FILE_LAST && g_netFile.gui_dispatch(net, ev)) return;
+	if (g_netEtw.gui_dispatch && ev->type >= NET_EV_ETW_FIRST &&
+	    ev->type <= NET_EV_ETW_LAST && g_netEtw.gui_dispatch(net, ev)) return;
 	switch (ev->type) {
 	case NET_EV_HTTP_DONE: {
 		NetPend *p = pend_take_(net, ev->id, NET_K_HTTP);
@@ -1336,6 +1355,11 @@ void UiNet_Destroy(UiNet *net)
 		UiFileH *f = net->fileList;
 		while (f) { UiFileH *n = f->next; free(f); f = n; }
 		net->fileList = NULL;
+	}
+	{
+		UiEtwH *e = net->etwList;
+		while (e) { UiEtwH *n = e->next; free(e); e = n; }
+		net->etwList = NULL;
 	}
 
 	if (net->io) {
