@@ -236,6 +236,10 @@ void net_io_on_completion(NetIo *io, OVERLAPPED *ov, ULONG_PTR key,
 		if (g_netUdp.on_completion) g_netUdp.on_completion(io, op, bytes, st);
 		return;                  /* 未装 UDP 模块时不可能出现, 防御性收尾 */
 	}
+	if (op->kind >= NET_OP_FILE_FIRST && op->kind <= NET_OP_FILE_LAST) {
+		if (g_netFile.on_completion) g_netFile.on_completion(io, op, bytes, st);
+		return;
+	}
 	if (op->kind >= NET_OP_SRV_ACCEPT) {
 		net_srv_on_completion(io, op, bytes, st);
 		return;

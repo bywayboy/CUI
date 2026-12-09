@@ -51,5 +51,8 @@ cui_target(cui_theme_editor WIN32 "cui"
 cui_target(cui_markdown WIN32 "cui"
   "${CUI_ROOT}/samples/markdown.c;${MD_ICON_RES}" "${COMDLG_LIBS}")
 
+# --- 文件监控演示 (CONSOLE) ------------------------------------------------
+cui_target(cui_filetail "" "cui" "${CUI_ROOT}/samples/filetail.c" "")
+
 # --- 服务宿主 (CONSOLE) ----------------------------------------------------
 cui_target(cui_service "" "cui" "${CUI_ROOT}/samples/service.c" "${SVC_LIBS}")

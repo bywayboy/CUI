@@ -5,6 +5,7 @@
 set(SVC_LIBS wtsapi32 userenv)
 
 cui_target(cui_net_test           "" "cui" "${CUI_ROOT}/tests/net_test.c"               "")
+cui_target(cui_file_test          "" "cui" "${CUI_ROOT}/tests/file_test.c"              "")
 cui_target(cui_gfx_rich_test      "" "cui" "${CUI_ROOT}/tests/gfx_rich_test.c"   "")
 cui_target(cui_gfx_math_test      "" "cui" "${CUI_ROOT}/tests/gfx_math_test.c"   "")
 cui_target(cui_gfx_path_test      "" "cui" "${CUI_ROOT}/tests/gfx_path_test.c"          "")
@@ -35,7 +36,7 @@ cui_target(cui_svc_test           "" "cui" "${CUI_ROOT}/tests/svc_test.c"   "${S
 cui_target(cui_res_test           "" "cui" "${CUI_ROOT}/tests/res_test.c;${APP_RES_RES}" "")
 
 foreach(_t
-  cui_net_test cui_gfx_rich_test cui_gfx_math_test cui_gfx_path_test
+  cui_net_test cui_file_test cui_gfx_rich_test cui_gfx_math_test cui_gfx_path_test
   cui_md_test cui_md_ui_test cui_md_math_test cui_md_highlight_test
   cui_nav_test cui_pagination_test cui_layout_test cui_grid_test cui_color_test
   cui_theme_edit_test cui_svg_test cui_svg_edit_test cui_feecard_test

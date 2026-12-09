@@ -16,6 +16,7 @@
 #include "net/net_base.h"
 #include "net/ui_ws_server.h"
 #include "net/ui_udp.h"
+#include "net/ui_file.h"
 #include <mswsock.h>
 #include <security.h>
 #include <schannel.h>
@@ -85,8 +86,16 @@ enum {
 	NET_CMD_UDP_SRV_SENDTO,
 	NET_CMD_UDP_SRV_BROADCAST,
 	NET_CMD_UDP_SRV_DROP,
-	NET_CMD_UDP_LAST = NET_CMD_UDP_SRV_DROP
+	NET_CMD_UDP_LAST = NET_CMD_UDP_SRV_DROP,
+	NET_CMD_FILE_OPEN,
+	NET_CMD_FILE_CLOSE,
+	NET_CMD_FILE_READ,
+	NET_CMD_FILE_SEEK,
+	NET_CMD_FILE_WATCH,
+	NET_CMD_FILE_LAST = NET_CMD_FILE_WATCH
 };
+
+#define NET_CMD_FILE_FIRST NET_CMD_FILE_OPEN
 
 enum {
 	NET_EV_HTTP_DONE = 1,
@@ -110,8 +119,15 @@ enum {
 	NET_EV_UDP_SRV_MSG,
 	NET_EV_UDP_SRV_PEER_CLOSE,
 	NET_EV_UDP_SRV_STOPPED,
-	NET_EV_UDP_LAST = NET_EV_UDP_SRV_STOPPED
+	NET_EV_UDP_LAST = NET_EV_UDP_SRV_STOPPED,
+	NET_EV_FILE_OPENED,
+	NET_EV_FILE_DATA,
+	NET_EV_FILE_CHANGED,
+	NET_EV_FILE_ERROR,
+	NET_EV_FILE_LAST = NET_EV_FILE_ERROR
 };
+
+#define NET_EV_FILE_FIRST NET_EV_FILE_OPENED
 
 /* 服务端定时器按 ownerKind 区分, 编号可与客户端重叠 */
 enum {
@@ -147,6 +163,8 @@ typedef struct NetSrvConn NetSrvConn;
 typedef struct NetUdp NetUdp;
 typedef struct NetUdpSrv NetUdpSrv;
 typedef struct NetUdpPeer NetUdpPeer;
+typedef struct NetFile NetFile;
+typedef struct NetFileWatch NetFileWatch;
 
 /* ── 命令 (GUI -> IO, 堆节点) ─────────────────────────────────────── */
 typedef struct NetHttpReq {
@@ -310,11 +328,15 @@ enum {
 	NET_OP_UDP_SEND,
 	NET_OP_UDP_SRV_RECV,
 	NET_OP_UDP_SRV_SEND,
-	NET_OP_UDP_LAST = NET_OP_UDP_SRV_SEND
+	NET_OP_UDP_LAST = NET_OP_UDP_SRV_SEND,
+	NET_OP_FILE_READ,
+	NET_OP_FILE_NOTIFY,
+	NET_OP_FILE_LAST = NET_OP_FILE_NOTIFY
 };
 
 /* UDP op kind 必须排在 NET_OP_SRV_* 之后: 完成派发按区间判定 */
 #define NET_OP_UDP_FIRST NET_OP_UDP_RECV
+#define NET_OP_FILE_FIRST NET_OP_FILE_READ
 
 /* ── 完成操作 ─────────────────────────────────────────────────────── */
 typedef struct NetOp {
@@ -322,6 +344,8 @@ typedef struct NetOp {
 	NetConn *conn;
 	NetSrvConn *srvConn; /* 服务端 recv/send */
 	NetUdpSrv *usrv;     /* UDP 服务端 */
+	NetFile *file;       /* 文件读 */
+	NetFileWatch *fwatch;/* 目录通知 */
 	int kind;            /* NET_OP_* */
 	int gen;             /* DNS 查询代次, 丢弃已作废的完成包 */
 	char *buf;
@@ -601,6 +625,8 @@ struct NetIo {
 	NetSrv *servers;
 	uint64_t srvSeq;
 	NetUdpSrv *udpServers;
+	NetFile *files;              /* 文件句柄 (IO 线程) */
+	NetFileWatch *watches;       /* 目录监控 (IO 线程, 按目录共享) */
 	/* DNS */
 	struct NetDnsCache *dnsCache;
 	SOCKADDR_STORAGE dnsServers[8];
@@ -679,6 +705,15 @@ typedef struct UiUdpPeerH {
 	struct UiUdpPeerH *next;
 } UiUdpPeerH;
 
+typedef struct UiFileH {
+	uint64_t id;
+	UiNet *net;
+	UiFileCallbacks cb;
+	void *user;
+	int state;           /* 0=待打开 1=就绪 2=失败 3=已关闭 */
+	struct UiFileH *next;
+} UiFileH;
+
 typedef struct UiUdpSrvH {
 	uint64_t id;
 	UiNet *net;
@@ -710,6 +745,7 @@ struct UiNet {
 	UiWsSrvH *srvList;
 	UiUdpH *udpList;
 	UiUdpSrvH *udpSrvList;
+	UiFileH *fileList;
 	/* stats (GUI 读) */
 	volatile LONG64 evCount;
 };
@@ -868,6 +904,21 @@ typedef struct NetUdpVtbl {
 
 /* 零初始化即"未安装"; 用结构体而非 const 指针, 避免静态 vtable 把函数钉进 .rdata */
 extern NetUdpVtbl g_netUdp;
+
+/* ── 文件 (net_file.c) ──────────────────────────────────────────────── */
+/* 与 UDP 相同的弱注册: ui_net.c 只在区间命中且对应字段非空时调进来;
+   未使用 UiFile_* 的程序不会把 net_file.obj 钉进可执行文件。 */
+typedef struct NetFileVtbl {
+	void (*on_cmd)(NetIo *io, NetCmd *c);
+	void (*cmd_free)(NetCmd *c);
+	void (*on_completion)(NetIo *io, NetOp *op, DWORD bytes, DWORD st);
+	void (*cleanup_op)(NetOp *op);
+	void (*cancel_all)(NetIo *io);
+	void (*free_all)(NetIo *io);
+	int  (*gui_dispatch)(UiNet *net, NetEv *ev);
+} NetFileVtbl;
+
+extern NetFileVtbl g_netFile;
 
 /* ── 事件构造 ─────────────────────────────────────────────────────── */
 void net_emit_http(NetIo *io, uint64_t id, NetHttpResult *r);

@@ -45,6 +45,9 @@ const char *UiNet_StrError(int err)
    这样非 UDP 应用链接时不会把 net_udp 的代码拉进来。 */
 NetUdpVtbl g_netUdp;
 
+/* 文件弱注册表: 由 net_file.c 在首个 UiFile_Open 时填充。 */
+NetFileVtbl g_netFile;
+
 static char *dupstr_(const char *s)
 {
 	char *p;
@@ -91,6 +94,8 @@ void net_ev_free(NetEv *ev)
 	} else if (ev->type == NET_EV_WS_MSG || ev->type == NET_EV_SRV_MSG ||
 		ev->type == NET_EV_UDP_MSG || ev->type == NET_EV_UDP_SRV_MSG) {
 		free(ev->p);
+	} else if (ev->type >= NET_EV_FILE_FIRST && ev->type <= NET_EV_FILE_LAST) {
+		free(ev->p);             /* NetFileMsg / NetFileChange; ERROR 时 p=NULL */
 	} else if (ev->type == NET_EV_SRV_OPEN) {
 		NetSrvOpen *o = (NetSrvOpen *)ev->p;
 		if (o) {
@@ -229,6 +234,8 @@ static void cmd_free_(NetCmd *c)
 		}
 	} else if (c->type >= NET_CMD_UDP_OPEN && c->type <= NET_CMD_UDP_LAST) {
 		if (g_netUdp.cmd_free) g_netUdp.cmd_free(c);
+	} else if (c->type >= NET_CMD_FILE_FIRST && c->type <= NET_CMD_FILE_LAST) {
+		if (g_netFile.cmd_free) g_netFile.cmd_free(c);
 	}
 	free(c);
 }
@@ -735,10 +742,13 @@ static void io_handle_cmd(NetIo *io, NetCmd *c)
 		break;
 	}
 	default:
-		/* UDP 整族 (枚举值连续, 区间末端有 LAST 哨兵) 交给 net_udp 自己派发 */
+		/* UDP / FILE 整族 (枚举值连续, 区间末端有 LAST 哨兵) 交给各自模块派发 */
 		if (g_netUdp.on_cmd && c->type >= NET_CMD_UDP_OPEN &&
 		    c->type <= NET_CMD_UDP_LAST)
 			g_netUdp.on_cmd(io, c);
+		else if (g_netFile.on_cmd && c->type >= NET_CMD_FILE_FIRST &&
+		    c->type <= NET_CMD_FILE_LAST)
+			g_netFile.on_cmd(io, c);
 		break;
 	}
 }
@@ -777,6 +787,7 @@ static void io_cleanup(NetIo *io)
 	io->stopping = 1;
 	net_srv_cancel_all(io);
 	if (g_netUdp.cancel_all) g_netUdp.cancel_all(io);
+	if (g_netFile.cancel_all) g_netFile.cancel_all(io);
 	while (c) {
 		NetConn *next = c->next;
 		if (c->s != INVALID_SOCKET) {
@@ -807,6 +818,9 @@ static void io_cleanup(NetIo *io)
 						NetOp *op = (NetOp *)ov;
 						if (op->kind >= NET_OP_UDP_FIRST && op->kind <= NET_OP_UDP_LAST) {
 							if (g_netUdp.cleanup_op) g_netUdp.cleanup_op(op);
+							else if (op->buf) free(op->buf);
+						} else if (op->kind >= NET_OP_FILE_FIRST && op->kind <= NET_OP_FILE_LAST) {
+							if (g_netFile.cleanup_op) g_netFile.cleanup_op(op);
 							else if (op->buf) free(op->buf);
 						} else if (op->kind >= NET_OP_SRV_ACCEPT) net_srv_cleanup_op(op);
 						else if (op->buf) free(op->buf);
@@ -840,6 +854,7 @@ static void io_cleanup(NetIo *io)
 	io->idleCount = 0;
 	net_srv_free_all(io);
 	if (g_netUdp.free_all) g_netUdp.free_all(io);
+	if (g_netFile.free_all) g_netFile.free_all(io);
 	UiHeap_Free(&io->timers);
 	net_dns_cache_free(io);
 	if (io->sslCredOk) FreeCredentialsHandle(&io->sslCred);
@@ -978,6 +993,8 @@ static void gui_dispatch_(UiNet *net, NetEv *ev)
 	/* UDP 整族 (区间末端有 LAST 哨兵) 由 net_udp 自己派发 */
 	if (g_netUdp.gui_dispatch && ev->type >= NET_EV_UDP_READY &&
 	    ev->type <= NET_EV_UDP_LAST && g_netUdp.gui_dispatch(net, ev)) return;
+	if (g_netFile.gui_dispatch && ev->type >= NET_EV_FILE_FIRST &&
+	    ev->type <= NET_EV_FILE_LAST && g_netFile.gui_dispatch(net, ev)) return;
 	switch (ev->type) {
 	case NET_EV_HTTP_DONE: {
 		NetPend *p = pend_take_(net, ev->id, NET_K_HTTP);
@@ -1313,6 +1330,12 @@ void UiNet_Destroy(UiNet *net)
 			s = n;
 		}
 		net->udpSrvList = NULL;
+	}
+
+	{
+		UiFileH *f = net->fileList;
+		while (f) { UiFileH *n = f->next; free(f); f = n; }
+		net->fileList = NULL;
 	}
 
 	if (net->io) {
