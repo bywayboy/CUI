@@ -52,6 +52,9 @@ typedef struct UiHlsConfig {
 	int maxPendingBytes;       /* 单连接待发送上限, 默认 4 MiB */
 	int idleTimeoutMs;         /* keep-alive 空闲断开, 默认 30000, 0=关闭 */
 	const char *extraHeaders;  /* 所有响应的附加 header, "K: V\r\n..."; 可 NULL */
+	const char *page;          /* 内嵌网页 (HTML), 服务端拷贝一份; NULL = 不提供.
+	                            * 提供时 "/" 与 "/index.html" 返回该页面 */
+	int pageLen;               /* 0 = 按 C 字符串长度 */
 	int trace;                 /* 1=写 Log */
 } UiHlsConfig;
 
@@ -71,11 +74,11 @@ typedef struct UiHlsCallbacks {
 } UiHlsCallbacks;
 
 typedef enum UiHlsErr {
-	UI_HLS_E_BADARG = 1,
-	UI_HLS_E_LISTEN,
-	UI_HLS_E_MEM,
-	UI_HLS_E_FRAME,
-	UI_HLS_E_STATE
+	UI_HLS_E_BADARG = 1,       /* 致命: 参数非法 */
+	UI_HLS_E_LISTEN,           /* 致命: 监听失败 */
+	UI_HLS_E_MEM,              /* 致命: 内存不足 */
+	UI_HLS_E_FRAME,            /* 可恢复: 单帧解析失败, 服务继续 */
+	UI_HLS_E_STATE             /* 致命: 状态不允许该操作 */
 } UiHlsErr;
 
 typedef struct UiHlsStats {

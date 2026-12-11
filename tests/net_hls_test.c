@@ -1,10 +1,11 @@
 /*
- * net_hls_test.c - HLS 服务端 M1 headless 断言 (0CRT 控制台)
+ * net_hls_test.c - HLS 服务端 headless 断言 (0CRT 控制台)
  *
  * 覆盖: Create/Destroy 握手 / PlaylistUrl / 推帧分段 / 播放列表 /
  *       302/404/405/OPTIONS/HEAD / 窗口淘汰 / keep-alive 与空闲断开 /
  *       多线程 PushFrame / Stats.
- * M1 段体为原始帧字节拼接, 尚未封装 fMP4.
+ * M2: 真实 H.264 AU (SPS/PPS+IDR / 非关键帧), fMP4 init 与分片结构断言,
+ *     参数集变化 epoch 切换, 4 字节长度前缀输入, 坏帧丢弃.
  * 构建: build.cmd 产出 bin\cui_hls_test.exe; 退出码 0=全通过。
  */
 #include "net/net_base.h"
@@ -15,8 +16,11 @@ int sprintf(char *buf, const char *fmt, ...);
 size_t strlen(const char *s);
 void *memset(void *d, int c, size_t n);
 void *memcpy(void *d, const void *s, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
 int strcmp(const char *a, const char *b);
 char *strstr(const char *hay, const char *needle);
+
+static int raw_get_(int port, const char *path, char *buf, int cap, int ms);
 
 static int g_pass, g_fail;
 
@@ -210,26 +214,184 @@ static int wait_segs_(Sink *s, int n, int ms)
 
 /* ── 推帧 ───────────────────────────────────────────────────────────── */
 
+/* ── 合成 H.264 码流 ─────────────────────────────────────────────────── */
+
 static int g_pushFail;
 
-static void push_frames_(UiHlsServer *h, int count, int msPer, int keyEvery,
-	int idxBase, int64_t *pts)
+typedef struct Bw {
+	unsigned char b[64];
+	int len;
+	int bit;
+} Bw;
+
+static void bw_bit_(Bw *w, int v)
 {
-	unsigned char buf[100];
+	if (w->bit == 0) w->b[w->len] = 0;
+	if (v) w->b[w->len] |= (unsigned char)(0x80 >> w->bit);
+	w->bit++;
+	if (w->bit == 8) { w->bit = 0; w->len++; }
+}
+
+static void bw_u8_(Bw *w, unsigned v)
+{
+	int i;
+	for (i = 7; i >= 0; i--) bw_bit_(w, (int)((v >> i) & 1));
+}
+
+static void bw_ue_(Bw *w, unsigned v)
+{
+	unsigned t = v + 1;
+	int n = 0, i;
+
+	while ((t >> (n + 1)) != 0) n++;
+	for (i = 0; i < n; i++) bw_bit_(w, 0);
+	for (i = n; i >= 0; i--) bw_bit_(w, (int)((t >> i) & 1));
+}
+
+/* RBSP -> NAL (补 0x03 防竞争), 返回 NAL 总长 */
+static int nal_escape_(const unsigned char *rbsp, int rl, unsigned char hdr,
+	unsigned char *out, int cap)
+{
+	int o = 0, zeros = 0, i;
+
+	if (o >= cap) return 0;
+	out[o++] = hdr;
+	for (i = 0; i < rl; i++) {
+		if (zeros >= 2 && rbsp[i] <= 3) {
+			if (o >= cap) return 0;
+			out[o++] = 3;
+			zeros = 0;
+		}
+		if (o >= cap) return 0;
+		out[o++] = rbsp[i];
+		if (rbsp[i] == 0) zeros++; else zeros = 0;
+	}
+	return o;
+}
+
+/* 最小 baseline SPS: poc type 2, 无裁剪, 无 VUI */
+static int build_sps_(unsigned char *out, int cap, int widthMbs, int heightMbs)
+{
+	Bw w;
+
+	memset(&w, 0, sizeof(w));
+	bw_u8_(&w, 66);
+	bw_u8_(&w, 0);
+	bw_u8_(&w, 30);
+	bw_ue_(&w, 0);                    /* sps_id */
+	bw_ue_(&w, 0);                    /* log2_max_frame_num_minus4 */
+	bw_ue_(&w, 2);                    /* pic_order_cnt_type */
+	bw_ue_(&w, 1);                    /* max_num_ref_frames */
+	bw_bit_(&w, 0);                   /* gaps */
+	bw_ue_(&w, (unsigned)(widthMbs - 1));
+	bw_ue_(&w, (unsigned)(heightMbs - 1));
+	bw_bit_(&w, 1);                   /* frame_mbs_only */
+	bw_bit_(&w, 1);                   /* direct_8x8_inference */
+	bw_bit_(&w, 0);                   /* frame_cropping */
+	bw_bit_(&w, 0);                   /* vui */
+	bw_bit_(&w, 1);                   /* rbsp_stop_one_bit */
+	while (w.bit != 0) bw_bit_(&w, 0);
+	return nal_escape_(w.b, w.len, 0x67, out, cap);
+}
+
+static const unsigned char g_pps[] = { 0x68, 0xEE, 0x3C, 0xB0 };
+static unsigned char g_sps32[64];
+static int g_sps32Len;
+static unsigned char g_sps64[64];
+static int g_sps64Len;
+
+static void init_stream_(void)
+{
+	g_sps32Len = build_sps_(g_sps32, (int)sizeof(g_sps32), 2, 2);
+	g_sps64Len = build_sps_(g_sps64, (int)sizeof(g_sps64), 4, 2);
+}
+
+static int put_sc_(unsigned char *o, int pos)
+{
+	o[pos] = 0; o[pos + 1] = 0; o[pos + 2] = 0; o[pos + 3] = 1;
+	return pos + 4;
+}
+
+static int put_len_(unsigned char *o, int pos, int n)
+{
+	o[pos] = (unsigned char)((n >> 24) & 0xFF);
+	o[pos + 1] = (unsigned char)((n >> 16) & 0xFF);
+	o[pos + 2] = (unsigned char)((n >> 8) & 0xFF);
+	o[pos + 3] = (unsigned char)(n & 0xFF);
+	return pos + 4;
+}
+
+/* 生成一个访问单元: 关键帧 = SPS+PPS+IDR, 否则单个非 IDR NAL */
+static int au_build_(unsigned char *out, int cap, int key, int widthMbs,
+	int idx, int lenPrefix)
+{
+	const unsigned char *sps = widthMbs > 2 ? g_sps64 : g_sps32;
+	int sl = widthMbs > 2 ? g_sps64Len : g_sps32Len;
+	int o = 0, i;
+
+	if (key) {
+		if (lenPrefix) {
+			o = put_len_(out, o, sl);
+			memcpy(out + o, sps, (size_t)sl); o += sl;
+			o = put_len_(out, o, (int)sizeof(g_pps));
+			memcpy(out + o, g_pps, sizeof(g_pps)); o += (int)sizeof(g_pps);
+			o = put_len_(out, o, 49);
+			out[o++] = 0x65;
+		} else {
+			o = put_sc_(out, o);
+			memcpy(out + o, sps, (size_t)sl); o += sl;
+			o = put_sc_(out, o);
+			memcpy(out + o, g_pps, sizeof(g_pps)); o += (int)sizeof(g_pps);
+			o = put_sc_(out, o);
+			out[o++] = 0x65;
+		}
+		for (i = 0; i < 48; i++)
+			out[o++] = (unsigned char)(0x80 + ((idx * 13 + i) & 0x3F));
+	} else {
+		if (lenPrefix) {
+			o = put_len_(out, o, 49);
+			out[o++] = 0x41;
+		} else {
+			o = put_sc_(out, o);
+			out[o++] = 0x41;
+		}
+		for (i = 0; i < 48; i++)
+			out[o++] = (unsigned char)(0x80 + ((idx * 7 + i) & 0x3F));
+	}
+	(void)cap;
+	return o;
+}
+
+static void push_frames_(UiHlsServer *h, int count, int msPer, int keyEvery,
+	int idxBase, int64_t *pts, int widthMbs, int lenPrefix)
+{
+	unsigned char buf[512];
 	int i;
 
-	memset(buf, 0x5A, sizeof(buf));
 	for (i = 0; i < count; i++) {
 		UiHlsFrame f;
 		int idx = idxBase + i;
+		int key = keyEvery > 0 && (idx % keyEvery) == 0;
 
 		f.data = buf;
-		f.len = (int)sizeof(buf);
-		f.key = keyEvery > 0 && (idx % keyEvery) == 0;
+		f.len = au_build_(buf, (int)sizeof(buf), key, widthMbs, idx,
+			lenPrefix);
+		f.key = key;
 		f.ptsMs = *pts;
 		*pts += msPer;
 		if (!UiHlsServer_PushFrame(h, &f)) g_pushFail++;
 	}
+}
+
+/* ── 二进制结构查找 ─────────────────────────────────────────────────── */
+
+static int mem_find_(const char *p, int len, const char *needle, int nl)
+{
+	int i;
+
+	for (i = 0; i + nl <= len; i++)
+		if (memcmp(p + i, needle, (size_t)nl) == 0) return i;
+	return -1;
 }
 
 /* ── 用例: 参数校验 ─────────────────────────────────────────────────── */
@@ -339,14 +501,14 @@ static void test_main_http(void)
 	CHECK(g.status == 204);
 	CHECK(strcmp(g.cors, "*") == 0);
 
-	/* 第一批 61 帧: 段 0 在 pts 1980 封出 (60 帧 x 100 字节) */
-	push_frames_(h, 61, 33, 30, 0, &pts);
+	/* 第一批 61 帧: 段 0 在 pts 1980 封出 */
+	push_frames_(h, 61, 33, 30, 0, &pts, 2, 0);
 	CHECK(wait_segs_(&S, 1, 5000));
 	CHECK(g_pushFail == 0);
 	CHECK(S.errors == 0);
 	CHECK(S.lastSeq == 0);
 	CHECK(S.lastDur == 1980);
-	CHECK(S.lastBytes == 6000);
+	CHECK(S.lastBytes > 32);
 
 	CHECK(http_do_(net, NULL, url, &g, 5000));
 	CHECK(g.status == 200);
@@ -355,15 +517,62 @@ static void test_main_http(void)
 	CHECK(has_(g.body, "#EXT-X-VERSION:7"));
 	CHECK(has_(g.body, "#EXT-X-TARGETDURATION:2"));
 	CHECK(has_(g.body, "#EXT-X-MEDIA-SEQUENCE:0"));
+	CHECK(has_(g.body, "#EXT-X-MAP:URI=\"init.mp4?e=0\""));
 	CHECK(has_(g.body, "#EXTINF:1.980,"));
 	CHECK(has_(g.body, "seg0.m4s"));
 	CHECK(strcmp(g.cors, "*") == 0);
 
+	/* init.mp4: ftyp + moov + avc1/avcC (32x32) */
+	sprintf(url, "%s/init.mp4", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	CHECK(strcmp(g.ctype, "video/mp4") == 0);
+	CHECK(g.bodyLen > 200);
+	CHECK(memcmp(g.body + 4, "ftyp", 4) == 0);
+	CHECK(mem_find_(g.body, g.bodyLen, "moov", 4) > 0);
+	CHECK(mem_find_(g.body, g.bodyLen, "avc1", 4) > 0);
+	CHECK(mem_find_(g.body, g.bodyLen, "avcC", 4) > 0);
+	CHECK(mem_find_(g.body, g.bodyLen, "mvex", 4) > 0);
+
+	sprintf(url, "%s/init.mp4?e=0", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	sprintf(url, "%s/init.mp4?e=1", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 404);
+
+	/* seg0: styp + moof(tfdt v1/trun 同步标记) + mdat */
 	sprintf(url, "%s/seg0.m4s", base);
 	CHECK(http_do_(net, NULL, url, &g, 5000));
 	CHECK(g.status == 200);
-	CHECK(g.bodyLen == 6000);
+	CHECK(g.bodyLen > 100);
 	CHECK(strcmp(g.ctype, "video/mp4") == 0);
+	CHECK(memcmp(g.body + 4, "styp", 4) == 0);
+	{
+		int moof = mem_find_(g.body, g.bodyLen, "moof", 4);
+		int tfdt = mem_find_(g.body, g.bodyLen, "tfdt", 4);
+		int trun = mem_find_(g.body, g.bodyLen, "trun", 4);
+		int mdat = mem_find_(g.body, g.bodyLen, "mdat", 4);
+
+		CHECK(moof > 0);
+		CHECK(tfdt > 0);
+		CHECK(trun > 0);
+		CHECK(mdat > trun);
+		if (tfdt > 0 && tfdt + 8 <= g.bodyLen)
+			CHECK((unsigned char)g.body[tfdt + 4] == 1); /* tfdt v1 */
+		if (trun > 0 && trun + 32 <= g.bodyLen) {
+			int sc = ((unsigned char)g.body[trun + 8]) << 24 |
+				((unsigned char)g.body[trun + 9]) << 16 |
+				((unsigned char)g.body[trun + 10]) << 8 |
+				(unsigned char)g.body[trun + 11];
+			int fl = ((unsigned char)g.body[trun + 24]) << 24 |
+				((unsigned char)g.body[trun + 25]) << 16 |
+				((unsigned char)g.body[trun + 26]) << 8 |
+				(unsigned char)g.body[trun + 27];
+			CHECK(sc == 60);          /* 段 0 共 60 个样本 */
+			CHECK(fl == 0x02000000);  /* 首样本同步标记 */
+		}
+	}
 
 	sprintf(url, "%s/index.m3u8", base);
 	CHECK(http_do_(net, "HEAD", url, &g, 5000));
@@ -374,12 +583,12 @@ static void test_main_http(void)
 	UiHlsServer_Stats(h, &st);
 	CHECK(st.segSeq == 0);
 	CHECK(st.segLive == 1);
-	CHECK(st.segBytes == 6000);
+	CHECK(st.segBytes > 0);
 	CHECK(st.framesIn == 61);
 	CHECK(st.framesDrop == 0);
 
 	/* 第二批 360 帧: 累计 7 段, 淘汰 seg0, 窗口内 3..6 */
-	push_frames_(h, 360, 33, 30, 61, &pts);
+	push_frames_(h, 360, 33, 30, 61, &pts, 2, 0);
 	CHECK(wait_segs_(&S, 7, 8000));
 	CHECK(S.lastSeq == 6);
 	CHECK(g_pushFail == 0);
@@ -397,12 +606,13 @@ static void test_main_http(void)
 	sprintf(url, "%s/seg6.m4s", base);
 	CHECK(http_do_(net, NULL, url, &g, 5000));
 	CHECK(g.status == 200);
-	CHECK(g.bodyLen == 6000);
+	CHECK(g.bodyLen > 0);
+	CHECK(memcmp(g.body + 4, "styp", 4) == 0);
 
 	UiHlsServer_Stats(h, &st);
 	CHECK(st.segSeq == 6);
 	CHECK(st.segLive == 6);
-	CHECK(st.segBytes == 36000);
+	CHECK(st.segBytes > 0);
 	CHECK(st.framesIn == 421);
 	CHECK(st.framesDrop == 0);
 
@@ -568,7 +778,7 @@ typedef struct PushJob {
 static DWORD WINAPI push_thread_(LPVOID p)
 {
 	PushJob *j = (PushJob *)p;
-	push_frames_(j->h, 300, 33, 10, j->idxBase, &j->pts);
+	push_frames_(j->h, 300, 33, 10, j->idxBase, &j->pts, 2, 0);
 	return 0;
 }
 
@@ -623,6 +833,167 @@ static void test_concurrent_push(void)
 	UiNet_Destroy(net);
 }
 
+/* ── 用例: 参数集变化 (epoch 切换) ──────────────────────────────────── */
+
+static void test_epoch_change(void)
+{
+	UiNet *net;
+	UiHlsServer *h;
+	UiHlsConfig cfg;
+	Sink S;
+	Grab g;
+	char base[256], url[320];
+	int64_t pts = 0;
+
+	memset(&S, 0, sizeof(S));
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.port = 0;
+	cfg.path = "/live";
+	cfg.segSeconds = 1;
+	cfg.segCount = 4;
+
+	net = UiNet_Create(NULL);
+	CHECK(net != NULL);
+	if (!net) return;
+	h = UiHlsServer_Create(net, &cfg, &kCb, &S);
+	CHECK(h != NULL);
+	if (!h) { UiNet_Destroy(net); return; }
+	sprintf(base, "http://127.0.0.1:%d/live", (int)S.port);
+
+	/* epoch 0 (32x32): 段 0 */
+	push_frames_(h, 61, 33, 30, 0, &pts, 2, 0);
+	CHECK(wait_segs_(&S, 1, 5000));
+	CHECK(S.errors == 0);
+
+	/* 换 64x32 SPS: 首个新关键帧起 epoch 1, 旧段与旧分片清空 */
+	push_frames_(h, 91, 33, 30, 61, &pts, 4, 0);
+	CHECK(wait_segs_(&S, 2, 8000));
+	CHECK(S.errors == 0);
+
+	sprintf(url, "%s/index.m3u8", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	CHECK(has_(g.body, "#EXT-X-MAP:URI=\"init.mp4?e=1\""));
+	CHECK(has_(g.body, "#EXT-X-MEDIA-SEQUENCE:1"));
+	CHECK(has_(g.body, "seg1.m4s"));
+	CHECK(!has_(g.body, "seg0.m4s"));
+
+	sprintf(url, "%s/seg0.m4s", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 404);
+	sprintf(url, "%s/init.mp4?e=0", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 404);
+	sprintf(url, "%s/init.mp4?e=1", base);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	CHECK(memcmp(g.body + 4, "ftyp", 4) == 0);
+
+	UiHlsServer_Destroy(h);
+	UiNet_Destroy(net);
+}
+
+/* ── 用例: 4 字节长度前缀输入 ───────────────────────────────────────── */
+
+static void test_lenprefixed(void)
+{
+	UiNet *net;
+	UiHlsServer *h;
+	UiHlsConfig cfg;
+	Sink S;
+	Grab g;
+	char url[320];
+	int64_t pts = 0;
+
+	memset(&S, 0, sizeof(S));
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.port = 0;
+	cfg.path = "/live";
+	cfg.segSeconds = 1;
+	cfg.segCount = 4;
+
+	net = UiNet_Create(NULL);
+	CHECK(net != NULL);
+	if (!net) return;
+	h = UiHlsServer_Create(net, &cfg, &kCb, &S);
+	CHECK(h != NULL);
+	if (!h) { UiNet_Destroy(net); return; }
+
+	push_frames_(h, 61, 33, 30, 0, &pts, 2, 1);
+	CHECK(wait_segs_(&S, 1, 5000));
+	CHECK(S.errors == 0);
+
+	sprintf(url, "http://127.0.0.1:%d/live/index.m3u8", (int)S.port);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	sprintf(url, "http://127.0.0.1:%d/live/seg0.m4s", (int)S.port);
+	CHECK(http_do_(net, NULL, url, &g, 5000));
+	CHECK(g.status == 200);
+	CHECK(memcmp(g.body + 4, "styp", 4) == 0);
+
+	UiHlsServer_Destroy(h);
+	UiNet_Destroy(net);
+}
+
+/* ── 用例: 坏帧丢弃与一次性错误 ─────────────────────────────────────── */
+
+static void test_bad_frame(void)
+{
+	UiNet *net;
+	UiHlsServer *h;
+	UiHlsConfig cfg;
+	UiHlsStats st;
+	Sink S;
+	unsigned char junk[100];
+	UiHlsFrame f;
+	int64_t pts = 0;
+	int i;
+
+	memset(&S, 0, sizeof(S));
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.port = 0;
+	cfg.path = "/live";
+	cfg.segSeconds = 1;
+	cfg.segCount = 4;
+
+	net = UiNet_Create(NULL);
+	CHECK(net != NULL);
+	if (!net) return;
+	h = UiHlsServer_Create(net, &cfg, &kCb, &S);
+	CHECK(h != NULL);
+	if (!h) { UiNet_Destroy(net); return; }
+
+	memset(junk, 0x5A, sizeof(junk));
+	f.data = junk;
+	f.len = (int)sizeof(junk);
+	f.key = 1;
+	for (i = 0; i < 3; i++) {
+		f.ptsMs = pts;
+		pts += 33;
+		CHECK(UiHlsServer_PushFrame(h, &f) == 1);
+	}
+	for (i = 0; i < 40 && S.errors == 0; i++) pump_ms_(50);
+	CHECK(S.errors == 1);
+	CHECK(S.errCode == UI_HLS_E_FRAME);
+
+	f.ptsMs = pts;
+	pts += 33;
+	CHECK(UiHlsServer_PushFrame(h, &f) == 1);
+	pump_ms_(150);
+	CHECK(S.errors == 1);          /* 只报一次 */
+
+	/* 之后正常码流仍可起播 */
+	push_frames_(h, 61, 33, 30, 0, &pts, 2, 0);
+	CHECK(wait_segs_(&S, 1, 5000));
+	CHECK(S.errors == 1);
+	UiHlsServer_Stats(h, &st);
+	CHECK(st.framesIn == 61);
+	CHECK(st.framesDrop >= 4);
+
+	UiHlsServer_Destroy(h);
+	UiNet_Destroy(net);
+}
+
 /* ── 入口 ───────────────────────────────────────────────────────────── */
 
 void __stdcall startup(void)
@@ -630,12 +1001,16 @@ void __stdcall startup(void)
 	char line[160];
 
 	Log_Init();
-	out_("cui hls test (M1)\n");
+	init_stream_();
+	out_("cui hls test (M2)\n");
 
 	test_bad_create();
 	test_main_http();
 	test_keepalive_idle();
 	test_concurrent_push();
+	test_epoch_change();
+	test_lenprefixed();
+	test_bad_frame();
 
 	sprintf(line, "hls test: %d passed, %d failed\n", g_pass, g_fail);
 	out_(line);

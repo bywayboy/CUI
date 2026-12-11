@@ -13,6 +13,7 @@
  * 把本对象钉进可执行文件 (首个 Create 时填充 vtable)。
  */
 #include "net/net_internal.h"
+#include "net/net_hls_mux.h"
 #include "log.h"
 
 void *malloc(size_t sz);
@@ -64,12 +65,13 @@ struct NetHls {
 	int64_t nextSeq;
 	int64_t targetDurMs;
 
-	/* 当前段 */
-	NetBuf cur;
+	/* 当前段 (段数据在 mux 内累积) */
+	HlsMux *mux;
 	int64_t curStartMs;
 	int64_t lastPtsMs;
 	int curFrames;                /* 0 = 当前段为空 */
 	int started;                  /* 已见到首个关键帧 */
+	int frameErr;                 /* 已发过一次 UI_HLS_E_FRAME */
 	int curCap;                   /* 单段字节硬上限 */
 
 	int64_t framesIn;
@@ -126,9 +128,12 @@ static void hls_cfg_free_(UiHlsConfig *c)
 	if (c->bindHost) free((void *)c->bindHost);
 	if (c->path) free((void *)c->path);
 	if (c->extraHeaders) free((void *)c->extraHeaders);
+	if (c->page) free((void *)c->page);
 	c->bindHost = NULL;
 	c->path = NULL;
 	c->extraHeaders = NULL;
+	c->page = NULL;
+	c->pageLen = 0;
 }
 
 static void hls_install_(void)
@@ -593,17 +598,40 @@ static void hls_evict_(NetHls *s)
 		hls_seg_unlink_head_(s);
 }
 
+static void hls_clear_segs_(NetHls *s)
+{
+	while (s->segsHead) hls_seg_unlink_head_(s);
+	s->targetDurMs = 0;
+}
+
+static void hls_frame_err_(NetHls *s)
+{
+	if (!s || s->frameErr) return;
+	s->frameErr = 1;
+	hls_emit_error_id_(s->io, s->id, UI_HLS_E_FRAME, "frame parse failed");
+}
+
 static void hls_close_seg_(NetHls *s, int64_t endPts)
 {
 	NetHlsSeg *seg;
+	NetBuf b;
 	int dur;
 
-	if (!s || s->cur.len <= 0 || s->curFrames <= 0) return;
+	if (!s || !s->mux || s->curFrames <= 0) return;
+	NetBuf_Init(&b);
+	if (!HlsMux_EndSeg(s->mux, endPts, (uint32_t)s->nextSeq, &b) ||
+	    b.len <= 0) {
+		NetBuf_Free(&b);
+		HlsMux_ResetSeg(s->mux);
+		s->curFrames = 0;
+		s->framesDrop++;
+		return;
+	}
 	dur = (int)(endPts - s->curStartMs);
 	if (dur < 1) dur = 1;
-	seg = (NetHlsSeg *)malloc(sizeof(NetHlsSeg) + (size_t)s->cur.len);
+	seg = (NetHlsSeg *)malloc(sizeof(NetHlsSeg) + (size_t)b.len);
 	if (!seg) {
-		NetBuf_Clear(&s->cur);
+		NetBuf_Free(&b);
 		s->curFrames = 0;
 		s->framesDrop++;
 		return;
@@ -611,9 +639,10 @@ static void hls_close_seg_(NetHls *s, int64_t endPts)
 	seg->seq = s->nextSeq++;
 	seg->ptsMs = s->curStartMs;
 	seg->durMs = dur;
-	seg->bytes = s->cur.len;
+	seg->bytes = b.len;
 	seg->next = NULL;
-	memcpy(seg + 1, s->cur.p, (size_t)s->cur.len);
+	memcpy(seg + 1, b.p, (size_t)b.len);
+	NetBuf_Free(&b);
 	if (s->segsTail) s->segsTail->next = seg;
 	else s->segsHead = seg;
 	s->segsTail = seg;
@@ -621,7 +650,6 @@ static void hls_close_seg_(NetHls *s, int64_t endPts)
 	s->segBytes += seg->bytes;
 	if (dur > s->targetDurMs) s->targetDurMs = dur;
 
-	NetBuf_Clear(&s->cur);
 	s->curFrames = 0;
 	hls_evict_(s);
 	hls_emit_segment_(s, seg);
@@ -635,14 +663,39 @@ static void hls_on_frame_(NetHls *s, NetHlsPush *p)
 	int64_t pts;
 	int64_t segMs;
 
-	if (!s || !p || p->len <= 0) return;
+	if (!s || !p || p->len <= 0 || !s->mux) return;
 	pts = p->ptsMs >= 0 ? p->ptsMs : (int64_t)Net_NowMs();
 	if (s->started && pts <= s->lastPtsMs) pts = s->lastPtsMs + 1;
 
 	if (!s->started) {
+		int obs;
 		if (!p->key) { s->framesDrop++; return; }
+		obs = HlsMux_Observe(s->mux, p->data, p->len);
+		if (obs == HLS_MUX_BAD || obs == HLS_MUX_NO_PARAM ||
+		    !HlsMux_Ready(s->mux)) {
+			s->framesDrop++;
+			hls_frame_err_(s);
+			return;
+		}
 		s->started = 1;
 		s->curStartMs = pts;
+	} else if (p->key) {
+		int obs = HlsMux_Observe(s->mux, p->data, p->len);
+		if (obs == HLS_MUX_BAD) {
+			s->framesDrop++;
+			hls_frame_err_(s);
+			return;
+		}
+		if (obs == HLS_MUX_CHANGED) {
+			/* 参数集变化: 丢弃未完成段与旧 epoch 的分片,
+			   播放列表切到新 init (epoch+1) */
+			HlsMux_ResetSeg(s->mux);
+			s->curFrames = 0;
+			hls_clear_segs_(s);
+			if (s->cfg.trace)
+				Log_Write("[hls] %llu param change -> epoch %d",
+					s->id, HlsMux_Epoch(s->mux));
+		}
 	}
 
 	/* 关键帧且当前段已够长: 在此封段 (新帧归下一段) */
@@ -650,18 +703,22 @@ static void hls_on_frame_(NetHls *s, NetHlsPush *p)
 	if (p->key && s->curFrames > 0 && pts - s->curStartMs >= segMs)
 		hls_close_seg_(s, pts);
 
-	if (s->curFrames == 0) s->curStartMs = pts;
-
-	/* 单段硬上限: 防止无关键帧的流无限增长 */
-	if (s->cur.len + p->len > s->curCap) {
+	if (s->curFrames == 0) {
+		if (p->len > s->curCap) { s->framesDrop++; return; }
+		s->curStartMs = pts;
+		if (!HlsMux_BeginSeg(s->mux, pts)) { s->framesDrop++; return; }
+	} else if (HlsMux_SegBytes(s->mux) + p->len > s->curCap) {
+		/* 单段硬上限: 防止无关键帧的流无限增长 */
 		if (!p->key) { s->framesDrop++; return; }
 		hls_close_seg_(s, pts);
-		if (s->curFrames == 0) s->curStartMs = pts;
 		if (p->len > s->curCap) { s->framesDrop++; return; }
+		s->curStartMs = pts;
+		if (!HlsMux_BeginSeg(s->mux, pts)) { s->framesDrop++; return; }
 	}
 
-	if (!NetBuf_Append(&s->cur, p->data, (size_t)p->len)) {
+	if (!HlsMux_AddAu(s->mux, p->data, p->len, pts, p->key)) {
 		s->framesDrop++;
+		hls_frame_err_(s);
 		return;
 	}
 	s->curFrames++;
@@ -694,6 +751,9 @@ static int hls_build_playlist_(NetHls *s, NetBuf *b)
 	NetBuf_AppendStr(b, "#EXT-X-VERSION:7\r\n");
 	NetBuf_AppendFmt(b, "#EXT-X-TARGETDURATION:%d\r\n", targetSec);
 	NetBuf_AppendFmt(b, "#EXT-X-MEDIA-SEQUENCE:%lld\r\n", (long long)seg->seq);
+	if (HlsMux_Ready(s->mux))
+		NetBuf_AppendFmt(b, "#EXT-X-MAP:URI=\"init.mp4?e=%d\"\r\n",
+			HlsMux_Epoch(s->mux));
 	NetBuf_AppendStr(b, "#EXT-X-INDEPENDENT-SEGMENTS\r\n");
 	for (; seg; seg = seg->next) {
 		NetBuf_AppendFmt(b, "#EXTINF:%d.%03d,\r\nseg%lld.m4s\r\n",
@@ -719,6 +779,27 @@ static int hls_parse_seg_name_(const char *rest, int64_t *seq)
 	if (strcmp(q, ".m4s") != 0) return 0;
 	*seq = v;
 	return 1;
+}
+
+/* 从 query 中取 e=N; 1=有值 */
+static int hls_query_epoch_(const char *target, int *epoch)
+{
+	const char *q;
+
+	for (q = target; q && *q; q++) {
+		if ((*q == '?' || *q == '&') && q[1] == 'e' && q[2] == '=') {
+			const char *v = q + 3;
+			int n = 0, val = 0;
+			while (*v >= '0' && *v <= '9' && n < 9) {
+				val = val * 10 + (*v - '0');
+				v++;
+				n++;
+			}
+			if (n > 0) { *epoch = val; return 1; }
+			return 0;
+		}
+	}
+	return 0;
 }
 
 static void hls_route_(NetHlsConn *c, const char *method, const char *target,
@@ -748,6 +829,13 @@ static void hls_route_(NetHlsConn *c, const char *method, const char *target,
 	}
 	headOnly = strcmp(method, "HEAD") == 0;
 
+	if (s->cfg.page && s->cfg.pageLen > 0 &&
+	    (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
+		hls_reply_(c, 200, "text/html; charset=utf-8", "no-cache", NULL,
+			s->cfg.page, s->cfg.pageLen, headOnly, keepAlive);
+		goto done;
+	}
+
 	bl = (int)strlen(base);
 	if (bl <= 0 || strncmp(path, base, (size_t)bl) != 0) {
 		hls_reply_(c, 404, "text/plain", NULL, NULL, "not found\n", 10,
@@ -774,9 +862,21 @@ static void hls_route_(NetHlsConn *c, const char *method, const char *target,
 			}
 			NetBuf_Free(&b);
 		} else if (strcmp(rest, "/init.mp4") == 0) {
-			/* M1 暂无封装器: 初始化段尚不存在 */
-			hls_reply_(c, 404, "text/plain", NULL, NULL, "not found\n", 10,
-				headOnly, keepAlive);
+			int initLen = 0;
+			int qe = -1;
+			const void *init = HlsMux_Ready(s->mux)
+				? HlsMux_InitData(s->mux, &initLen) : NULL;
+			if (init && initLen > 0 &&
+			    (!hls_query_epoch_(target, &qe) ||
+			     qe == HlsMux_Epoch(s->mux))) {
+				hls_reply_(c, 200, "video/mp4",
+					"public, max-age=31536000, immutable", NULL,
+					(const char *)init, initLen, headOnly,
+					keepAlive);
+			} else {
+				hls_reply_(c, 404, "text/plain", NULL, NULL,
+					"not found\n", 10, headOnly, keepAlive);
+			}
 		} else if (strncmp(rest, "/seg", 4) == 0) {
 			int64_t seq = 0;
 			NetHlsSeg *seg;
@@ -1092,7 +1192,8 @@ static void hls_free_(NetHls *srv)
 		closesocket(srv->listenSock);
 		srv->listenSock = INVALID_SOCKET;
 	}
-	NetBuf_Free(&srv->cur);
+	HlsMux_Free(srv->mux);
+	srv->mux = NULL;
 	seg = srv->segsHead;
 	while (seg) {
 		NetHlsSeg *n = seg->next;
@@ -1167,7 +1268,11 @@ static void hls_start_(NetIo *io, NetHlsStart *st)
 	free(st);
 	srv->listenSock = INVALID_SOCKET;
 	srv->state = NET_HLS_ST_STARTING;
-	NetBuf_Init(&srv->cur);
+	srv->mux = HlsMux_Create();
+	if (!srv->mux) {
+		hls_start_fail_(srv, UI_HLS_E_MEM, "mux alloc failed");
+		return;
+	}
 
 	cap = srv->cfg.retentionBytes / 4;
 	if (cap < 8 * 1024 * 1024) cap = 8 * 1024 * 1024;
@@ -1540,7 +1645,7 @@ void net_hls_free_all(NetIo *io)
 			free(c);
 			c = cn;
 		}
-		NetBuf_Free(&srv->cur);
+		HlsMux_Free(srv->mux);
 		seg = srv->segsHead;
 		while (seg) {
 			NetHlsSeg *sn = seg->next;
@@ -1588,7 +1693,9 @@ int net_hls_gui_dispatch(UiNet *net, NetEv *ev)
 	case NET_EV_HLS_ERROR:
 		if (h) {
 			h->error = ev->code;
-			h->state = UI_HLS_ERROR;
+			/* 帧解析失败可恢复: 不改变服务状态, 后续帧继续 */
+			if (ev->code != UI_HLS_E_FRAME)
+				h->state = UI_HLS_ERROR;
 			if (!h->closed && h->cb.error)
 				h->cb.error(h->user, ev->code, ev->reason);
 			if (h->ready) SetEvent(h->ready);
@@ -1672,6 +1779,16 @@ static void hls_cfg_normalize_(UiHlsConfig *c, const UiHlsConfig *in)
 	c->idleTimeoutMs = in->idleTimeoutMs;
 	if (c->idleTimeoutMs <= 0) c->idleTimeoutMs = 30000;
 	c->extraHeaders = hls_dupstr_(in->extraHeaders);
+	if (in->page) {
+		int n = in->pageLen > 0 ? in->pageLen : (int)strlen(in->page);
+		char *q = (char *)malloc((size_t)n + 1);
+		if (q) {
+			memcpy(q, in->page, (size_t)n);
+			q[n] = '\0';
+			c->page = q;
+			c->pageLen = n;
+		}
+	}
 	c->trace = in->trace;
 }
 

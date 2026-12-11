@@ -27,6 +27,10 @@ cui_target(cui_nav        WIN32 "cui" "${CUI_ROOT}/samples/nav.c;${APP_ICON_RES}
 cui_target(cui_pagination WIN32 "cui" "${CUI_ROOT}/samples/pagination.c;${APP_ICON_RES}" "")
 cui_target(cui_grid       WIN32 "cui" "${CUI_ROOT}/samples/grid.c;${APP_ICON_RES}"      "")
 
+# DXGI 录屏 + NVENC + HLS 直播; nvEncodeAPI.h 走 third_party/nvenc, 动态加载 DLL
+cui_target(cui_hls_live WIN32 "cui"
+  "${CUI_ROOT}/samples/hls_live.c;${APP_ICON_RES}" "dxguid")
+
 cui_target(cui_zipres WIN32 "cui"
   "${CUI_ROOT}/samples/zipres.c;${APP_RES_RES}" "")
 
