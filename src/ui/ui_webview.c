@@ -1694,6 +1694,15 @@ int UiWebView_Input(UiWebView *wv, UiContext *ui, UINT msg,
 		wv->tracking = 0;
 		return 0;
 	}
+	/* 宿主窗口整体平移时控件 rc 不变, Bounds 不会重设; 必须显式通知
+	 * WebView2 parent 已移动, 否则承载 visual 的内部 HWND 留在旧位置
+	 * 继续命中测试, 导致窗口移开后原位置点不动/右键无响应。
+	 * 该接口属于 ICoreWebView2Controller, 不依赖 comp, 窗口模式同样需要,
+	 * 故放在 comp/windowed 门控之前。 */
+	if (msg == WM_MOVE && wv->controller) {
+		wv->controller->lpVtbl->NotifyParentWindowPositionChanged(wv->controller);
+		return 0;
+	}
 	if (!ui || !wv->comp || !wv->controller || wv->windowed)
 		return 0;
 	if (msg == WM_SETCURSOR) {
