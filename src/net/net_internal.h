@@ -18,6 +18,7 @@
 #include "net/ui_udp.h"
 #include "net/ui_file.h"
 #include "net/ui_etw.h"
+#include "net/ui_hls.h"
 #include <mswsock.h>
 #include <security.h>
 #include <schannel.h>
@@ -96,11 +97,17 @@ enum {
 	NET_CMD_FILE_LAST = NET_CMD_FILE_WATCH,
 	NET_CMD_ETW_OPEN,
 	NET_CMD_ETW_CLOSE,
-	NET_CMD_ETW_LAST = NET_CMD_ETW_CLOSE
+	NET_CMD_ETW_LAST = NET_CMD_ETW_CLOSE,
+	NET_CMD_HLS_START,
+	NET_CMD_HLS_STOP,
+	NET_CMD_HLS_PUSH,
+	NET_CMD_HLS_STATS,
+	NET_CMD_HLS_LAST = NET_CMD_HLS_STATS
 };
 
 #define NET_CMD_FILE_FIRST NET_CMD_FILE_OPEN
 #define NET_CMD_ETW_FIRST NET_CMD_ETW_OPEN
+#define NET_CMD_HLS_FIRST NET_CMD_HLS_START
 
 enum {
 	NET_EV_HTTP_DONE = 1,
@@ -133,11 +140,20 @@ enum {
 	NET_EV_ETW_OPENED,
 	NET_EV_ETW_PROC,
 	NET_EV_ETW_ERROR,
-	NET_EV_ETW_LAST = NET_EV_ETW_ERROR
+	NET_EV_ETW_LAST = NET_EV_ETW_ERROR,
+	NET_EV_HLS_LISTENING,
+	NET_EV_HLS_ERROR,
+	NET_EV_HLS_CLIENT_OPEN,
+	NET_EV_HLS_CLIENT_CLOSE,
+	NET_EV_HLS_SEGMENT,
+	NET_EV_HLS_STATS,
+	NET_EV_HLS_STOPPED,
+	NET_EV_HLS_LAST = NET_EV_HLS_STOPPED
 };
 
 #define NET_EV_FILE_FIRST NET_EV_FILE_OPENED
 #define NET_EV_ETW_FIRST NET_EV_ETW_OPENED
+#define NET_EV_HLS_FIRST NET_EV_HLS_LISTENING
 
 /* 服务端定时器按 ownerKind 区分, 编号可与客户端重叠 */
 enum {
@@ -146,6 +162,12 @@ enum {
 	NET_T_SRV_IDLE,
 	NET_T_SRV_CLOSE,
 	NET_T_SRV_MAX
+};
+
+/* HLS 连接定时器 (ownerKind = NET_TIMER_HLS) */
+enum {
+	NET_T_HLS_IDLE = 1,
+	NET_T_HLS_MAX
 };
 
 enum {
@@ -176,6 +198,8 @@ typedef struct NetUdpPeer NetUdpPeer;
 typedef struct NetFile NetFile;
 typedef struct NetFileWatch NetFileWatch;
 typedef struct NetEtw NetEtw;
+typedef struct NetHls NetHls;
+typedef struct NetHlsConn NetHlsConn;
 
 /* ── 命令 (GUI -> IO, 堆节点) ─────────────────────────────────────── */
 typedef struct NetHttpReq {
@@ -230,6 +254,29 @@ typedef struct NetSrvStop {
 	uint64_t id;
 	HANDLE done;
 } NetSrvStop;
+
+typedef struct NetHlsStart {
+	uint64_t id;
+	UiHlsConfig cfg;         /* 字符串均为本结构拥有的副本 */
+} NetHlsStart;
+
+typedef struct NetHlsPush {
+	uint64_t srvId;
+	int key;
+	int64_t ptsMs;           /* -1 = 用接收时刻 */
+	int len;
+	char data[1];
+} NetHlsPush;
+
+typedef struct NetHlsStop {
+	uint64_t id;
+	HANDLE done;
+} NetHlsStop;
+
+typedef struct NetHlsStatsCmd {
+	uint64_t id;
+	HANDLE done;
+} NetHlsStatsCmd;
 
 typedef struct NetUdpOpen {
 	char *host;
@@ -309,11 +356,30 @@ typedef struct NetEv {
 	HANDLE done;         /* SENTINEL / SRV_STOPPED */
 } NetEv;
 
+/* HLS 事件载荷 (ev->p, 由 net_ev_free 释放) */
+typedef struct NetHlsEvOpen {
+	char peer[64];
+	char path[NET_URL_MAX];
+} NetHlsEvOpen;
+
+typedef struct NetHlsEvSeg {
+	int64_t seq;
+	int durMs;
+	int bytes;
+	int live;
+	int64_t totalBytes;
+} NetHlsEvSeg;
+
+typedef struct NetHlsEvStats {
+	UiHlsStats st;
+} NetHlsEvStats;
+
 /* ── 定时器 ───────────────────────────────────────────────────────── */
 enum {
 	NET_TIMER_CONN = 1,
 	NET_TIMER_SRV,
-	NET_TIMER_PEER
+	NET_TIMER_PEER,
+	NET_TIMER_HLS
 };
 
 typedef struct NetTimer {
@@ -322,6 +388,7 @@ typedef struct NetTimer {
 	NetConn *conn;
 	NetSrvConn *sconn;
 	NetUdpPeer *upeer;
+	NetHlsConn *hconn;
 	int kind;
 } NetTimer;
 
@@ -344,19 +411,25 @@ enum {
 	NET_OP_FILE_NOTIFY,
 	NET_OP_FILE_LAST = NET_OP_FILE_NOTIFY,
 	NET_OP_ETW_EVENT,
-	NET_OP_ETW_LAST = NET_OP_ETW_EVENT
+	NET_OP_ETW_LAST = NET_OP_ETW_EVENT,
+	NET_OP_HLS_ACCEPT,
+	NET_OP_HLS_RECV,
+	NET_OP_HLS_SEND,
+	NET_OP_HLS_LAST = NET_OP_HLS_SEND
 };
 
-/* UDP/FILE/ETW op kind 必须排在 NET_OP_SRV_* 之后: 完成派发按区间判定 */
+/* UDP/FILE/ETW/HLS op kind 必须排在 NET_OP_SRV_* 之后: 完成派发按区间判定 */
 #define NET_OP_UDP_FIRST NET_OP_UDP_RECV
 #define NET_OP_FILE_FIRST NET_OP_FILE_READ
 #define NET_OP_ETW_FIRST NET_OP_ETW_EVENT
+#define NET_OP_HLS_FIRST NET_OP_HLS_ACCEPT
 
 /* ── 完成操作 ─────────────────────────────────────────────────────── */
 typedef struct NetOp {
 	OVERLAPPED ov;       /* 必须首成员 */
 	NetConn *conn;
 	NetSrvConn *srvConn; /* 服务端 recv/send */
+	NetHlsConn *hconn;   /* HLS 连接 recv/send */
 	NetUdpSrv *usrv;     /* UDP 服务端 */
 	NetFile *file;       /* 文件读 */
 	NetFileWatch *fwatch;/* 目录通知 */
@@ -521,6 +594,41 @@ struct NetSrvConn {
 	NetSrvConn *next;
 };
 
+/* ── HLS: 每连接 HTTP 状态 ─────────────────────────────────────────── */
+struct NetHlsConn {
+	NetHls *srv;
+	SOCKET s;
+	uint64_t id;
+	int state;                  /* NET_HLS_C_* */
+	int dead;
+	int refs;
+	int rxPending;
+	int sending;
+	int closeAfterSend;
+	int opened;                 /* 已发出 CLIENT_OPEN */
+	int emittedClose;
+	ULONGLONG lastRecv;
+	NetBuf in;                  /* 请求字节累积 */
+	NetBuf out;                 /* 待发送 */
+	NetBuf tx;                  /* 正在发送 */
+	char peer[64];
+	NetTimer *timers[NET_T_HLS_MAX];
+	NetHlsConn *next;
+};
+
+enum {
+	NET_HLS_C_REQ = 1,
+	NET_HLS_C_CLOSING,
+	NET_HLS_C_DEAD
+};
+
+enum {
+	NET_HLS_ST_STARTING = 1,
+	NET_HLS_ST_LISTENING,
+	NET_HLS_ST_STOPPING,
+	NET_HLS_ST_STOPPED
+};
+
 /* ── UDP ────────────────────────────────────────────────────────────── */
 
 /* 客户端会话, 挂在 kind=NET_K_UDP 的 NetConn 上 (复用 DNS/定时器/注册表) */
@@ -642,6 +750,7 @@ struct NetIo {
 	NetFile *files;              /* 文件句柄 (IO 线程) */
 	NetFileWatch *watches;       /* 目录监控 (IO 线程, 按目录共享) */
 	NetEtw *etw;                 /* ETW 会话 (IO 线程, 全进程唯一) */
+	NetHls *hlsServers;          /* HLS 服务端 (IO 线程) */
 	/* DNS */
 	struct NetDnsCache *dnsCache;
 	SOCKADDR_STORAGE dnsServers[8];
@@ -738,6 +847,25 @@ typedef struct UiEtwH {
 	struct UiEtwH *next;
 } UiEtwH;
 
+typedef struct UiHlsH {
+	uint64_t id;
+	UiNet *net;
+	UiHlsCallbacks cb;
+	void *user;
+	volatile LONG closed;    /* Destroy 后 PushFrame 拒绝 */
+	volatile LONG refs;      /* 在途 PushFrame 数 */
+	int state;               /* UI_HLS_* */
+	int error;
+	int port;
+	int clients;
+	HANDLE ready;
+	char path[128];          /* 配置副本 (URL 拼接) */
+	char bindHost[64];
+	char url[320];
+	UiHlsStats stats;
+	struct UiHlsH *next;
+} UiHlsH;
+
 typedef struct UiUdpSrvH {
 	uint64_t id;
 	UiNet *net;
@@ -771,6 +899,7 @@ struct UiNet {
 	UiUdpSrvH *udpSrvList;
 	UiFileH *fileList;
 	UiEtwH *etwList;
+	UiHlsH *hlsList;
 	/* stats (GUI 读) */
 	volatile LONG64 evCount;
 };
@@ -958,6 +1087,22 @@ typedef struct NetEtwVtbl {
 } NetEtwVtbl;
 
 extern NetEtwVtbl g_netEtw;
+
+/* ── HLS (net_hls.c) ────────────────────────────────────────────────── */
+/* 与 UDP/File/ETW 相同的弱注册表; 未使用 UiHlsServer_* 的程序不会
+   把 net_hls.obj 钉进可执行文件。 */
+typedef struct NetHlsVtbl {
+	void (*on_cmd)(NetIo *io, NetCmd *c);
+	void (*cmd_free)(NetCmd *c);
+	void (*on_completion)(NetIo *io, NetOp *op, DWORD bytes, DWORD st);
+	void (*cleanup_op)(NetOp *op);
+	void (*cancel_all)(NetIo *io);
+	void (*free_all)(NetIo *io);
+	int  (*gui_dispatch)(UiNet *net, NetEv *ev);
+	void (*conn_timer_fire)(NetHlsConn *c, int kind);
+} NetHlsVtbl;
+
+extern NetHlsVtbl g_netHls;
 
 /* ── 事件构造 ─────────────────────────────────────────────────────── */
 void net_emit_http(NetIo *io, uint64_t id, NetHttpResult *r);

@@ -52,6 +52,9 @@ NetFileVtbl g_netFile;
 /* ETW 弱注册表: 由 net_etw.c 在首个 UiEtw_Open 时填充。 */
 NetEtwVtbl g_netEtw;
 
+/* HLS 弱注册表: 由 net_hls.c 在首个 UiHlsServer_Create 时填充。 */
+NetHlsVtbl g_netHls;
+
 static char *dupstr_(const char *s)
 {
 	char *p;
@@ -102,6 +105,8 @@ void net_ev_free(NetEv *ev)
 		free(ev->p);             /* NetFileMsg / NetFileChange; ERROR 时 p=NULL */
 	} else if (ev->type >= NET_EV_ETW_FIRST && ev->type <= NET_EV_ETW_LAST) {
 		free(ev->p);             /* NetEtwPkt; OPENED/ERROR 时 p=NULL */
+	} else if (ev->type >= NET_EV_HLS_FIRST && ev->type <= NET_EV_HLS_LAST) {
+		free(ev->p);             /* OPEN/SEGMENT/STATS 载荷; 其余 p=NULL */
 	} else if (ev->type == NET_EV_SRV_OPEN) {
 		NetSrvOpen *o = (NetSrvOpen *)ev->p;
 		if (o) {
@@ -244,6 +249,8 @@ static void cmd_free_(NetCmd *c)
 		if (g_netFile.cmd_free) g_netFile.cmd_free(c);
 	} else if (c->type >= NET_CMD_ETW_FIRST && c->type <= NET_CMD_ETW_LAST) {
 		if (g_netEtw.cmd_free) g_netEtw.cmd_free(c);
+	} else if (c->type >= NET_CMD_HLS_FIRST && c->type <= NET_CMD_HLS_LAST) {
+		if (g_netHls.cmd_free) g_netHls.cmd_free(c);
 	}
 	free(c);
 }
@@ -575,6 +582,11 @@ static void io_timer_fire(NetIo *io, NetTimer *t)
 			net_srv_conn_timer_fire(t->sconn, t->kind);
 		return;
 	}
+	if (t->ownerKind == NET_TIMER_HLS) {
+		if (t->hconn && !t->hconn->dead && g_netHls.conn_timer_fire)
+			g_netHls.conn_timer_fire(t->hconn, t->kind);
+		return;
+	}
 	conn = t->conn;
 	if (!conn || conn->dead) return;
 	net_conn_addref(conn);       /* 处理期间连接可能被关闭/释放 */
@@ -635,6 +647,10 @@ static void io_run_timers(NetIo *io)
 			if (t->sconn && t->kind >= 1 && t->kind < NET_T_SRV_MAX &&
 			    t->sconn->timers[t->kind] == t)
 				t->sconn->timers[t->kind] = NULL;
+		} else if (t->ownerKind == NET_TIMER_HLS) {
+			if (t->hconn && t->kind >= 1 && t->kind < NET_T_HLS_MAX &&
+			    t->hconn->timers[t->kind] == t)
+				t->hconn->timers[t->kind] = NULL;
 		} else if (t->conn && t->kind >= 1 &&
 		    t->kind < (int)(sizeof(t->conn->timers) / sizeof(t->conn->timers[0])) &&
 		    t->conn->timers[t->kind] == t) {
@@ -760,6 +776,9 @@ static void io_handle_cmd(NetIo *io, NetCmd *c)
 		else if (g_netEtw.on_cmd && c->type >= NET_CMD_ETW_FIRST &&
 		    c->type <= NET_CMD_ETW_LAST)
 			g_netEtw.on_cmd(io, c);
+		else if (g_netHls.on_cmd && c->type >= NET_CMD_HLS_FIRST &&
+		    c->type <= NET_CMD_HLS_LAST)
+			g_netHls.on_cmd(io, c);
 		break;
 	}
 }
@@ -801,6 +820,7 @@ static void io_cleanup(NetIo *io)
 	if (g_netFile.cancel_all) g_netFile.cancel_all(io);
 	/* ETW 必须先 join 消费线程, 保证排空完成包前不再有新的投递 */
 	if (g_netEtw.cancel_all) g_netEtw.cancel_all(io);
+	if (g_netHls.cancel_all) g_netHls.cancel_all(io);
 	while (c) {
 		NetConn *next = c->next;
 		if (c->s != INVALID_SOCKET) {
@@ -838,6 +858,9 @@ static void io_cleanup(NetIo *io)
 						} else if (op->kind >= NET_OP_ETW_FIRST && op->kind <= NET_OP_ETW_LAST) {
 							if (g_netEtw.cleanup_op) g_netEtw.cleanup_op(op);
 							else if (op->buf) free(op->buf);
+						} else if (op->kind >= NET_OP_HLS_FIRST && op->kind <= NET_OP_HLS_LAST) {
+							if (g_netHls.cleanup_op) g_netHls.cleanup_op(op);
+							else if (op->buf) free(op->buf);
 						} else if (op->kind >= NET_OP_SRV_ACCEPT) net_srv_cleanup_op(op);
 						else if (op->buf) free(op->buf);
 						free(op);
@@ -872,6 +895,7 @@ static void io_cleanup(NetIo *io)
 	if (g_netUdp.free_all) g_netUdp.free_all(io);
 	if (g_netFile.free_all) g_netFile.free_all(io);
 	if (g_netEtw.free_all) g_netEtw.free_all(io);
+	if (g_netHls.free_all) g_netHls.free_all(io);
 	UiHeap_Free(&io->timers);
 	net_dns_cache_free(io);
 	if (io->sslCredOk) FreeCredentialsHandle(&io->sslCred);
@@ -1014,6 +1038,8 @@ static void gui_dispatch_(UiNet *net, NetEv *ev)
 	    ev->type <= NET_EV_FILE_LAST && g_netFile.gui_dispatch(net, ev)) return;
 	if (g_netEtw.gui_dispatch && ev->type >= NET_EV_ETW_FIRST &&
 	    ev->type <= NET_EV_ETW_LAST && g_netEtw.gui_dispatch(net, ev)) return;
+	if (g_netHls.gui_dispatch && ev->type >= NET_EV_HLS_FIRST &&
+	    ev->type <= NET_EV_HLS_LAST && g_netHls.gui_dispatch(net, ev)) return;
 	switch (ev->type) {
 	case NET_EV_HTTP_DONE: {
 		NetPend *p = pend_take_(net, ev->id, NET_K_HTTP);
@@ -1360,6 +1386,16 @@ void UiNet_Destroy(UiNet *net)
 		UiEtwH *e = net->etwList;
 		while (e) { UiEtwH *n = e->next; free(e); e = n; }
 		net->etwList = NULL;
+	}
+	{
+		UiHlsH *e = net->hlsList;
+		while (e) {
+			UiHlsH *n = e->next;
+			if (e->ready) CloseHandle(e->ready);
+			free(e);
+			e = n;
+		}
+		net->hlsList = NULL;
 	}
 
 	if (net->io) {

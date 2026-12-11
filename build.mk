@@ -48,6 +48,7 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\net_dns.obj $(OBJ)\net_tls.obj $(OBJ)\net_http.obj \
     $(OBJ)\net_ws.obj $(OBJ)\ui_net.obj $(OBJ)\net_ws_server.obj \
     $(OBJ)\net_udp.obj $(OBJ)\net_file.obj $(OBJ)\net_etw.obj \
+    $(OBJ)\net_hls.obj \
     $(OBJ)\net_tls_server.obj $(OBJ)\gfx_d2d.obj $(OBJ)\mem_avx2.obj \
     $(OBJ)\svg_doc.obj $(OBJ)\ui_svg_edit.obj
 
@@ -108,7 +109,7 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
     $(OBJ)\code_edit_test.obj $(OBJ)\code_intel_test.obj $(OBJ)\scaffold_test.obj \
     $(OBJ)\designer_shell_test.obj \
     $(OBJ)\design_runtime_test.obj $(OBJ)\form_test.obj $(OBJ)\svc_test.obj \
-    $(OBJ)\res_test.obj
+    $(OBJ)\res_test.obj $(OBJ)\net_hls_test.obj
 
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_multi.exe $(BIN)\cui_mvvm.exe $(BIN)\cui_scroll.exe \
@@ -117,6 +118,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_net.exe $(BIN)\cui_net_test.exe $(BIN)\cui_image.exe \
     $(BIN)\cui_ws_server.exe $(BIN)\cui_udp.exe $(BIN)\cui_filetail.exe \
     $(BIN)\cui_procevents.exe $(BIN)\cui_file_test.exe $(BIN)\cui_etw_test.exe \
+    $(BIN)\cui_hls_test.exe \
     $(BIN)\cui_gfx_rich_test.exe $(BIN)\cui_md_test.exe \
     $(BIN)\cui_md_ui_test.exe $(BIN)\cui_md_math_test.exe \
     $(BIN)\cui_md_highlight_test.exe \
@@ -376,6 +378,10 @@ $(BIN)\cui_file_test.exe: $(CORE_OBJS) $(OBJ)\file_test.obj
 
 $(BIN)\cui_etw_test.exe: $(CORE_OBJS) $(OBJ)\etw_test.obj
 	@echo [cui] link etw_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_hls_test.exe: $(CORE_OBJS) $(OBJ)\net_hls_test.obj
+	@echo [cui] link hls_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_gfx_rich_test.exe: $(CORE_OBJS) $(OBJ)\gfx_rich.obj $(OBJ)\gfx_rich_test.obj

@@ -244,6 +244,10 @@ void net_io_on_completion(NetIo *io, OVERLAPPED *ov, ULONG_PTR key,
 		if (g_netEtw.on_completion) g_netEtw.on_completion(io, op, bytes, st);
 		return;
 	}
+	if (op->kind >= NET_OP_HLS_FIRST && op->kind <= NET_OP_HLS_LAST) {
+		if (g_netHls.on_completion) g_netHls.on_completion(io, op, bytes, st);
+		return;
+	}
 	if (op->kind >= NET_OP_SRV_ACCEPT) {
 		net_srv_on_completion(io, op, bytes, st);
 		return;
