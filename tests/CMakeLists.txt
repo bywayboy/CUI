@@ -28,6 +28,7 @@ cui_target(cui_qrcode_test        "" "cui" "${CUI_ROOT}/tests/qrcode_test.c"    
 cui_target(cui_ring_progress_test "" "cui" "${CUI_ROOT}/tests/ring_progress_test.c"     "")
 cui_target(cui_designer_test      "" "cui" "${CUI_ROOT}/tests/designer_test.c"          "")
 cui_target(cui_code_edit_test     "" "cui" "${CUI_ROOT}/tests/code_edit_test.c"         "")
+cui_target(cui_terminal_test      "" "cui" "${CUI_ROOT}/tests/terminal_test.c"          "comdlg32")
 cui_target(cui_code_intel_test    "" "cui" "${CUI_ROOT}/tests/code_intel_test.c" "")
 set(SCAFFOLD_SRC "${CUI_ROOT}/samples/design/designer_scaffold.c;${CUI_ROOT}/tests/scaffold_test.c")
 cui_target(cui_scaffold_test "" "cui" "${SCAFFOLD_SRC}" "")
@@ -44,6 +45,6 @@ foreach(_t
   cui_theme_edit_test cui_svg_test cui_svg_edit_test cui_feecard_test
   cui_qrcode_test cui_ring_progress_test cui_designer_test cui_code_edit_test
   cui_code_intel_test cui_scaffold_test cui_design_runtime_test cui_form_test
-  cui_svc_test cui_res_test)
+  cui_terminal_test cui_svc_test cui_res_test)
   add_test(NAME ${_t} COMMAND $<TARGET_FILE:${_t}> WORKING_DIRECTORY "${CUI_ROOT}")
 endforeach()

@@ -44,7 +44,8 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\ui_ring_progress.obj $(OBJ)\ui_progress.obj $(OBJ)\ui_scroll.obj $(OBJ)\ui_tab.obj \
     $(OBJ)\ui_nav.obj $(OBJ)\ui_pagination.obj $(OBJ)\ui_datetime.obj \
     $(OBJ)\ui_datepicker.obj $(OBJ)\ui_fx.obj \
-    $(OBJ)\ui_image.obj $(OBJ)\net_base.obj $(OBJ)\net_tcp.obj \
+    $(OBJ)\ui_image.obj $(OBJ)\term_vt.obj $(OBJ)\ui_term.obj $(OBJ)\term_ptty.obj \
+    $(OBJ)\net_base.obj $(OBJ)\net_tcp.obj \
     $(OBJ)\net_dns.obj $(OBJ)\net_tls.obj $(OBJ)\net_http.obj \
     $(OBJ)\net_ws.obj $(OBJ)\ui_net.obj $(OBJ)\net_ws_server.obj \
     $(OBJ)\net_udp.obj $(OBJ)\net_file.obj $(OBJ)\net_etw.obj \
@@ -114,7 +115,7 @@ TEST_OBJS = $(OBJ)\net_test.obj $(OBJ)\gfx_rich_test.obj $(OBJ)\md_test.obj \
 TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_multi.exe $(BIN)\cui_mvvm.exe $(BIN)\cui_scroll.exe \
     $(BIN)\cui_tabs.exe $(BIN)\cui_icons.exe $(BIN)\cui_controls.exe \
-    $(BIN)\cui_overlays.exe $(BIN)\cui_textarea.exe $(BIN)\cui_datepicker.exe \
+    $(BIN)\cui_overlays.exe $(BIN)\cui_textarea.exe $(BIN)\cui_terminal.exe $(BIN)\cui_datepicker.exe \
     $(BIN)\cui_net.exe $(BIN)\cui_net_test.exe $(BIN)\cui_image.exe \
     $(BIN)\cui_ws_server.exe $(BIN)\cui_udp.exe $(BIN)\cui_filetail.exe \
     $(BIN)\cui_hls_live.exe \
@@ -133,7 +134,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_svg_edit_test.exe \
     $(BIN)\cui_feecard_test.exe $(BIN)\cui_qrcode_test.exe \
     $(BIN)\cui_ring_progress_test.exe $(BIN)\cui_designer_test.exe \
-    $(BIN)\cui_code_edit_test.exe $(BIN)\cui_code_intel_test.exe $(BIN)\cui_scaffold_test.exe \
+    $(BIN)\cui_code_edit_test.exe $(BIN)\cui_terminal_test.exe $(BIN)\cui_code_intel_test.exe $(BIN)\cui_scaffold_test.exe \
     $(BIN)\cui_designer_shell_test.exe \
     $(BIN)\cui_design_runtime_test.exe $(BIN)\cui_form_test.exe \
     $(BIN)\cui_gallery.exe $(BIN)\cui_gen_api.exe $(BIN)\cui_webview.exe \
@@ -203,6 +204,10 @@ $(OBJ)\mem_avx2.obj: src\lib\mem_avx2.c $(HEADERS) build.mk
 	@cl $(CFLAGS) $< /Fo$@
 
 {src\ui\form}.c{$(OBJ)}.obj:
+	@echo [cui] $<
+	@cl $(CFLAGS) $< /Fo$@
+
+{src\ui\term}.c{$(OBJ)}.obj:
 	@echo [cui] $<
 	@cl $(CFLAGS) $< /Fo$@
 
@@ -290,6 +295,10 @@ $(BIN)\cui_overlays.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\overlays.obj
 
 $(BIN)\cui_textarea.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\textarea.obj
 	@echo [cui] link textarea
+	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_terminal.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\terminal.obj
+	@echo [cui] link terminal
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_datepicker.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\datepicker.obj
@@ -463,6 +472,10 @@ $(BIN)\cui_designer_test.exe: $(CORE_OBJS) $(OBJ)\designer_test.obj
 
 $(BIN)\cui_code_edit_test.exe: $(CORE_OBJS) $(OBJ)\code_edit_test.obj
 	@echo [cui] link code_edit_test
+	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
+
+$(BIN)\cui_terminal_test.exe: $(CORE_OBJS) $(OBJ)\terminal_test.obj
+	@echo [cui] link terminal_test
 	@link $(LIBS_CON) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_code_intel_test.exe: $(CORE_OBJS) $(CODE_INTEL_OBJS) $(OBJ)\code_intel_test.obj

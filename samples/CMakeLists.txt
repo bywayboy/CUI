@@ -18,6 +18,7 @@ cui_target(cui_icons      WIN32 "cui" "${CUI_ROOT}/samples/icons.c;${APP_ICON_RE
 cui_target(cui_controls   WIN32 "cui" "${CUI_ROOT}/samples/controls.c;${APP_ICON_RES}"  "")
 cui_target(cui_overlays   WIN32 "cui" "${CUI_ROOT}/samples/overlays.c;${APP_ICON_RES}"  "")
 cui_target(cui_textarea   WIN32 "cui" "${CUI_ROOT}/samples/textarea.c;${APP_ICON_RES}"  "")
+cui_target(cui_terminal   WIN32 "cui" "${CUI_ROOT}/samples/terminal.c;${APP_ICON_RES}"  "comdlg32")
 cui_target(cui_datepicker WIN32 "cui" "${CUI_ROOT}/samples/datepicker.c;${APP_ICON_RES}" "")
 cui_target(cui_net        WIN32 "cui" "${CUI_ROOT}/samples/net.c;${APP_ICON_RES}"       "")
 cui_target(cui_image      WIN32 "cui" "${CUI_ROOT}/samples/image.c;${APP_ICON_RES}"     "")
