@@ -684,6 +684,35 @@ static void draw_log(App *a, UiRect rc)
 	}
 }
 
+/* 标题行右侧圆形关闭键的位置: 卡片内右上角, 与标题行同高 */
+static UiRect close_rect(UiApp *app)
+{
+	return Ui_Rect(app->w - 72.0f, 38.0f, 30.0f, 30.0f);
+}
+
+/* 圆形关闭键: hover 渐入标准关闭红 + 白色对角线 (参考 markdown/advanced 样例) */
+static void draw_close(App *a, UiRect rc)
+{
+	UiApp *app = a->app;
+	UiTheme *t = &app->theme;
+	UiId id = Ui_Id("live.close", 0, 0);
+	UiWidgetState cs = Ui_State(&app->ui, id, rc, 1);
+	UiColor c;
+	float cx, cy, d;
+
+	if (cs.hover > 0.01f)
+		Gfx_FillRoundRect(app->gfx, rc, rc.w * 0.5f,
+			Ui_ColorAlpha(0xFFE81123, (int)(cs.hover * 232.0f)));
+	c = Ui_ColorMix(t->text2, 0xFFFFFFFF, cs.hover);
+	cx = rc.x + rc.w * 0.5f;
+	cy = rc.y + rc.h * 0.5f;
+	d = 5.0f;
+	Gfx_Line(app->gfx, cx - d, cy - d, cx + d, cy + d, c, 1.6f);
+	Gfx_Line(app->gfx, cx - d, cy + d, cx + d, cy - d, c, 1.6f);
+	if (cs.hovered) Ui_SetCursor(&app->ui, id, UI_CURSOR_HAND);
+	if (app->ui.clicked == id) UiApp_Close(app);
+}
+
 static void on_frame(UiApp *app, void *user)
 {
 	App *a = (App *)user;
@@ -729,8 +758,10 @@ static void on_frame(UiApp *app, void *user)
 		}
 	}
 
-	Gfx_Text(app->gfx, t->fBig, "CUI HLS 直播 · DXGI 零拷贝 + NVENC", vc[0],
+	Gfx_Text(app->gfx, t->fBig, "CUI HLS 直播 · DXGI 零拷贝 + NVENC",
+		Ui_Rect(vc[0].x, vc[0].y, vc[0].w - 44.0f, vc[0].h),
 		t->text, GFX_TEXT_VCENTER);
+	draw_close(a, close_rect(app));
 	if (a->srv) {
 		const char *host = a->lanIp[0] ? a->lanIp : "127.0.0.1";
 		wsprintfA(line, "http://%s:%d/   (本机 127.0.0.1 同端口)",
@@ -795,7 +826,14 @@ static void on_shutdown(UiApp *app, void *user)
 
 static int on_nchittest(UiApp *app, int x, int y, LRESULT *hit, void *user)
 {
-	(void)x; (void)user;
+	float s = app->scale > 0.0f ? app->scale : 1.0f;
+	UiRect cr = close_rect(app);
+	float dx = (float)x / s, dy = (float)y / s;
+
+	(void)user;
+	/* 关闭键落在标题拖动带内, 命中它时不当作拖动 */
+	if (dx >= cr.x && dx < cr.x + cr.w && dy >= cr.y && dy < cr.y + cr.h)
+		return 0;
 	if (y < (int)(50.0f * app->scale)) { *hit = HTCAPTION; return 1; }
 	return 0;
 }
