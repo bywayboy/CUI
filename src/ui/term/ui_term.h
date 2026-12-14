@@ -122,6 +122,11 @@ typedef struct UiTerm {
 	int appCursorKeys;     /* CSI ?1h/l: 方向键发 ESC O x */
 	int autowrap;          /* CSI ?7h/l */
 	int bracketedPaste;    /* CSI ?2004h/l: 粘贴要包 ESC[200~ */
+	/* 鼠标上报 (CSI ?1000/1002/1003 位掩码: 1 按键, 2 拖动, 4 任意移动)
+	 * + CSI ?1006 SGR 编码. 开着时本地选区让位, 事件报给子进程. */
+	int mouseMode, mouseSgr;
+	int mouseLastCol, mouseLastRow;
+	int mouseBtnDown;      /* 已报过按下, 后续移动/抬起才成立 */
 	int altSaveSet, altSaveAbs, altSaveCol;  /* CSI ?1049h/l 的光标保存 */
 	UiRect rc;
 
@@ -149,6 +154,10 @@ int  UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled);
 void UiTerm_Tick(UiTerm *t, UiContext *ui, float dtMs);
 int  UiTerm_Key(UiTerm *t, UiContext *ui, UINT vk);
 int  UiTerm_Char(UiTerm *t, UiContext *ui, wchar_t ch);
+/* 鼠标上报 (?1000/1002/1003 + ?1006): UiTerm_Ui 每帧调用. 单独导出便于
+ * headless 断言; inner 是文本区, frac 是亚行滚动偏移. 返回 1 = 本帧事件
+ * 已报给子进程 (含被去重的移动), 调用方不要再做本地选区. */
+int  UiTerm_MouseEvents(UiTerm *t, UiContext *ui, UiRect inner, float frac);
 void UiTerm_OnIme(UiTerm *t, UiContext *ui);
 void UiTerm_Blink(UiTerm *t, UiContext *ui);
 int  UiTerm_Busy(const UiTerm *t);

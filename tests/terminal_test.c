@@ -502,6 +502,171 @@ static void test_nowrap(void)
 	UiTerm_Shutdown(&t);
 }
 
+/* ── 输入侧: Alt 组合键 / 队列上限 ────────────────────────────────── */
+
+static void test_alt_keys(void)
+{
+	UiTerm t;
+	UiContext ui;
+	BYTE ks[256];
+
+	ZeroMemory(&ui, sizeof(ui));
+	UiTerm_Init(&t, 16, 10, 4, 20);
+	UiTerm_SetInputHandler(&t, on_input, NULL);
+	ui.focusId = t.id;
+	ZeroMemory(ks, sizeof(ks));
+	ks[VK_MENU] = 0x80;
+	SetKeyboardState(ks);
+	g_replyLen = 0;
+	CHECK(UiTerm_Key(&t, &ui, 'M') == 1);
+	CHECK(g_replyLen == 2 && g_reply[0] == '\x1B' && g_reply[1] == 'm');
+	/* Shift+Alt: Meta 序列保持大写 */
+	ks[VK_SHIFT] = 0x80;
+	SetKeyboardState(ks);
+	g_replyLen = 0;
+	CHECK(UiTerm_Key(&t, &ui, 'M') == 1);
+	CHECK(g_replyLen == 2 && g_reply[0] == '\x1B' && g_reply[1] == 'M');
+	/* Alt+方向: 修饰键形式, 不受 appCursorKeys 影响 */
+	ks[VK_SHIFT] = 0;
+	ks[VK_MENU] = 0x80;
+	SetKeyboardState(ks);
+	g_replyLen = 0;
+	CHECK(UiTerm_Key(&t, &ui, VK_LEFT) == 1);
+	CHECK(g_replyLen == 6 && memcmp(g_reply, "\x1B[1;3D", 6) == 0);
+	/* Alt+Space 留给系统菜单: 不消费 */
+	g_replyLen = 0;
+	CHECK(UiTerm_Key(&t, &ui, VK_SPACE) == 0 && g_replyLen == 0);
+	ZeroMemory(ks, sizeof(ks));
+	SetKeyboardState(ks);
+	UiTerm_Shutdown(&t);
+}
+
+static void test_mouse_modes(void)
+{
+	UiTerm t;
+	UiTerm_Init(&t, 18, 10, 4, 20);
+	/* tmux/vim 常把几个模式串在一个序列里发 */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1000;1002;1006h",
+		(int)strlen("\x1B[?1000;1002;1006h"));
+	UiTerm_Pump(&t);
+	CHECK(t.mouseMode == 3 && t.mouseSgr == 1);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1002l",
+		(int)strlen("\x1B[?1002l"));
+	UiTerm_Pump(&t);
+	CHECK(t.mouseMode == 1);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1003h\x1B[?1000l\x1B[?1003l\x1B[?1006l",
+		(int)strlen("\x1B[?1003h\x1B[?1000l\x1B[?1003l\x1B[?1006l"));
+	UiTerm_Pump(&t);
+	CHECK(t.mouseMode == 0 && t.mouseSgr == 0);
+	UiTerm_Shutdown(&t);
+}
+
+static void test_mouse_events(void)
+{
+	UiTerm t;
+	UiContext ui;
+	UiRect inner = Ui_Rect(0, 0, 80, 64);
+	BYTE ks[256];
+
+	UiTerm_Init(&t, 19, 10, 4, 20);
+	UiTerm_SetInputHandler(&t, on_input, NULL);
+	ZeroMemory(&ui, sizeof(ui));
+	ZeroMemory(ks, sizeof(ks));
+	SetKeyboardState(ks);
+	ui.focusId = t.id;
+	t.cellW = 8.0f;
+	t.lineH = 16.0f;
+	t.mouseMode = 1;
+	t.mouseSgr = 1;
+	/* 按下 / 抬起: 坐标 1 基, 格子按 cellW/lineH 折算 */
+	ui.mouseX = 20; ui.mouseY = 20;
+	ui.down = t.id;
+	g_replyLen = 0;
+	CHECK(UiTerm_MouseEvents(&t, &ui, inner, 0) == 1);
+	CHECK(g_replyLen == (int)strlen("\x1B[<0;3;2M") &&
+		memcmp(g_reply, "\x1B[<0;3;2M", (size_t)g_replyLen) == 0);
+	ui.down = UI_ID_NONE;
+	ui.released = t.id;
+	ui.mouseX = 28;
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == (int)strlen("\x1B[<0;4;2m") &&
+		memcmp(g_reply, "\x1B[<0;4;2m", (size_t)g_replyLen) == 0);
+	/* 同一帧按下又抬起: 配对补发, 状态不能停在按下 */
+	ui.down = t.id;
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == (int)strlen("\x1B[<0;4;2M\x1B[<0;4;2m") &&
+		memcmp(g_reply, "\x1B[<0;4;2M\x1B[<0;4;2m",
+			(size_t)g_replyLen) == 0);
+	CHECK(t.mouseBtnDown == 0);
+	ui.down = UI_ID_NONE;
+	ui.released = UI_ID_NONE;
+	/* 1002: 按住拖动带 32 标志 */
+	t.mouseMode = 2;
+	ui.mouseX = 20;
+	ui.down = t.id;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	ui.down = UI_ID_NONE;
+	ui.mouseDown = 1;
+	ui.mouseX = 36;
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == (int)strlen("\x1B[<32;5;2M") &&
+		memcmp(g_reply, "\x1B[<32;5;2M", (size_t)g_replyLen) == 0);
+	/* 未移动不重复上报 */
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == 0);
+	ui.released = t.id;
+	ui.mouseDown = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	ui.released = UI_ID_NONE;
+	/* 1003: 无按键移动, 键值 3 */
+	t.mouseMode = 4;
+	ui.mouseX = 44;
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == (int)strlen("\x1B[<35;6;2M") &&
+		memcmp(g_reply, "\x1B[<35;6;2M", (size_t)g_replyLen) == 0);
+	/* X10 编码: 坐标各 +32, 无扩展 */
+	t.mouseMode = 1;
+	t.mouseSgr = 0;
+	ui.mouseX = 20;
+	ui.down = t.id;
+	g_replyLen = 0;
+	UiTerm_MouseEvents(&t, &ui, inner, 0);
+	CHECK(g_replyLen == 6 && memcmp(g_reply, "\x1B[M\x20\x23\x22", 6) == 0);
+	ui.down = UI_ID_NONE;
+	/* Shift 让位给本地选区; 关模式同理 */
+	ks[VK_SHIFT] = 0x80;
+	SetKeyboardState(ks);
+	g_replyLen = 0;
+	CHECK(UiTerm_MouseEvents(&t, &ui, inner, 0) == 0 && g_replyLen == 0);
+	ZeroMemory(ks, sizeof(ks));
+	SetKeyboardState(ks);
+	t.mouseMode = 0;
+	CHECK(UiTerm_MouseEvents(&t, &ui, inner, 0) == 0);
+	UiTerm_Shutdown(&t);
+}
+
+static unsigned char g_bulk[128 * 1024];
+
+static void test_feed_cap(void)
+{
+	UiTerm t;
+	int i;
+	UiTerm_Init(&t, 17, 10, 4, 20);
+	for (i = 0; i < (int)sizeof(g_bulk); i++)
+		g_bulk[i] = (unsigned char)('a' + i % 26);
+	/* 32 块正好顶满 4 MiB; 之后整块丢弃, 队列不得继续膨胀 */
+	for (i = 0; i < 40; i++) UiTerm_Feed(&t, g_bulk, (int)sizeof(g_bulk));
+	CHECK(t.feedLen == 4 * 1024 * 1024);
+	UiTerm_Pump(&t);
+	CHECK(t.feedLen == 4 * 1024 * 1024 - 65536);
+	UiTerm_Shutdown(&t);
+}
+
 void __stdcall startup(void)
 {
 	static char buf[96];
@@ -524,6 +689,10 @@ void __stdcall startup(void)
 	test_dsr();
 	test_alt_screen();
 	test_nowrap();
+	test_alt_keys();
+	test_mouse_modes();
+	test_mouse_events();
+	test_feed_cap();
 	sprintf(buf, "terminal: %d passed, %d failed\n", g_pass, g_fail);
 	out_(buf);
 	ExitProcess(g_fail ? 1u : 0u);

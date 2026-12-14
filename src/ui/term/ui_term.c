@@ -890,48 +890,65 @@ static void sink_csi(void *user, unsigned int ident, const TermVtParams *p)
 	case 'm': term_sgr(t, p); break;
 	case 'h': case 'l': {
 		int on = (c == 'h');
+		int k, np;
 		if ((ident >> 8) != '?') break;
-		switch (a) {
-		case 1: t->appCursorKeys = on; break;
-		case 7: t->autowrap = on; break;
-		case 25: t->cursorVisible = on; break;
-		case 2004: t->bracketedPaste = on; break;
-		case 47: case 1047: set_alt_screen(t, on, 0); break;
-		case 1048:
-			if (on) {
-				t->altSaveAbs = b->cursorAbs;
-				t->altSaveCol = b->cursorCol;
-				t->altSaveSet = 1;
-			} else if (t->altSaveSet) {
-				b->cursorAbs = t->altSaveAbs;
-				b->cursorCol = t->altSaveCol;
-				if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-				if (b->cursorAbs > last) b->cursorAbs = last;
-				b->wrapPending = 0;
-			}
-			break;
-		case 1049:
-			if (on) {
-				t->altSaveAbs = b->cursorAbs;
-				t->altSaveCol = b->cursorCol;
-				t->altSaveSet = 1;
-				set_alt_screen(t, 1, 1);
-			} else {
-				set_alt_screen(t, 0, 0);
-				b = t->buf;      /* 切回主屏后 b/top/last 都得重取 */
-				top = term_top_abs(b, t->rows);
-				last = b->base + b->count - 1;
-				if (t->altSaveSet) {
+		/* 一个序列可以带多个模式 (tmux 发 ?1000;1002;1006h), 逐个处理 */
+		np = p->n > 0 ? p->n : 1;
+		for (k = 0; k < np; k++) {
+			switch (TermVt_Param(p, k, 0)) {
+			case 1: t->appCursorKeys = on; break;
+			case 7: t->autowrap = on; break;
+			case 25: t->cursorVisible = on; break;
+			case 2004: t->bracketedPaste = on; break;
+			case 47: case 1047: set_alt_screen(t, on, 0); break;
+			case 1000:
+				if (on) t->mouseMode |= 1; else t->mouseMode &= ~1;
+				break;
+			case 1002:
+				if (on) t->mouseMode |= 2; else t->mouseMode &= ~2;
+				break;
+			case 1003:
+				if (on) t->mouseMode |= 4; else t->mouseMode &= ~4;
+				break;
+			case 1006: t->mouseSgr = on; break;
+			case 1048:
+				if (on) {
+					t->altSaveAbs = b->cursorAbs;
+					t->altSaveCol = b->cursorCol;
+					t->altSaveSet = 1;
+				} else if (t->altSaveSet) {
 					b->cursorAbs = t->altSaveAbs;
 					b->cursorCol = t->altSaveCol;
 					if (b->cursorAbs < b->base) b->cursorAbs = b->base;
 					if (b->cursorAbs > last) b->cursorAbs = last;
 					b->wrapPending = 0;
 				}
+				break;
+			case 1049:
+				if (on) {
+					t->altSaveAbs = b->cursorAbs;
+					t->altSaveCol = b->cursorCol;
+					t->altSaveSet = 1;
+					set_alt_screen(t, 1, 1);
+				} else {
+					set_alt_screen(t, 0, 0);
+					b = t->buf;  /* 切回主屏后 b/top/last 都得重取 */
+					top = term_top_abs(b, t->rows);
+					last = b->base + b->count - 1;
+					if (t->altSaveSet) {
+						b->cursorAbs = t->altSaveAbs;
+						b->cursorCol = t->altSaveCol;
+						if (b->cursorAbs < b->base)
+							b->cursorAbs = b->base;
+						if (b->cursorAbs > last) b->cursorAbs = last;
+						b->wrapPending = 0;
+					}
+				}
+				break;
+			default: break;
 			}
-			break;
-		default: break;
 		}
+		if (!t->mouseMode) t->mouseBtnDown = 0;
 		break;
 	}
 	default: break;
@@ -958,10 +975,16 @@ static const TermVtSink g_sink = {
 
 /* ── 字节队列 ─────────────────────────────────────────────────────── */
 
+/* 队列硬上限. 每帧只 drain 64 KiB, 读线程灌得更快 (cat 大文件) 时
+ * 无界扩容就是内存泄漏. 满了整块丢弃: 屏上缺一段但后续字节仍能接上;
+ * 逐字节丢会把 UTF-8/VT 序列截断, 乱码比缺内容更难用. */
+#define UI_TERM_FEED_MAX (4 * 1024 * 1024)
+
 void UiTerm_Feed(UiTerm *t, const unsigned char *bytes, int len)
 {
 	int i;
 	if (!t || !bytes || len <= 0) return;
+	if (t->feedLen + len > UI_TERM_FEED_MAX) return;
 	if (t->feedLen + len > t->feedCap) {
 		int keep = t->feedLen;
 		int cap = t->feedCap > 0 ? t->feedCap + 65536 : 65536;
@@ -1445,7 +1468,34 @@ int UiTerm_Key(UiTerm *t, UiContext *ui, UINT vk)
 		else if (vk >= '0' && vk <= '9') c = (unsigned char)(vk - '0');
 		if (c) { term_send(t, (const char *)&c, 1); return 1; }
 	}
-	if (alt) return 0;
+	if (alt) {
+		/* Alt = Meta: xterm 发 ESC 前缀. 方向/Home/End 走修饰键形式,
+		 * 字母数字标点发 ESC + 字符; 其它键不拦截, Alt+F4 关窗、
+		 * Alt+Space 系统菜单还得留给系统. */
+		unsigned int ch;
+		switch (vk) {
+		case VK_UP: term_send_seq(t, "\x1B[1;3A"); return 1;
+		case VK_DOWN: term_send_seq(t, "\x1B[1;3B"); return 1;
+		case VK_RIGHT: term_send_seq(t, "\x1B[1;3C"); return 1;
+		case VK_LEFT: term_send_seq(t, "\x1B[1;3D"); return 1;
+		case VK_HOME: term_send_seq(t, "\x1B[1;3H"); return 1;
+		case VK_END: term_send_seq(t, "\x1B[1;3F"); return 1;
+		case VK_SPACE: return 0;   /* Alt+Space 是系统菜单, 不能吃 */
+		default: break;
+		}
+		ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR);
+		if (ch && !(ch & 0x80000000u) &&
+			(ch & 0xFF) >= 0x20 && (ch & 0xFF) < 0x7F) {
+			char seq[2];
+			seq[0] = '\x1B';
+			seq[1] = (char)(ch & 0xFF);
+			if (!shift && seq[1] >= 'A' && seq[1] <= 'Z') seq[1] += 32;
+			term_send(t, seq, 2);
+			t->needBottom = 1;
+			return 1;
+		}
+		return 0;
+	}
 	switch (vk) {
 	case VK_UP: term_send_seq(t, t->appCursorKeys ? "\x1BOA" : "\x1B[A"); return 1;
 	case VK_DOWN: term_send_seq(t, t->appCursorKeys ? "\x1BOB" : "\x1B[B"); return 1;
@@ -1591,6 +1641,100 @@ static void paste_clipboard(UiTerm *t, UiContext *ui)
 	CloseClipboard();
 }
 
+/* ── 鼠标上报 (CSI ?1000/1002/1003/1006) ──────────────────────────── */
+
+/* btn 域: 0/1/2 按键, +32 拖动标志, 64/65 滚轮; 滚动/拖动沿 xterm 编码 */
+static void term_mouse_emit(UiTerm *t, int btn, int col, int row, int release)
+{
+	char buf[32];
+	int k = 0;
+	int x = col + 1, y = row + 1;
+	if (x < 1) x = 1;
+	if (y < 1) y = 1;
+	if (t->mouseSgr) {
+		buf[k++] = '\x1B';
+		buf[k++] = '[';
+		buf[k++] = '<';
+		k += term_put_num(buf + k, btn);
+		buf[k++] = ';';
+		k += term_put_num(buf + k, x);
+		buf[k++] = ';';
+		k += term_put_num(buf + k, y);
+		buf[k++] = release ? 'm' : 'M';
+	} else {
+		/* X10: 单字节坐标, 超过 223 列没有编码可言, 截到上界 */
+		if (x > 223) x = 223;
+		if (y > 223) y = 223;
+		buf[k++] = '\x1B';
+		buf[k++] = '[';
+		buf[k++] = 'M';
+		buf[k++] = (char)(32 + (release ? 3 : btn));
+		buf[k++] = (char)(32 + x);
+		buf[k++] = (char)(32 + y);
+	}
+	term_send(t, buf, k);
+}
+
+static void term_mouse_cell(UiTerm *t, UiContext *ui, UiRect inner,
+	float frac, int *col, int *row)
+{
+	int c = (int)((ui->mouseX - inner.x) / t->cellW);
+	int rr = (int)((ui->mouseY - inner.y + frac) / t->lineH);
+	if (c < 0) c = 0;
+	if (c >= t->cols) c = t->cols - 1;
+	if (rr < 0) rr = 0;
+	if (rr >= t->rows) rr = t->rows - 1;
+	*col = c;
+	*row = rr;
+}
+
+/* 一格滚轮报一次事件; 连续快速滚动可能叠了几格, 上限防止一次洪泛 */
+static void term_mouse_wheel(UiTerm *t, int col, int row, float delta)
+{
+	int n = (int)delta;
+	int btn = delta > 0 ? 64 : 65;
+	if (n < 0) n = -n;
+	if (n < 1) n = 1;
+	if (n > 5) n = 5;
+	while (n-- > 0) term_mouse_emit(t, btn, col, row, 0);
+}
+
+int UiTerm_MouseEvents(UiTerm *t, UiContext *ui, UiRect inner, float frac)
+{
+	int c, rr, moved;
+	if (!t || !ui) return 0;
+	/* 没开上报, 或按住 Shift (xterm 惯例回到选中复制): 交给本地选区 */
+	if (!t->mouseMode || (GetKeyState(VK_SHIFT) & 0x8000)) return 0;
+	term_mouse_cell(t, ui, inner, frac, &c, &rr);
+	moved = (c != t->mouseLastCol || rr != t->mouseLastRow);
+	if (ui->down == t->id && !t->mouseBtnDown) {
+		t->mouseLastCol = c;
+		t->mouseLastRow = rr;
+		if (ui->focusId != t->id) Ui_SetFocusId(ui, t->id);
+		term_mouse_emit(t, 0, c, rr, 0);
+		/* 同一帧内按下又抬起 (快速单击): 配对补发, 否则子进程以为
+		 * 按钮一直按着, 之后每次移动都算拖动 */
+		if (ui->released == t->id) term_mouse_emit(t, 0, c, rr, 1);
+		else t->mouseBtnDown = 1;
+	} else if (t->mouseBtnDown && ui->released == t->id) {
+		t->mouseBtnDown = 0;
+		t->mouseLastCol = c;
+		t->mouseLastRow = rr;
+		term_mouse_emit(t, 0, c, rr, 1);
+	} else if (t->mouseBtnDown && moved && (t->mouseMode & 6)) {
+		t->mouseLastCol = c;
+		t->mouseLastRow = rr;
+		term_mouse_emit(t, 32, c, rr, 0);
+	} else if (!t->mouseBtnDown && moved && (t->mouseMode & 4)) {
+		/* 1003: 无按键移动, 键值 3 = 无按钮 */
+		t->mouseLastCol = c;
+		t->mouseLastRow = rr;
+		term_mouse_emit(t, 35, c, rr, 0);
+	}
+	t->selecting = 0;
+	return 1;
+}
+
 /* ── 控件绘制 ─────────────────────────────────────────────────────── */
 
 int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
@@ -1599,7 +1743,7 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 	Gfx *g;
 	UiSurfaceStyle ss;
 	UiRect inner;
-	float contentH, lineH, cellW, offset, frac;
+	float contentH, lineH, cellW, offset, frac, wheelDelta = 0.0f;
 	int topAbs, r, rows, paintRows, focused, base, count, lastAbs;
 
 	if (!t || !ui || !ui->gfx || !ui->theme || rc.w <= 0 || rc.h <= 0) return 0;
@@ -1609,8 +1753,18 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 	term_drain_ime(t);
 	/* 本帧预算没吃完: 再要一帧, 否则剩下的字节要等下一次外部失效 */
 	if (t->feedLen > 0) Ui_InvalidateRectPad(ui, rc, 4.0f);
-	/* 新输出到达: 上一帧贴底才继续跟随; 本帧有滚轮手势就把滚动条让给用户 */
-	if (ui->wheelTarget == t->sv.id && ui->wheelDelta != 0.0f) t->follow = 0;
+	/* 新输出到达: 上一帧贴底才继续跟随; 本帧有滚轮手势就把滚动条让给用户.
+	 * 应用开了鼠标上报则滚轮属于子进程 (64/65 号): 拦下来不让 ScrollView
+	 * 消费, 等屏内坐标算好再报. */
+	if (ui->wheelTarget == t->sv.id && ui->wheelDelta != 0.0f) {
+		if (t->mouseMode) {
+			wheelDelta = ui->wheelDelta;
+			ui->wheelTarget = UI_ID_NONE;
+			ui->wheelDelta = 0.0f;
+		} else {
+			t->follow = 0;
+		}
+	}
 	if (t->follow) t->needBottom = 1;
 	if (!t->buf || !t->buf->lines || t->buf->count <= 0) return 0;
 	th = ui->theme;
@@ -1683,28 +1837,37 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 	frac = offset - (float)(topAbs - base) * lineH;
 	if (frac < 0) frac = 0;
 
-	if (enabled && ui->down == t->id) {
-		int c = (int)((ui->mouseX - inner.x) / cellW);
-		int rr = (int)((ui->mouseY - inner.y + frac) / lineH);
-		if (c < 0) c = 0;
-		if (c >= t->cols) c = t->cols - 1;
-		if (rr < 0) rr = 0;
-		if (rr >= rows) rr = rows - 1;
-		t->selAnchorAbs = t->selHeadAbs = topAbs + rr;
-		t->selAnchorCol = t->selHeadCol = c;
-		t->selSet = 1;
-		t->selecting = 1;
-		if (ui->focusId != t->id) Ui_SetFocusId(ui, t->id);
-	} else if (enabled && t->selecting && ui->mouseDown) {
-		int c = (int)((ui->mouseX - inner.x) / cellW);
-		int rr = (int)((ui->mouseY - inner.y + frac) / lineH);
-		if (c < 0) c = 0;
-		if (c >= t->cols) c = t->cols - 1;
-		if (rr < 0) rr = 0;
-		t->selHeadAbs = topAbs + rr;
-		t->selHeadCol = c;
-	} else {
-		t->selecting = 0;
+	if (wheelDelta != 0.0f) {
+		int c, rr;
+		term_mouse_cell(t, ui, inner, frac, &c, &rr);
+		term_mouse_wheel(t, c, rr, wheelDelta);
+	}
+
+	{
+		int reporting = enabled ? UiTerm_MouseEvents(t, ui, inner, frac) : 0;
+		if (!reporting && enabled && ui->down == t->id) {
+			int c = (int)((ui->mouseX - inner.x) / cellW);
+			int rr = (int)((ui->mouseY - inner.y + frac) / lineH);
+			if (c < 0) c = 0;
+			if (c >= t->cols) c = t->cols - 1;
+			if (rr < 0) rr = 0;
+			if (rr >= rows) rr = rows - 1;
+			t->selAnchorAbs = t->selHeadAbs = topAbs + rr;
+			t->selAnchorCol = t->selHeadCol = c;
+			t->selSet = 1;
+			t->selecting = 1;
+			if (ui->focusId != t->id) Ui_SetFocusId(ui, t->id);
+		} else if (!reporting && enabled && t->selecting && ui->mouseDown) {
+			int c = (int)((ui->mouseX - inner.x) / cellW);
+			int rr = (int)((ui->mouseY - inner.y + frac) / lineH);
+			if (c < 0) c = 0;
+			if (c >= t->cols) c = t->cols - 1;
+			if (rr < 0) rr = 0;
+			t->selHeadAbs = topAbs + rr;
+			t->selHeadCol = c;
+		} else if (!reporting) {
+			t->selecting = 0;
+		}
 	}
 
 	Gfx_PushClip(g, inner);

@@ -414,6 +414,31 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			if (!was) app_kick_anim_clock(app);
 		}
 		return 0;
+	case WM_SYSKEYDOWN:
+		/* Alt 组合键也走 key 回调: 不路由的话 Alt+M 之类的 Meta 键全被
+		 * 系统吞掉 (ncurses 程序的 M- 快捷键就废了). 回调不认才交回
+		 * DefWindowProc, Alt+F4/Alt+Space 照常. */
+		if (app) {
+			int was = Ui_AnimBusy(&app->ui);
+			int handled = 0;
+			if (app->cb && app->cb->key)
+				handled = app->cb->key(app, (UINT)wp, app->user);
+			if (!was) app_kick_anim_clock(app);
+			app->sysKeyHandled = handled;
+			if (handled) return 0;
+		}
+		break;
+	case WM_SYSCHAR:
+		/* 已消费的 Alt 组合键会再派一个 WM_SYSCHAR, 放给系统就当菜单
+		 * 助记符处理: 提示音 + 丢焦点 */
+		if (app && app->sysKeyHandled) {
+			app->sysKeyHandled = 0;
+			return 0;
+		}
+		break;
+	case WM_SYSKEYUP:
+		if (app) app->sysKeyHandled = 0;
+		break;
 	case WM_CHAR:
 		if (app) {
 			int was = Ui_AnimBusy(&app->ui);

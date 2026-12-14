@@ -78,6 +78,7 @@ struct UiApp {
 	int minimized;
 	int fullRedraw;
 	int tracking;
+	int sysKeyHandled;       /* Alt 组合键已被 cb->key 消费: 配对的 WM_SYSCHAR 要吞掉 */
 	void *user;
 	const UiAppCallbacks *cb;
 };
