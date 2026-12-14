@@ -108,6 +108,12 @@ int UiTermPty_Start(UiTermPty *pty, const wchar_t *cmdline,
 		NULL, NULL))
 		goto done;
 
+	/* 终端仿真器必须给子进程 TERM. 没有它, ssh 到远端后 ncurses 直接报
+	 * "Error opening terminal", make menuconfig / vim / nano 一个都起不来.
+	 * lpEnvironment 传 NULL 即继承本进程环境, 所以在这里设就够. */
+	SetEnvironmentVariableW(L"TERM", L"xterm-256color");
+	SetEnvironmentVariableW(L"COLORTERM", L"truecolor");
+
 	if (!CreateProcessW(NULL, cmdBuf, NULL, NULL, TRUE,
 		EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
 		NULL, cwd, &si.StartupInfo, &pi))

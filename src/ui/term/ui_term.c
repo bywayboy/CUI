@@ -151,24 +151,54 @@ static void buf_shutdown(TermBuf *b)
 }
 
 /* 追加一行; 满时淘汰最旧行并把 base 前移. 返回新行绝对号, -1 = 失败. */
-static int buf_new_line(UiTerm *t)
+static int buf_append(TermBuf *b, int cols)
 {
-	TermBuf *b = t->buf;
 	TermLine *ln;
 	if (!b || !b->lines || b->cap <= 0) return -1;
 	if (b->count >= b->cap) {
-		int idx = b->head;
-		line_free(b->lines[idx]);
-		b->lines[idx] = NULL;
+		if (b->count <= 1) return -1;
+		line_free(b->lines[b->head]);
+		b->lines[b->head] = NULL;
 		b->head = (b->head + 1) % b->cap;
 		b->base++;
 		b->count--;
 	}
-	ln = line_new(t->cols);
+	ln = line_new(cols);
 	if (!ln) return -1;
 	b->lines[(b->head + b->count) % b->cap] = ln;
 	b->count++;
 	return b->base + b->count - 1;
+}
+
+/* 扩容指针数组 (只增不减), 环形顺序线性化到 head=0.
+ * 缩行数时不能只改 rows 就完: 旧行要留在 scrollback 里, 容量不够就得丢, 所以
+ * 变高时先把容量补上, 新行才不会被误当成"满了"而把历史行挤出去. */
+static int buf_reserve(TermBuf *b, int cap)
+{
+	TermLine **p;
+	int i;
+	if (!b || !b->lines || cap <= b->cap) return 1;
+	p = (TermLine **)term_mem(NULL, (SIZE_T)cap * sizeof(TermLine *));
+	if (!p) return 0;
+	for (i = 0; i < cap; i++) p[i] = NULL;
+	for (i = 0; i < b->count; i++) p[i] = b->lines[(b->head + i) % b->cap];
+	term_mem(b->lines, 0);
+	b->lines = p;
+	b->cap = cap;
+	b->head = 0;
+	return 1;
+}
+
+static void buf_clamp_cursor(TermBuf *b)
+{
+	int last;
+	if (!b || !b->lines || b->count <= 0) return;
+	last = b->base + b->count - 1;
+	if (b->cursorAbs > last) b->cursorAbs = last;
+	if (b->cursorAbs < b->base) b->cursorAbs = b->base;
+	if (b->savedAbs > last) b->savedAbs = last;
+	if (b->savedAbs < b->base) b->savedAbs = b->base;
+	b->wrapPending = 0;
 }
 
 /* 只保留最后一屏, 丢弃 scrollback. */
@@ -191,12 +221,45 @@ static void buf_drop_scrollback(UiTerm *t)
 
 /* ── 网格写入 ─────────────────────────────────────────────────────── */
 
+/* 清掉 col 所在宽字符的整对 cell (保留属性/底色).
+ * 只盖一半会留下半截 2 格字形压住新写的字; 续格单独留着还会被当字符再画一次. */
+static void term_wide_cell_blank(TermLine *ln, int col)
+{
+	uint32_t *d;
+	if (!ln || col < 0 || col >= ln->cols) return;
+	d = &ln->cell[col * CELL_SLOTS];
+	d[0] = (d[0] & ~(UTC_CHAR_MASK | UTC_WIDTH_MASK)) | (1u << UTC_WIDTH_SHIFT);
+}
+
+static void term_erase_wide(TermLine *ln, int col)
+{
+	uint32_t d0;
+	int w;
+	if (!ln || col < 0 || col >= ln->cols) return;
+	d0 = ln->cell[col * CELL_SLOTS];
+	w = (int)((d0 & UTC_WIDTH_MASK) >> UTC_WIDTH_SHIFT);
+	if (w == 2) {
+		term_wide_cell_blank(ln, col);
+		if (col + 1 < ln->cols
+			&& (ln->cell[(col + 1) * CELL_SLOTS] & UTC_WIDTH_MASK) == 0)
+			term_wide_cell_blank(ln, col + 1);
+	} else if (w == 0) {
+		term_wide_cell_blank(ln, col);
+		if (col > 0
+			&& (ln->cell[(col - 1) * CELL_SLOTS] & UTC_WIDTH_MASK)
+				== (2u << UTC_WIDTH_SHIFT))
+			term_wide_cell_blank(ln, col - 1);
+	}
+	ln->dirty = 1;
+}
+
 static void term_put_narrow(UiTerm *t, unsigned short ch)
 {
 	TermBuf *b = t->buf;
 	TermLine *ln = buf_cursor(b);
 	uint32_t *d;
 	if (!ln || b->cursorCol < 0 || b->cursorCol >= ln->cols) return;
+	term_erase_wide(ln, b->cursorCol);
 	d = &ln->cell[b->cursorCol * CELL_SLOTS];
 	d[0] = (uint32_t)ch | (1u << UTC_WIDTH_SHIFT) | t->curAttr;
 	d[1] = t->curFg;
@@ -212,6 +275,8 @@ static void term_put_wide(UiTerm *t, unsigned short hi, unsigned short lo)
 	uint32_t *d;
 	int c = b->cursorCol;
 	if (!ln || c < 0 || c + 1 >= ln->cols) return;
+	term_erase_wide(ln, c);
+	term_erase_wide(ln, c + 1);
 	d = &ln->cell[c * CELL_SLOTS];
 	d[0] = (uint32_t)hi | (2u << UTC_WIDTH_SHIFT) | t->curAttr;
 	d[1] = t->curFg;
@@ -229,6 +294,7 @@ static void term_blank_cell(UiTerm *t, int absRow, int col)
 	TermLine *ln = buf_at(t->buf, absRow);
 	uint32_t *d;
 	if (!ln || col < 0 || col >= ln->cols) return;
+	term_erase_wide(ln, col);
 	d = &ln->cell[col * CELL_SLOTS];
 	d[0] = (1u << UTC_WIDTH_SHIFT) | t->curAttr;
 	d[1] = t->curFg;
@@ -236,16 +302,35 @@ static void term_blank_cell(UiTerm *t, int absRow, int col)
 	ln->dirty = 1;
 }
 
+static void term_scroll_up(UiTerm *t, int topAbs, int botAbs, int n);
+static void term_scroll_down(UiTerm *t, int topAbs, int botAbs, int n);
+static int term_top_abs(const TermBuf *b, int rows);
+
 static void term_lf(UiTerm *t, int wrapped)
 {
 	TermBuf *b = t->buf;
-	int bottom, na;
+	int top, regTop, regBot, bottom, na;
 	if (!b) return;
+	top = term_top_abs(b, t->rows);
+	regTop = top + t->regTop;
+	regBot = top + t->regBot;
 	bottom = b->base + b->count - 1;
-	if (b->cursorAbs < bottom) {
+	if (regBot > bottom) regBot = bottom;
+	if (b->cursorAbs >= regTop && b->cursorAbs <= regBot) {
+		if (b->cursorAbs < regBot) {
+			b->cursorAbs++;
+		} else if (regTop == top && regBot == bottom && b == &t->main) {
+			/* 整屏滚动: 追加一行, 顶行自然落进 scrollback */
+			na = buf_append(b, t->cols);
+			if (na < 0) return;
+			b->cursorAbs = na;
+		} else {
+			term_scroll_up(t, regTop, regBot, 1);
+		}
+	} else if (b->cursorAbs < bottom) {
 		b->cursorAbs++;
 	} else {
-		na = buf_new_line(t);
+		na = buf_append(b, t->cols);
 		if (na < 0) return;
 		b->cursorAbs = na;
 	}
@@ -280,6 +365,16 @@ static void term_erase_line(UiTerm *t, int absRow, int from, int to)
 	if (!ln) return;
 	if (from < 0) from = 0;
 	if (to > ln->cols) to = ln->cols;
+	if (from < to) {
+		/* 擦除区间切在宽字符中间时, 区间外的另一半也得清: 留着会画到擦掉的位置.
+		 * to 处只清"首格在区内"的续格, 整个在区外的宽字符不能碰. */
+		term_erase_wide(ln, from);
+		if (to > 0 && to < ln->cols
+			&& (ln->cell[to * CELL_SLOTS] & UTC_WIDTH_MASK) == 0
+			&& (ln->cell[(to - 1) * CELL_SLOTS] & UTC_WIDTH_MASK)
+				== (2u << UTC_WIDTH_SHIFT))
+			term_wide_cell_blank(ln, to);
+	}
 	for (i = from; i < to; i++) {
 		uint32_t *d = &ln->cell[i * CELL_SLOTS];
 		d[0] = (1u << UTC_WIDTH_SHIFT) | t->curAttr;
@@ -289,24 +384,55 @@ static void term_erase_line(UiTerm *t, int absRow, int from, int to)
 	ln->dirty = 1;
 }
 
+/* 区域内滚动: 只搬行内容, 不增删行, 所以不会把内容挤进 scrollback. */
+static void term_scroll_up(UiTerm *t, int topAbs, int botAbs, int n)
+{
+	TermBuf *b = t->buf;
+	int i, k;
+	if (!b || n <= 0 || botAbs <= topAbs) return;
+	if (n > botAbs - topAbs + 1) n = botAbs - topAbs + 1;
+	for (i = topAbs; i + n <= botAbs; i++) {
+		TermLine *dst = buf_at(b, i), *src = buf_at(b, i + n);
+		if (dst && src) line_copy(dst, src);
+	}
+	for (k = botAbs - n + 1; k <= botAbs; k++)
+		term_erase_line(t, k, 0, t->cols);
+}
+
+static void term_scroll_down(UiTerm *t, int topAbs, int botAbs, int n)
+{
+	TermBuf *b = t->buf;
+	int i, k;
+	if (!b || n <= 0 || botAbs <= topAbs) return;
+	if (n > botAbs - topAbs + 1) n = botAbs - topAbs + 1;
+	for (i = botAbs; i - n >= topAbs; i--) {
+		TermLine *dst = buf_at(b, i), *src = buf_at(b, i - n);
+		if (dst && src) line_copy(dst, src);
+	}
+	for (k = topAbs; k < topAbs + n; k++)
+		term_erase_line(t, k, 0, t->cols);
+}
+
 static void term_erase_display(UiTerm *t, int mode)
 {
 	TermBuf *b = t->buf;
-	int i, last;
+	int i, top, last;
 	if (!b) return;
 	if (mode == 3) { buf_drop_scrollback(t); return; }
+	/* 只擦可见屏幕: 擦整块缓冲会把 scrollback 一起清掉, 与 xterm 不符 */
+	top = term_top_abs(b, t->rows);
+	last = b->base + b->count - 1;
 	if (mode == 2) {
-		for (i = 0; i < b->count; i++)
-			term_erase_line(t, b->base + i, 0, t->cols);
+		for (i = top; i <= last; i++)
+			term_erase_line(t, i, 0, t->cols);
 		return;
 	}
-	last = b->base + b->count - 1;
 	if (mode == 0) {
 		term_erase_line(t, b->cursorAbs, b->cursorCol, t->cols);
 		for (i = b->cursorAbs + 1; i <= last; i++)
 			term_erase_line(t, i, 0, t->cols);
 	} else if (mode == 1) {
-		for (i = b->base; i < b->cursorAbs; i++)
+		for (i = top; i < b->cursorAbs; i++)
 			term_erase_line(t, i, 0, t->cols);
 		term_erase_line(t, b->cursorAbs, 0, b->cursorCol + 1);
 	}
@@ -362,11 +488,26 @@ static void term_sgr(UiTerm *t, const TermVtParams *p)
 		case 38: case 48: {
 			int mode = TermVt_Sub(p, i, 0, -1);
 			uint32_t c;
-			if (mode == 5) c = palette256(TermVt_Sub(p, i, 1, 0));
-			else if (mode == 2)
+			if (mode == 5) {
+				c = palette256(TermVt_Sub(p, i, 1, 0));
+			} else if (mode == 2) {
 				c = Ui_ColorRGB(TermVt_Sub(p, i, 1, 0),
 					TermVt_Sub(p, i, 2, 0), TermVt_Sub(p, i, 3, 0));
-			else continue;
+			} else if (i + 1 < p->n) {
+				/* xterm 主流写法是分号: 38;5;n / 38;2;r;g;b, 颜色是独立
+				 * 主参数. 不往后吃掉它们的话 5/196 会被当普通 SGR 处理,
+				 * TERM=xterm-256color 下 git/ls/htop 的彩色全部失效. */
+				int m2 = TermVt_Param(p, i + 1, -1);
+				if (m2 == 5 && i + 2 < p->n) {
+					c = palette256(TermVt_Param(p, i + 2, 0));
+					i += 2;
+				} else if (m2 == 2 && i + 4 < p->n) {
+					c = Ui_ColorRGB(TermVt_Param(p, i + 2, 0),
+						TermVt_Param(p, i + 3, 0),
+						TermVt_Param(p, i + 4, 0));
+					i += 4;
+				} else continue;
+			} else continue;
 			if (v == 38) t->curFg = c; else t->curBg = c;
 			break;
 		}
@@ -395,6 +536,41 @@ static int term_width(unsigned short ch)
 	return 1;
 }
 
+static void term_send(UiTerm *t, const char *s, int n);
+
+/* DEC 特殊图形 (ESC ( 0): ncurses 的边框全靠它, 不映射就是一屏乱字母 */
+static unsigned short term_acs(unsigned short ch)
+{
+	switch (ch) {
+	case '`': return 0x25C6;   /* ◆ */
+	case 'a': return 0x2592;   /* ▒ */
+	case 'f': return 0x00B0;   /* ° */
+	case 'g': return 0x00B1;   /* ± */
+	case 'j': return 0x2518;   /* ┘ */
+	case 'k': return 0x2510;   /* ┐ */
+	case 'l': return 0x250C;   /* ┌ */
+	case 'm': return 0x2514;   /* └ */
+	case 'n': return 0x253C;   /* ┼ */
+	case 'o': return 0x23BA;   /* ⎺ */
+	case 'p': return 0x23BB;   /* ⎻ */
+	case 'q': return 0x2500;   /* ─ */
+	case 'r': return 0x23BC;   /* ⎼ */
+	case 's': return 0x23BD;   /* ⎽ */
+	case 't': return 0x251C;   /* ├ */
+	case 'u': return 0x2524;   /* ┤ */
+	case 'v': return 0x2534;   /* ┴ */
+	case 'w': return 0x252C;   /* ┬ */
+	case 'x': return 0x2502;   /* │ */
+	case 'y': return 0x2264;   /* ≤ */
+	case 'z': return 0x2265;   /* ≥ */
+	case '{': return 0x03C0;   /* π */
+	case '|': return 0x2260;   /* ≠ */
+	case '}': return 0x00A3;   /* £ */
+	case '~': return 0x00B7;   /* · */
+	default: return ch;
+	}
+}
+
 static void sink_print(void *user, const unsigned short *chars, int len)
 {
 	UiTerm *t = (UiTerm *)user;
@@ -412,6 +588,8 @@ static void sink_print(void *user, const unsigned short *chars, int len)
 		} else if (term_width(ch) == 2) {
 			wide = 1;
 		}
+		if (!wide && (t->charsetShift ? t->charsetG1 : t->charsetG0))
+			ch = term_acs(ch);
 		if (b->wrapPending) {
 			term_lf(t, 1);
 			b->cursorCol = 0;
@@ -425,8 +603,13 @@ static void sink_print(void *user, const unsigned short *chars, int len)
 		if (wide) term_put_wide(t, ch, lo);
 		else term_put_narrow(t, ch);
 		if (b->cursorCol >= t->cols) {
-			b->cursorCol = t->cols;
-			b->wrapPending = 1;
+			/* 关掉自动换行 (CSI ?7l) 时停在末列原地覆盖 */
+			if (t->autowrap) {
+				b->cursorCol = t->cols;
+				b->wrapPending = 1;
+			} else {
+				b->cursorCol = t->cols - 1;
+			}
 		}
 	}
 }
@@ -440,6 +623,8 @@ static void sink_execute(void *user, unsigned char c)
 	case 0x09: term_tab(t); break;
 	case 0x0A: case 0x0B: case 0x0C: term_lf(t, 0); break;
 	case 0x0D: term_cr(t); break;
+	case 0x0E: t->charsetShift = 1; break;   /* SO: 切到 G1 */
+	case 0x0F: t->charsetShift = 0; break;   /* SI: 回到 G0 */
 	default: break;
 	}
 }
@@ -448,11 +633,26 @@ static void sink_esc(void *user, unsigned int ident)
 {
 	UiTerm *t = (UiTerm *)user;
 	TermBuf *b = t->buf;
+	unsigned int pre = ident >> 8;
 	int c = ident & 0xFF;
 	if (!b) return;
+	/* 字符集指定: ESC ( 0 / ESC ( B (G0), ESC ) 0 / ESC ) B (G1) */
+	if (pre == '(' || pre == ')') {
+		int v = (c == '0') ? 1 : 0;
+		if (pre == '(') t->charsetG0 = v;
+		else t->charsetG1 = v;
+		return;
+	}
 	switch (c) {
 	case 'c':
 		t->curFg = t->defFg; t->curBg = t->defBg; t->curAttr = 0;
+		t->regTop = 0; t->regBot = t->rows - 1;
+		t->charsetG0 = t->charsetG1 = t->charsetShift = 0;
+		t->cursorVisible = 1; t->appCursorKeys = 0;
+		t->autowrap = 1; t->bracketedPaste = 0;
+		/* RIS 连屏幕模式一起回主屏: 停在 alt 屏时, shell 的 reset 之后
+		 * 提示符会写进没有 scrollback 的 alt 屏 */
+		if (t->buf != &t->main) { t->buf = &t->main; b = t->buf; }
 		b->savedAbs = b->savedCol = 0;
 		b->wrapPending = 0;
 		term_erase_display(t, 2);
@@ -461,26 +661,56 @@ static void sink_esc(void *user, unsigned int ident)
 		term_cr(t);
 		break;
 	case '7': b->savedAbs = b->cursorAbs; b->savedCol = b->cursorCol; break;
-	case '8':
+	case '8': {
+		int t8 = term_top_abs(b, t->rows);
+		int l8 = b->base + b->count - 1;
 		b->cursorAbs = b->savedAbs;
 		b->cursorCol = b->savedCol;
-		if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-		if (b->cursorAbs > b->base + b->count - 1)
-			b->cursorAbs = b->base + b->count - 1;
+		if (b->cursorAbs < t8) b->cursorAbs = t8;
+		if (b->cursorAbs > l8) b->cursorAbs = l8;
+		if (b->cursorCol < 0) b->cursorCol = 0;
+		if (b->cursorCol >= t->cols) b->cursorCol = t->cols - 1;
 		b->wrapPending = 0;
 		break;
+	}
 	case 'D': term_lf(t, 0); break;
-	case 'M': if (b->cursorAbs > b->base) b->cursorAbs--; break;
+	case 'E': term_lf(t, 0); term_cr(t); break;   /* NEL */
+	case 'M': {
+		int top = term_top_abs(b, t->rows);
+		int regTop = top + t->regTop, regBot = top + t->regBot;
+		if (regBot > b->base + b->count - 1) regBot = b->base + b->count - 1;
+		if (b->cursorAbs >= regTop && b->cursorAbs <= regBot) {
+			if (b->cursorAbs > regTop) b->cursorAbs--;
+			else term_scroll_down(t, regTop, regBot, 1);
+		} else if (b->cursorAbs > top) {
+			b->cursorAbs--;
+		}
+		b->wrapPending = 0;
+		break;
+	}
 	default: break;
 	}
 }
 
-static void set_alt_screen(UiTerm *t, int on)
+static void set_alt_screen(UiTerm *t, int on, int clearAlt)
 {
 	TermBuf *want = on ? &t->alt : &t->main;
+	int i, last;
 	if (t->buf == want) return;
 	t->buf = want;
+	/* 新屏幕按整屏滚动区起步: ncurses 进 alt 后会自己设区, 但先按整屏才安全 */
+	t->regTop = 0;
+	t->regBot = t->rows - 1;
+	if (clearAlt) {
+		last = want->base + want->count - 1;
+		for (i = want->base; i <= last; i++)
+			term_erase_line(t, i, 0, t->cols);
+		want->cursorAbs = term_top_abs(want, t->rows);
+		want->cursorCol = 0;
+		want->wrapPending = 0;
+	}
 	t->needBottom = 1;
+	t->follow = 1;
 }
 
 static int term_top_abs(const TermBuf *b, int rows)
@@ -490,6 +720,16 @@ static int term_top_abs(const TermBuf *b, int rows)
 	return top;
 }
 
+static int term_put_num(char *buf, int v)
+{
+	char tmp[12];
+	int n = 0, i, k = 0;
+	if (v < 0) v = 0;
+	do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v > 0);
+	for (i = n - 1; i >= 0; i--) buf[k++] = tmp[i];
+	return k;
+}
+
 static void sink_csi(void *user, unsigned int ident, const TermVtParams *p)
 {
 	UiTerm *t = (UiTerm *)user;
@@ -497,21 +737,30 @@ static void sink_csi(void *user, unsigned int ident, const TermVtParams *p)
 	int c = ident & 0xFF;
 	int a = TermVt_Param(p, 0, 0);
 	int n = TermVt_Param(p, 1, 0);
-	int i, top, last;
+	int i, top, last, regTop, regBot;
 	if (!b) return;
 	top = term_top_abs(b, t->rows);
 	last = b->base + b->count - 1;
+	regTop = top + t->regTop;
+	regBot = top + t->regBot;
+	if (regBot > last) regBot = last;
 	switch (c) {
-	case 'A':
+	case 'A': case 'F': {          /* CUU / CPL: 区内的不许越过区顶 */
+		int lim = (b->cursorAbs >= regTop) ? regTop : top;
 		b->cursorAbs -= a ? a : 1;
-		if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-		b->wrapPending = 0;
+		if (b->cursorAbs < lim) b->cursorAbs = lim;
+		if (c == 'F') term_cr(t);
+		else b->wrapPending = 0;
 		break;
-	case 'B':
+	}
+	case 'B': case 'E': {          /* CUD / CNL: 区内的不许越过区底 */
+		int lim = (b->cursorAbs <= regBot) ? regBot : last;
 		b->cursorAbs += a ? a : 1;
-		if (b->cursorAbs > last) b->cursorAbs = last;
-		b->wrapPending = 0;
+		if (b->cursorAbs > lim) b->cursorAbs = lim;
+		if (c == 'E') term_cr(t);
+		else b->wrapPending = 0;
 		break;
+	}
 	case 'C':
 		b->cursorCol += a ? a : 1;
 		if (b->cursorCol >= t->cols) b->cursorCol = t->cols - 1;
@@ -521,16 +770,6 @@ static void sink_csi(void *user, unsigned int ident, const TermVtParams *p)
 		b->cursorCol -= a ? a : 1;
 		if (b->cursorCol < 0) b->cursorCol = 0;
 		b->wrapPending = 0;
-		break;
-	case 'E':
-		b->cursorAbs += a ? a : 1;
-		if (b->cursorAbs > last) b->cursorAbs = last;
-		term_cr(t);
-		break;
-	case 'F':
-		b->cursorAbs -= a ? a : 1;
-		if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-		term_cr(t);
 		break;
 	case 'G': case '`':
 		b->cursorCol = (a ? a : 1) - 1;
@@ -582,66 +821,119 @@ static void sink_csi(void *user, unsigned int ident, const TermVtParams *p)
 		term_erase_line(t, b->cursorAbs, t->cols - cnt, t->cols);
 		break;
 	}
-	case 'L': {
-		int cnt = a ? a : 1, k;
-		for (k = 0; k < cnt; k++) {
-			for (i = last; i > b->cursorAbs; i--) {
-				TermLine *dst = buf_at(b, i);
-				TermLine *src = buf_at(b, i - 1);
-				if (dst && src) line_copy(dst, src);
+	case 'L':
+		/* 插行/删行只在滚动区内生效: 越过区底会把区外内容一起搬走 */
+		if (b->cursorAbs >= regTop && b->cursorAbs <= regBot)
+			term_scroll_down(t, b->cursorAbs, regBot, a ? a : 1);
+		break;
+	case 'M':
+		if (b->cursorAbs >= regTop && b->cursorAbs <= regBot)
+			term_scroll_up(t, b->cursorAbs, regBot, a ? a : 1);
+		break;
+	case 'S': term_scroll_up(t, regTop, regBot, a ? a : 1); break;
+	case 'T': term_scroll_down(t, regTop, regBot, a ? a : 1); break;
+	case 'r': {
+		int rt = a ? a : 1;
+		int rb = n ? n : t->rows;
+		if (rt < 1) rt = 1;
+		if (rb > t->rows) rb = t->rows;
+		if (rb <= rt) break;      /* top >= bottom: xterm 直接忽略 */
+		t->regTop = rt - 1;
+		t->regBot = rb - 1;
+		/* xterm: DECSTBM 把光标归到滚动区左上角, 不是屏顶. 归屏顶会落进
+		 * 区外, 之后程序按区内坐标画, 状态行就被覆盖了. */
+		b->cursorAbs = top + t->regTop;
+		b->cursorCol = 0;
+		b->wrapPending = 0;
+		break;
+	}
+	case 's': b->savedAbs = b->cursorAbs; b->savedCol = b->cursorCol; break;
+	case 'u':
+		b->cursorAbs = b->savedAbs;
+		b->cursorCol = b->savedCol;
+		/* 恢复位置夹到屏幕内: 保存之后可能滚过屏/改过尺寸,
+		 * 落到 scrollback 里会让后面的 ED 擦掉历史 */
+		if (b->cursorAbs < top) b->cursorAbs = top;
+		if (b->cursorAbs > last) b->cursorAbs = last;
+		if (b->cursorCol < 0) b->cursorCol = 0;
+		if (b->cursorCol >= t->cols) b->cursorCol = t->cols - 1;
+		b->wrapPending = 0;
+		break;
+	case 'd':
+		b->cursorAbs = top + (a ? a : 1) - 1;
+		if (b->cursorAbs < top) b->cursorAbs = top;
+		if (b->cursorAbs > last) b->cursorAbs = last;
+		b->wrapPending = 0;
+		break;
+	case 'n':
+		/* DSR: 不应答的话, 靠查询光标/状态的程序会一直等 */
+		if ((ident >> 8) == 0) {
+			if (a == 5) {
+				term_send(t, "\x1B[0n", 4);
+			} else if (a == 6) {
+				char buf[32];
+				int k = 0;
+				buf[k++] = '\x1B';
+				buf[k++] = '[';
+				k += term_put_num(buf + k, b->cursorAbs - top + 1);
+				buf[k++] = ';';
+				k += term_put_num(buf + k, b->cursorCol + 1);
+				buf[k++] = 'R';
+				term_send(t, buf, k);
 			}
-			term_erase_line(t, b->cursorAbs, 0, t->cols);
 		}
 		break;
-	}
-	case 'M': {
-		int cnt = a ? a : 1, k;
-		for (k = 0; k < cnt; k++) {
-			for (i = b->cursorAbs; i < last; i++) {
-				TermLine *dst = buf_at(b, i);
-				TermLine *src = buf_at(b, i + 1);
-				if (dst && src) line_copy(dst, src);
-			}
-			term_erase_line(t, last, 0, t->cols);
-		}
+	case 'c':
+		if ((ident >> 8) == 0) term_send(t, "\x1B[?1;2c", 7);
+		else if ((ident >> 8) == '>') term_send(t, "\x1B[>0;10;0c", 10);
 		break;
-	}
-	case 'S': {
-		int cnt = a ? a : 1, k;
-		for (k = 0; k < cnt; k++) if (buf_new_line(t) < 0) break;
-		if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-		if (b->cursorAbs > b->base + b->count - 1)
-			b->cursorAbs = b->base + b->count - 1;
-		break;
-	}
-	case 'T': {
-		int cnt = a ? a : 1, k;
-		for (k = 0; k < cnt && b->count > t->rows; k++) {
-			int idx = b->head;
-			line_free(b->lines[idx]);
-			b->lines[idx] = NULL;
-			b->head = (b->head + 1) % b->cap;
-			b->base++;
-			b->count--;
-		}
-		for (k = 0; k < cnt; k++) {
-			TermLine *ln = line_new(t->cols);
-			if (!ln) break;
-			b->lines[(b->head + b->count) % b->cap] = ln;
-			b->count++;
-		}
-		if (b->cursorAbs < b->base) b->cursorAbs = b->base;
-		if (b->cursorAbs > b->base + b->count - 1)
-			b->cursorAbs = b->base + b->count - 1;
-		break;
-	}
 	case 'm': term_sgr(t, p); break;
-	case 'h': case 'l':
-		if ((ident >> 8) == '?') {
-			int on = (c == 'h');
-			if (a == 1049) set_alt_screen(t, on);
+	case 'h': case 'l': {
+		int on = (c == 'h');
+		if ((ident >> 8) != '?') break;
+		switch (a) {
+		case 1: t->appCursorKeys = on; break;
+		case 7: t->autowrap = on; break;
+		case 25: t->cursorVisible = on; break;
+		case 2004: t->bracketedPaste = on; break;
+		case 47: case 1047: set_alt_screen(t, on, 0); break;
+		case 1048:
+			if (on) {
+				t->altSaveAbs = b->cursorAbs;
+				t->altSaveCol = b->cursorCol;
+				t->altSaveSet = 1;
+			} else if (t->altSaveSet) {
+				b->cursorAbs = t->altSaveAbs;
+				b->cursorCol = t->altSaveCol;
+				if (b->cursorAbs < b->base) b->cursorAbs = b->base;
+				if (b->cursorAbs > last) b->cursorAbs = last;
+				b->wrapPending = 0;
+			}
+			break;
+		case 1049:
+			if (on) {
+				t->altSaveAbs = b->cursorAbs;
+				t->altSaveCol = b->cursorCol;
+				t->altSaveSet = 1;
+				set_alt_screen(t, 1, 1);
+			} else {
+				set_alt_screen(t, 0, 0);
+				b = t->buf;      /* 切回主屏后 b/top/last 都得重取 */
+				top = term_top_abs(b, t->rows);
+				last = b->base + b->count - 1;
+				if (t->altSaveSet) {
+					b->cursorAbs = t->altSaveAbs;
+					b->cursorCol = t->altSaveCol;
+					if (b->cursorAbs < b->base) b->cursorAbs = b->base;
+					if (b->cursorAbs > last) b->cursorAbs = last;
+					b->wrapPending = 0;
+				}
+			}
+			break;
+		default: break;
 		}
 		break;
+	}
 	default: break;
 	}
 }
@@ -653,10 +945,9 @@ static void sink_osc(void *user, int id, const unsigned short *data, int len)
 	int i, n = len < 255 ? len : 255;
 	if (!t->titleFn || len <= 0) return;
 	if (id != 0 && id != 2) return;
-	for (i = 0; i < n; i++) {
-		unsigned short ch = data[i];
-		tmp[i] = ch > 0x7F ? (unsigned short)'?' : ch;
-	}
+	/* 解析器已把 UTF-8 解成 UTF-16, wchar_t 在 Windows 上就是 16 位,
+	 * 直接透传: 非 ASCII 标题不该被换成 '?' */
+	for (i = 0; i < n; i++) tmp[i] = data[i];
 	tmp[n] = 0;
 	t->titleFn((const wchar_t *)tmp, t->titleUser);
 }
@@ -698,6 +989,8 @@ void UiTerm_Feed(UiTerm *t, const unsigned char *bytes, int len)
 		t->feed[(t->feedHead + t->feedLen) % t->feedCap] = bytes[i];
 		t->feedLen++;
 	}
+	/* 队列只在渲染时消费, 不失效就只能等下一次光标闪烁 (530ms) 才上屏 */
+	if (t->ui) Ui_InvalidateRectPad(t->ui, t->rc, 4.0f);
 }
 
 static void term_drain(UiTerm *t)
@@ -827,30 +1120,41 @@ static uint32_t term_bg_of(uint32_t fg, uint32_t bg, uint32_t attr)
 	return bg;
 }
 
-/* 逐 cell 定位. 背景按连续同色合批成矩形 (矩形本身精确, 不会错位);
- * 前景逐字符画在 col*cellW 上, 位置只由列号决定, 与字形宽度无关. */
+/* 该 cell 是否什么都不画: 无字形 (空/空格)、无底色、无下划线. */
+static int term_cell_blank(const TermLine *ln, int col)
+{
+	uint32_t d0 = ln->cell[col * CELL_SLOTS];
+	uint32_t attr = d0 & UTC_ATTR_MASK;
+	unsigned short ch = (unsigned short)(d0 & UTC_CHAR_MASK);
+	if (ch && ch != 0x20) return 0;
+	if (attr & UTA_FLAG(UTA_UNDER)) return 0;
+	if (term_bg_of(ln->cell[col * CELL_SLOTS + 1],
+			ln->cell[col * CELL_SLOTS + 2], attr) & 0xFF000000u) return 0;
+	return 1;
+}
+
+/* 逐 cell 定位. 底色按连续同色合批成矩形 (矩形本身精确, 不会错位);
+ * 前景逐字符画在 col*cellW 上, 位置只由列号决定, 与字形宽度无关.
+ * 底色必须整行先铺完再画字形: 合批矩形是在一段 cell 走完时才填, 放在
+ * 字形之后会把这一段的文字全部盖掉 —— 有底色的行 (ncurses 的标题栏、
+ * 状态条、对话框) 文字整片消失就是这么来的. */
 static void term_paint_line(UiTerm *t, Gfx *g, GfxFont *f, TermLine *ln,
 	float y, float cellW, float lineH, float x0)
 {
-	int col, runStart;
+	int col, runStart, lastCol;
 	uint32_t runColor;
 	if (!ln) return;
+	/* 行尾裁剪: 右侧连续空白既无字形也无底色, 逐个进 Gfx_Text 只是白跑 */
+	lastCol = ln->cols - 1;
+	while (lastCol >= 0 && term_cell_blank(ln, lastCol)) lastCol--;
+
 	runStart = -1;
 	runColor = 0;
-	for (col = 0; col < ln->cols; col++) {
+	for (col = 0; col <= lastCol; col++) {
 		uint32_t d0 = ln->cell[col * CELL_SLOTS];
-		uint32_t d1 = ln->cell[col * CELL_SLOTS + 1];
-		uint32_t d2 = ln->cell[col * CELL_SLOTS + 2];
 		uint32_t attr = d0 & UTC_ATTR_MASK;
-		int w = (int)((d0 & UTC_WIDTH_MASK) >> UTC_WIDTH_SHIFT);
-		unsigned short ch = (unsigned short)(d0 & UTC_CHAR_MASK);
-		uint32_t fg, bg;
-		float cx, cw;
-
-		if (w == 0 && !ch) continue;      /* 宽字符续 cell: 随首 cell 一起画 */
-		fg = term_fg_of(t, d1, d2, attr);
-		bg = term_bg_of(d1, d2, attr);
-
+		uint32_t bg = term_bg_of(ln->cell[col * CELL_SLOTS + 1],
+			ln->cell[col * CELL_SLOTS + 2], attr);
 		if (bg & 0xFF000000u) {
 			if (runStart < 0) { runStart = col; runColor = bg; }
 			else if (bg != runColor) {
@@ -864,35 +1168,50 @@ static void term_paint_line(UiTerm *t, Gfx *g, GfxFont *f, TermLine *ln,
 				(float)(col - runStart) * cellW, lineH), runColor);
 			runStart = -1;
 		}
+	}
+	if (runStart >= 0)
+		Gfx_FillRect(g, Ui_Rect(x0 + (float)runStart * cellW, y,
+			(float)(lastCol + 1 - runStart) * cellW, lineH), runColor);
 
+	for (col = 0; col <= lastCol; col++) {
+		uint32_t d0 = ln->cell[col * CELL_SLOTS];
+		uint32_t d1 = ln->cell[col * CELL_SLOTS + 1];
+		uint32_t d2 = ln->cell[col * CELL_SLOTS + 2];
+		uint32_t attr = d0 & UTC_ATTR_MASK;
+		int w = (int)((d0 & UTC_WIDTH_MASK) >> UTC_WIDTH_SHIFT);
+		unsigned short ch = (unsigned short)(d0 & UTC_CHAR_MASK);
+		uint32_t fg;
+		float cx, cw;
+
+		if (w == 0 && !ch) continue;      /* 宽字符续 cell: 随首 cell 一起画 */
+		if (attr & UTA_FLAG(UTA_CONCEAL)) continue;
+		fg = term_fg_of(t, d1, d2, attr);
 		cx = x0 + (float)col * cellW;
 		cw = cellW * (float)(w == 2 ? 2 : 1);
-		if (!(attr & UTA_FLAG(UTA_CONCEAL))) {
-			if (w == 2 && col + 1 < ln->cols) {
-				uint32_t nx = ln->cell[(col + 1) * CELL_SLOTS];
-				unsigned short lo = (unsigned short)(nx & UTC_CHAR_MASK);
-				if (lo >= 0xDC00 && lo <= 0xDFFF) {
-					unsigned int cp = 0x10000u
-						+ (((unsigned int)ch - 0xD800u) << 10)
-						+ ((unsigned int)lo - 0xDC00u);
-					if (term_u8_cp(t, cp) > 0)
-						Gfx_Text(g, f, t->u8, Ui_Rect(cx, y, cw + 1.0f, lineH),
-							fg, GFX_TEXT_VCENTER);
-					col++;
-					continue;
-				}
+		if (w == 2 && col + 1 < ln->cols) {
+			uint32_t nx = ln->cell[(col + 1) * CELL_SLOTS];
+			unsigned short lo = (unsigned short)(nx & UTC_CHAR_MASK);
+			if (lo >= 0xDC00 && lo <= 0xDFFF) {
+				unsigned int cp = 0x10000u
+					+ (((unsigned int)ch - 0xD800u) << 10)
+					+ ((unsigned int)lo - 0xDC00u);
+				if (term_u8_cp(t, cp) > 0)
+					Gfx_Text(g, f, t->u8, Ui_Rect(cx, y, cw + 1.0f, lineH),
+						fg, GFX_TEXT_VCENTER);
+				if (attr & UTA_FLAG(UTA_UNDER))
+					Gfx_Line(g, cx, y + lineH - 1.0f, cx + cw,
+						y + lineH - 1.0f, fg, 1.0f);
+				col++;
+				continue;
 			}
-			if (ch && term_u8_cp(t, ch) > 0)
-				Gfx_Text(g, f, t->u8, Ui_Rect(cx, y, cw + 1.0f, lineH),
-					fg, GFX_TEXT_VCENTER);
 		}
+		if (ch && ch != 0x20 && term_u8_cp(t, ch) > 0)
+			Gfx_Text(g, f, t->u8, Ui_Rect(cx, y, cw + 1.0f, lineH),
+				fg, GFX_TEXT_VCENTER);
 		if (attr & UTA_FLAG(UTA_UNDER))
 			Gfx_Line(g, cx, y + lineH - 1.0f, cx + cw, y + lineH - 1.0f, fg, 1.0f);
 		if (w == 2 && col + 1 < ln->cols) col++;
 	}
-	if (runStart >= 0)
-		Gfx_FillRect(g, Ui_Rect(x0 + (float)runStart * cellW, y,
-			(float)(ln->cols - runStart) * cellW, lineH), runColor);
 }
 
 static void term_ensure_font(UiTerm *t, UiContext *ui)
@@ -941,6 +1260,11 @@ void UiTerm_Init(UiTerm *t, UiId id, int cols, int rows, int scrollback)
 	t->curFg = t->defFg;
 	t->curBg = t->defBg;
 	t->needBottom = 1;
+	t->follow = 1;
+	t->regTop = 0;
+	t->regBot = t->rows - 1;
+	t->cursorVisible = 1;
+	t->autowrap = 1;
 	buf_init(&t->main, t->rows + t->scrollback, t->cols, t->rows);
 	buf_init(&t->alt, t->rows, t->cols, t->rows);
 	t->buf = &t->main;
@@ -1006,6 +1330,14 @@ void UiTerm_Reset(UiTerm *t)
 	t->feedLen = 0;
 	t->feedHead = 0;
 	t->needBottom = 1;
+	t->follow = 1;
+	t->regTop = 0;
+	t->regBot = t->rows - 1;
+	t->charsetG0 = t->charsetG1 = t->charsetShift = 0;
+	t->cursorVisible = 1;
+	t->appCursorKeys = 0;
+	t->autowrap = 1;
+	t->bracketedPaste = 0;
 }
 
 void UiTerm_Resize(UiTerm *t, int cols, int rows)
@@ -1018,40 +1350,33 @@ void UiTerm_Resize(UiTerm *t, int cols, int rows)
 		for (i = 0; i < t->alt.count; i++)
 			line_resize(buf_at(&t->alt, t->alt.base + i), cols);
 		t->cols = cols;
+		/* 两块屏的列游标都要夹: 只夹当前屏, 切回去时旧列号会越界 */
+		if (t->main.cursorCol >= cols) t->main.cursorCol = cols - 1;
+		if (t->alt.cursorCol >= cols) t->alt.cursorCol = cols - 1;
+		if (t->main.savedCol >= cols) t->main.savedCol = cols - 1;
+		if (t->alt.savedCol >= cols) t->alt.savedCol = cols - 1;
 	}
 	if (rows != t->rows) {
-		TermBuf *b = &t->main;
-		if (rows > t->rows) {
-			int k;
-			for (k = 0; k < rows - t->rows; k++) {
-				int keep = b->cursorAbs;
-				if (buf_new_line(t) < 0) break;
-				b->cursorAbs = keep;
-			}
-		} else {
-			int k;
-			for (k = 0; k < t->rows - rows && b->count > rows; k++) {
-				int lastAbs = b->base + b->count - 1;
-				if (b->cursorAbs >= lastAbs) {
-					int idx = b->head;
-					line_free(b->lines[idx]);
-					b->lines[idx] = NULL;
-					b->head = (b->head + 1) % b->cap;
-					b->base++;
-					b->count--;
-				} else {
-					int idx = (b->head + b->count - 1) % b->cap;
-					line_free(b->lines[idx]);
-					b->lines[idx] = NULL;
-					b->count--;
-				}
-			}
-			if (b->cursorAbs >= b->base + b->count)
-				b->cursorAbs = b->base + b->count - 1;
-			if (b->cursorAbs < b->base) b->cursorAbs = b->base;
+		/* 行数变化只改"可见窗口"大小:
+		 * 变矮时多出来的行自然落到 top 之上, 变成 scrollback (xterm 语义),
+		 * 不能删 — 删了窗口拉回原高度时就找不回来了.
+		 * 变高时可见窗口会往上多吃 scrollback; 只有行数不够时才补空白行. */
+		if (t->main.cap < rows + t->scrollback)
+			buf_reserve(&t->main, rows + t->scrollback);
+		buf_reserve(&t->alt, rows);
+		while (t->main.count < rows) {
+			if (buf_append(&t->main, t->cols) < 0) break;
 		}
-		buf_shutdown(&t->alt);
-		buf_init(&t->alt, rows, cols, rows);
+		while (t->alt.count < rows) {
+			if (buf_append(&t->alt, t->cols) < 0) break;
+		}
+		buf_clamp_cursor(&t->main);
+		buf_clamp_cursor(&t->alt);
+		/* 滚动区用屏幕行号记, 行数一变旧区就落在屏幕外: 必须整屏重置,
+		 * 否则整屏换行会走"区内滚动"分支 — 内容整体上移且不落 scrollback,
+		 * 全屏程序 (nano/menuconfig) 一 resize 就丢标题行. */
+		t->regTop = 0;
+		t->regBot = rows - 1;
 		t->rows = rows;
 	}
 	if (t->buf->cursorCol >= t->cols) t->buf->cursorCol = t->cols - 1;
@@ -1074,8 +1399,10 @@ int UiTerm_Char(UiTerm *t, UiContext *ui, wchar_t ch)
 {
 	if (!t || !ui || ui->focusId != t->id) return 0;
 	term_drain_ime(t);
-	if (ch == L'\r' || ch == L'\n') term_send(t, "\r", 1);
-	else term_send_wtext(t, (const unsigned short *)&ch, 1);
+	/* 控制字符 (回车/退格/Tab/Ctrl+字母) 已由 UiTerm_Key 发过: TranslateMessage
+	 * 对同一个按键会再派一次 WM_CHAR, 这里再发就是双份输入. */
+	if (ch < 0x20) return 1;
+	term_send_wtext(t, (const unsigned short *)&ch, 1);
 	t->needBottom = 1;
 	return 1;
 }
@@ -1120,12 +1447,12 @@ int UiTerm_Key(UiTerm *t, UiContext *ui, UINT vk)
 	}
 	if (alt) return 0;
 	switch (vk) {
-	case VK_UP: term_send_seq(t, "\x1B[A"); return 1;
-	case VK_DOWN: term_send_seq(t, "\x1B[B"); return 1;
-	case VK_RIGHT: term_send_seq(t, "\x1B[C"); return 1;
-	case VK_LEFT: term_send_seq(t, "\x1B[D"); return 1;
-	case VK_HOME: term_send_seq(t, "\x1B[H"); return 1;
-	case VK_END: term_send_seq(t, "\x1B[F"); return 1;
+	case VK_UP: term_send_seq(t, t->appCursorKeys ? "\x1BOA" : "\x1B[A"); return 1;
+	case VK_DOWN: term_send_seq(t, t->appCursorKeys ? "\x1BOB" : "\x1B[B"); return 1;
+	case VK_RIGHT: term_send_seq(t, t->appCursorKeys ? "\x1BOC" : "\x1B[C"); return 1;
+	case VK_LEFT: term_send_seq(t, t->appCursorKeys ? "\x1BOD" : "\x1B[D"); return 1;
+	case VK_HOME: term_send_seq(t, t->appCursorKeys ? "\x1BOH" : "\x1B[H"); return 1;
+	case VK_END: term_send_seq(t, t->appCursorKeys ? "\x1BOF" : "\x1B[F"); return 1;
 	case VK_PRIOR: term_send_seq(t, "\x1B[5~"); return 1;
 	case VK_NEXT: term_send_seq(t, "\x1B[6~"); return 1;
 	case VK_DELETE: term_send_seq(t, "\x1B[3~"); return 1;
@@ -1255,9 +1582,11 @@ static void paste_clipboard(UiTerm *t, UiContext *ui)
 		while (n < 4095 && p[n]) { tmp[n] = (unsigned short)p[n]; n++; }
 		GlobalUnlock(h);
 		for (i = 0; i < n; i++) if (tmp[i] == L'\r') tmp[i] = L'\n';
-		term_send_seq(t, "\x1B[200~");
+		/* 只有程序自己开了 bracketed paste 才包标记, 否则 vim 之类会把
+		 * 标记当正文插进去 */
+		if (t->bracketedPaste) term_send_seq(t, "\x1B[200~");
 		term_send_wtext(t, tmp, n);
-		term_send_seq(t, "\x1B[201~");
+		if (t->bracketedPaste) term_send_seq(t, "\x1B[201~");
 	}
 	CloseClipboard();
 }
@@ -1271,15 +1600,21 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 	UiSurfaceStyle ss;
 	UiRect inner;
 	float contentH, lineH, cellW, offset, frac;
-	int topAbs, r, rows, focused, base, count, lastAbs;
+	int topAbs, r, rows, paintRows, focused, base, count, lastAbs;
 
 	if (!t || !ui || !ui->gfx || !ui->theme || rc.w <= 0 || rc.h <= 0) return 0;
-	if (!t->buf || !t->buf->lines || t->buf->count <= 0) return 0;
-	th = ui->theme;
-	g = ui->gfx;
+	t->ui = ui;
 	t->rc = rc;
 	term_drain(t);
 	term_drain_ime(t);
+	/* 本帧预算没吃完: 再要一帧, 否则剩下的字节要等下一次外部失效 */
+	if (t->feedLen > 0) Ui_InvalidateRectPad(ui, rc, 4.0f);
+	/* 新输出到达: 上一帧贴底才继续跟随; 本帧有滚轮手势就把滚动条让给用户 */
+	if (ui->wheelTarget == t->sv.id && ui->wheelDelta != 0.0f) t->follow = 0;
+	if (t->follow) t->needBottom = 1;
+	if (!t->buf || !t->buf->lines || t->buf->count <= 0) return 0;
+	th = ui->theme;
+	g = ui->gfx;
 
 	if (!enabled && ui->focusId == t->id) Ui_SetFocusId(ui, UI_ID_NONE);
 	focused = enabled && ui->focusId == t->id;
@@ -1341,6 +1676,7 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 	offset = t->sv.offset;
 	if (offset < 0) offset = 0;
 	if (offset > contentH - inner.h) offset = contentH - inner.h;
+	t->follow = (t->sv.target >= contentH - inner.h - 0.5f) ? 1 : 0;
 	topAbs = base + (int)(offset / lineH + 0.0001f);
 	if (topAbs > base + count - rows) topAbs = base + count - rows;
 	if (topAbs < base) topAbs = base;
@@ -1373,7 +1709,9 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 
 	Gfx_PushClip(g, inner);
 	lastAbs = base + count - 1;
-	for (r = 0; r < rows; r++) {
+	/* 带小数偏移时底部会露出半行, 少画一行就把最后一行 (提示符所在行) 丢了 */
+	paintRows = rows + (frac > 0.0f ? 1 : 0);
+	for (r = 0; r < paintRows; r++) {
 		int abs = topAbs + r;
 		if (abs > lastAbs) break;
 		term_paint_line(t, g, t->font, buf_at(t->buf, abs),
@@ -1399,9 +1737,9 @@ int UiTerm_Ui(UiTerm *t, UiContext *ui, UiRect rc, int enabled)
 		}
 	}
 
-	if (focused && t->blinkOn) {
+	if (focused && t->blinkOn && t->cursorVisible) {
 		int crow = t->buf->cursorAbs - topAbs;
-		if (crow >= 0 && crow < rows && t->buf->cursorCol < t->cols) {
+		if (crow >= 0 && crow < paintRows && t->buf->cursorCol < t->cols) {
 			float cx = inner.x + (float)t->buf->cursorCol * cellW;
 			float cy = inner.y + (float)crow * lineH - frac;
 			Gfx_FillRect(g, Ui_Rect(cx, cy, 2.0f, lineH), th->text);

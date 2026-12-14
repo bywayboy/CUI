@@ -80,6 +80,7 @@ typedef struct UiTerm {
 	UiScrollView sv;
 	UiEdit imeEdit;
 	UiIme *ime;
+	UiContext *ui;        /* 首帧记下: Feed 在 GUI 线程据此失效文本区 */
 
 	int cols, rows, scrollback;
 	TermBuf main;
@@ -111,6 +112,17 @@ typedef struct UiTerm {
 	int selHeadAbs, selHeadCol;
 
 	int blinkOn, wasFocused, needBottom, hasNewOutput;
+	int follow;            /* 上一帧是否贴底: 贴底才跟随新输出, 上翻后不抢滚动条 */
+
+	/* 屏幕状态. 滚动区是 0 基屏幕行 (含两端), 缺省整屏.
+	 * 全屏程序 (ncurses/dialog) 靠它做局部滚动, 没有它内容会整屏乱跑. */
+	int regTop, regBot;
+	int charsetG0, charsetG1, charsetShift;  /* 0 = ASCII, 1 = DEC 特殊图形 */
+	int cursorVisible;     /* CSI ?25h/l */
+	int appCursorKeys;     /* CSI ?1h/l: 方向键发 ESC O x */
+	int autowrap;          /* CSI ?7h/l */
+	int bracketedPaste;    /* CSI ?2004h/l: 粘贴要包 ESC[200~ */
+	int altSaveSet, altSaveAbs, altSaveCol;  /* CSI ?1049h/l 的光标保存 */
 	UiRect rc;
 
 	/* 逐字符绘制的 UTF-8 临时缓冲 */

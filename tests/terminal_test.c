@@ -221,6 +221,31 @@ static void test_sgr(void)
 	UiTerm_Shutdown(&t);
 }
 
+static void test_sgr_ext(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	int base;
+	UiTerm_Init(&t, 12, 10, 4, 20);
+	base = UiTerm_FirstRow(&t);
+	/* 分号形式: 38;5;196 = 5,0,0 -> 255,0,0; 48;2;r;g;b 同理.
+	 * 颜色参数是独立主参数, 吃掉之后 1 仍要按粗体生效. */
+	UiTerm_Feed(&t, (const unsigned char *)
+		"\x1B[38;5;196;1mA\x1B[48;2;1;2;3mB\x1B[0m", 32);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 3, 0, &c) && (c.content & 0xFFFF) == 'A');
+	CHECK((c.fg & 0xFFFFFF) == 0xFF0000u);
+	CHECK(c.content & UTA_FLAG(UTA_BOLD));
+	CHECK(UiTerm_CellAt(&t, base + 3, 1, &c) && (c.content & 0xFFFF) == 'B');
+	CHECK((c.bg & 0xFFFFFF) == 0x010203u);
+	/* 冒号子参数形式继续可用 */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[38:5:46mC", 12);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 3, 2, &c) && (c.content & 0xFFFF) == 'C');
+	CHECK((c.fg & 0xFFFFFF) == 0x00FF00u);
+	UiTerm_Shutdown(&t);
+}
+
 static void test_wide(void)
 {
 	UiTerm t;
@@ -236,6 +261,24 @@ static void test_wide(void)
 	CHECK((a.content & 0xFFFF) == 0x4F60);
 	CHECK((a.content & UTC_WIDTH_MASK) == (2u << UTC_WIDTH_SHIFT));
 	CHECK((b.content & UTC_WIDTH_MASK) == 0);
+	UiTerm_Shutdown(&t);
+}
+
+static void test_wide_overwrite(void)
+{
+	UiTerm t;
+	UiTermCell a, b;
+	int base;
+	UiTerm_Init(&t, 14, 8, 3, 20);
+	base = UiTerm_FirstRow(&t);
+	/* 你 占 0-1 列; 只盖续格: 首格必须一并清掉, 否则会留半截 2 格字形 */
+	UiTerm_Feed(&t, (const unsigned char *)"\xE4\xBD\xA0\x1B[3;2HZ", 10);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &a));
+	CHECK(UiTerm_CellAt(&t, base + 2, 1, &b));
+	CHECK((a.content & 0xFFFF) == 0);
+	CHECK((a.content & UTC_WIDTH_MASK) == (1u << UTC_WIDTH_SHIFT));
+	CHECK((b.content & 0xFFFF) == 'Z');
 	UiTerm_Shutdown(&t);
 }
 
@@ -283,6 +326,19 @@ static void test_resize(void)
 	CHECK(t.cols == 4);
 	base = UiTerm_FirstRow(&t);
 	CHECK(UiTerm_CellAt(&t, base + 3, 3, &c) && (c.content & 0xFFFF) == 'D');
+	/* 行数变化后滚动区必须回到整屏: 旧区留在屏幕上会让整屏换行走"区内
+	 * 滚动", 内容整体上移且不落 scrollback (全屏程序丢标题行). */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[1;3r", 6);
+	UiTerm_Pump(&t);
+	CHECK(t.regTop == 0 && t.regBot == 2);
+	UiTerm_Resize(&t, 4, 5);
+	CHECK(t.regTop == 0 && t.regBot == 4);
+	CHECK(UiTerm_LineCount(&t) == 6);          /* 变矮不删行, 多出的落 scrollback */
+	CHECK(UiTerm_CellAt(&t, base + 3, 3, &c) && (c.content & 0xFFFF) == 'D');
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[5;1H\n", 8);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_LineCount(&t) == 7);          /* 底部换行追加行, 不是区内滚动 */
+	CHECK(UiTerm_CellAt(&t, base + 3, 3, &c) && (c.content & 0xFFFF) == 'D');
 	UiTerm_Shutdown(&t);
 }
 
@@ -303,6 +359,149 @@ static void test_erase(void)
 	UiTerm_Shutdown(&t);
 }
 
+/* ── 全屏程序要的序列 ─────────────────────────────────────────────── */
+
+static char g_reply[128];
+static int g_replyLen;
+
+static void on_input(const char *bytes, int len, void *user)
+{
+	int i;
+	(void)user;
+	for (i = 0; i < len && g_replyLen < 127; i++) g_reply[g_replyLen++] = bytes[i];
+	g_reply[g_replyLen] = 0;
+}
+
+static void test_region(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	int base;
+	UiTerm_Init(&t, 7, 6, 4, 20);
+	base = UiTerm_FirstRow(&t);
+	UiTerm_Feed(&t, (const unsigned char *)
+		"\x1B[1;1H1\x1B[2;1H2\x1B[3;1H3\x1B[4;1H4", 28);
+	UiTerm_Pump(&t);
+	/* 滚动区 = 第 2..3 行, 之后光标回左上 */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[2;3r\x1B[3;1H\n", 13);
+	UiTerm_Pump(&t);
+	/* 区底换行只滚区内: 行2 <- 行3, 行3 清空; 区外的行1/行4 不动 */
+	CHECK(UiTerm_LineCount(&t) == 4);
+	CHECK(UiTerm_CellAt(&t, base + 0, 0, &c) && (c.content & 0xFFFF) == '1');
+	CHECK(UiTerm_CellAt(&t, base + 1, 0, &c) && (c.content & 0xFFFF) == '3');
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &c) && (c.content & 0xFFFF) == 0);
+	CHECK(UiTerm_CellAt(&t, base + 3, 0, &c) && (c.content & 0xFFFF) == '4');
+	/* 区顶反向换行 (ESC M): 行2 <- 行3(空), 行3 <- 行2 */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[2;1H\x1BM", 8);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 1, 0, &c) && (c.content & 0xFFFF) == 0);
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &c) && (c.content & 0xFFFF) == '3');
+	CHECK(UiTerm_CellAt(&t, base + 3, 0, &c) && (c.content & 0xFFFF) == '4');
+	/* 删行同样不出区 */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[2;1H\x1B[M", 9);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 1, 0, &c) && (c.content & 0xFFFF) == '3');
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &c) && (c.content & 0xFFFF) == 0);
+	CHECK(UiTerm_CellAt(&t, base + 3, 0, &c) && (c.content & 0xFFFF) == '4');
+	UiTerm_Shutdown(&t);
+}
+
+static void test_region_cursor(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	int base;
+	UiTerm_Init(&t, 13, 6, 5, 20);
+	base = UiTerm_FirstRow(&t);
+	/* DECSTBM 要把光标归到滚动区左上角; 之后 CUU 不许越过区顶.
+	 * 归屏顶或者放开区界, 全屏程序的状态行就被覆盖. */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[3;5rX\x1B[5AY", 12);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 0, 0, &c) && (c.content & 0xFFFF) == 0);
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &c) && (c.content & 0xFFFF) == 'X');
+	CHECK(UiTerm_CellAt(&t, base + 2, 1, &c) && (c.content & 0xFFFF) == 'Y');
+	UiTerm_Shutdown(&t);
+}
+
+static void test_acs(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	int base;
+	UiTerm_Init(&t, 8, 6, 4, 20);
+	base = UiTerm_FirstRow(&t);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[1;1H\x1B(0lqk\x1B(BA", 18);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, base + 0, 0, &c) && (c.content & 0xFFFF) == 0x250C);
+	CHECK(UiTerm_CellAt(&t, base + 0, 1, &c) && (c.content & 0xFFFF) == 0x2500);
+	CHECK(UiTerm_CellAt(&t, base + 0, 2, &c) && (c.content & 0xFFFF) == 0x2510);
+	CHECK(UiTerm_CellAt(&t, base + 0, 3, &c) && (c.content & 0xFFFF) == 'A');
+	UiTerm_Shutdown(&t);
+}
+
+static void test_dsr(void)
+{
+	UiTerm t;
+	UiTerm_Init(&t, 9, 8, 4, 20);
+	UiTerm_SetInputHandler(&t, on_input, NULL);
+	g_replyLen = 0;
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[2;3H\x1B[6n", 10);
+	UiTerm_Pump(&t);
+	CHECK(g_replyLen == 6 && memcmp(g_reply, "\x1B[2;3R", 6) == 0);
+	g_replyLen = 0;
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[c", 3);
+	UiTerm_Pump(&t);
+	CHECK(g_replyLen > 0 && g_reply[0] == '\x1B' && g_reply[1] == '[');
+	UiTerm_Shutdown(&t);
+}
+
+static void test_alt_screen(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	UiTerm_Init(&t, 10, 6, 4, 20);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[1;1Hmain", 10);
+	UiTerm_Pump(&t);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1049h", 8);
+	UiTerm_Pump(&t);
+	/* 进 alt 屏幕要先清屏 */
+	CHECK(UiTerm_CellAt(&t, UiTerm_FirstRow(&t) + 0, 0, &c)
+		&& (c.content & 0xFFFF) == 0);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[1;1Halt", 9);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, UiTerm_FirstRow(&t) + 0, 0, &c)
+		&& (c.content & 0xFFFF) == 'a');
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1049l", 8);
+	UiTerm_Pump(&t);
+	/* 回主屏: 原内容还在 */
+	CHECK(UiTerm_CellAt(&t, UiTerm_FirstRow(&t) + 0, 0, &c)
+		&& (c.content & 0xFFFF) == 'm');
+	/* 在 alt 屏里收到 RIS: 必须回主屏, 否则 reset 之后的 shell 输出写进 alt */
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?1049h", 8);
+	UiTerm_Pump(&t);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B" "cz", 3);
+	UiTerm_Pump(&t);
+	CHECK(UiTerm_CellAt(&t, UiTerm_FirstRow(&t) + 3, 0, &c)
+		&& (c.content & 0xFFFF) == 'z');
+	UiTerm_Shutdown(&t);
+}
+
+static void test_nowrap(void)
+{
+	UiTerm t;
+	UiTermCell c;
+	int base;
+	UiTerm_Init(&t, 11, 4, 3, 20);
+	base = UiTerm_FirstRow(&t);
+	UiTerm_Feed(&t, (const unsigned char *)"\x1B[?7lABCDE", 10);
+	UiTerm_Pump(&t);
+	/* 关自动换行: 末列原地覆盖, 不产生新行 */
+	CHECK(UiTerm_LineCount(&t) == 3);
+	CHECK(UiTerm_CellAt(&t, base + 2, 0, &c) && (c.content & 0xFFFF) == 'A');
+	CHECK(UiTerm_CellAt(&t, base + 2, 3, &c) && (c.content & 0xFFFF) == 'E');
+	UiTerm_Shutdown(&t);
+}
+
 void __stdcall startup(void)
 {
 	static char buf[96];
@@ -313,10 +512,18 @@ void __stdcall startup(void)
 	test_vt_utf8();
 	test_grid();
 	test_sgr();
+	test_sgr_ext();
 	test_wide();
+	test_wide_overwrite();
 	test_scrollback();
 	test_resize();
 	test_erase();
+	test_region();
+	test_region_cursor();
+	test_acs();
+	test_dsr();
+	test_alt_screen();
+	test_nowrap();
 	sprintf(buf, "terminal: %d passed, %d failed\n", g_pass, g_fail);
 	out_(buf);
 	ExitProcess(g_fail ? 1u : 0u);
