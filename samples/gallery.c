@@ -10104,6 +10104,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 	cb.ime = on_ime;
 	cb.timer = on_timer;
 	cb.nchittest = on_nchittest;
+	{
+		UiAppShadow sh = UiApp_ShadowDefault();
+		UiApp_EnableWindowShadow(&sh);
+	}
 	return UiApp_Run(L"CUI 组件画廊", 1160, 780, UI_THEME_LIGHT, &cb, &g_gl);
 }
 

@@ -29,9 +29,13 @@ typedef struct UiIme {
 	HIMC    ctx;      /* 禁用输入法时摘下来的输入上下文 */
 	int     off;      /* 1 = 当前已摘掉 (ImmAssociateContext(NULL)) */
 	int     seen;     /* 当前字段收到过组合消息: WM_IME_CHAR 不再直插 (防双字) */
+	LONG    orgX, orgY; /* 内容区在客户区中的原点 (物理像素, 窗口阴影边距) */
 } UiIme;
 
 void UiIme_Init(UiIme *m, HWND hwnd);
+
+/* 告诉 IME 内容区原点: 编辑框插入点是内容区坐标, 组合/候选窗要客户区坐标 */
+void UiIme_SetOrigin(UiIme *m, LONG px, LONG py);
 
 /* 切换聚焦字段: 取消旧字段未上屏的组合, 按新字段的开关落实输入法, 重置探测标志。 */
 void UiIme_SetFocus(UiIme *m, UiEdit *e);

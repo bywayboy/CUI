@@ -324,6 +324,29 @@ void Gfx_LayerDestroy(GfxLayer *l);
 int  Gfx_LayerBeginInline(Gfx *g, GfxLayer *l);
 int  Gfx_LayerEndInline(Gfx *g);
 
+/* ── 顶层窗口阴影 ────────────────────────────────────────────────────
+ * 为自绘圆角窗口垫软阴影: 主交换链保持内容尺寸, 由视觉偏移放到窗口内缩
+ * 位置; 窗口四周透明边距里渲染一块独立阴影表面 (DComp surface, GPU 端
+ * D2D 圆角剪影 + 内置 Shadow 效果落边), 只在布局变化时重绘. 仅 DComp 路径可用,
+ * ULW 返回 0. 窗口矩形扩边、边距区命中测试 (点穿/贴边缩放) 由调用方负责. */
+typedef struct GfxWindowShadow {
+	float radius;     /* 内容轮廓圆角 (DIP) */
+	float blur;       /* 落边宽度, 近似高斯 sigma (DIP); 0 = 硬边 */
+	float dx, dy;     /* 阴影偏移 (DIP), 光从上方来则 dy > 0 */
+	GfxColor color;   /* 0xAARRGGBB */
+} GfxWindowShadow;
+
+/* 安装视觉树 root -> [阴影 | 主内容]; 在 Gfx_Resize 之后调用一次, 1 = 成功.
+ * 阴影是 GPU 渲染的固定表面 (DComp 滤镜在部分 Win10 运行时不可用),
+ * 只有尺寸/DPI 变化才重绘. 设备丢失回退 ULW 后自动失效 (OK 变 0). */
+int  Gfx_WindowShadowEnable(Gfx *g, const GfxWindowShadow *ws);
+int  Gfx_WindowShadowOK(Gfx *g);
+/* 每次 Gfx_Resize(内容 px) 之后调用: 内容区四边边距 px, 全 0 = 隐藏
+ * (最大化/全屏). 参数与上次相同时是 no-op. */
+void Gfx_WindowShadowLayout(Gfx *g, int l, int t, int r, int b);
+/* 失焦淡化 (0..1), 只改合成透明度, 不重画阴影表面. */
+void Gfx_WindowShadowSetOpacity(Gfx *g, float mul);
+
 /* ── GPU 效果 (D2D effect) ──────────────────────────────────────────
  * 先支持 D2D 内置效果 + 一个自定义 HLSL (Grain). 仅 DComp 路径可用;
  * ULW 回退时创建失败, 应用应跳过效果直接绘制.

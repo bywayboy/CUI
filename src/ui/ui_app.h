@@ -79,9 +79,27 @@ struct UiApp {
 	int fullRedraw;
 	int tracking;
 	int sysKeyHandled;       /* Alt 组合键已被 cb->key 消费: 配对的 WM_SYSCHAR 要吞掉 */
+	int shadowOn;            /* 窗口阴影已启用 (UiApp_EnableWindowShadow) */
 	void *user;
 	const UiAppCallbacks *cb;
 };
+
+/* 顶层窗口阴影参数 (DIP)。光从上方来, dy > 0 阴影偏向下方。
+ * 只有 DComp 呈现路径支持; ULW 回退时自动退化为无阴影。 */
+typedef struct UiAppShadow {
+	float radius;      /* 内容轮廓圆角 */
+	float blur;        /* 高斯 sigma */
+	float dx, dy;      /* 阴影偏移 */
+	unsigned color;    /* 0xAARRGGBB */
+	float inactiveMul; /* 失焦时阴影不透明度倍率 */
+} UiAppShadow;
+
+UiAppShadow UiApp_ShadowDefault(void);
+
+/* 为下一个 UiApp_Run 创建的窗口垫软阴影; NULL = 关闭。
+ * 必须在 UiApp_Run 之前调用。窗口矩形四周外扩出透明边距, 边距区点穿,
+ * 内容边缘 ±6 DIP 内仍是缩放热区; 最大化时自动收起。 */
+void UiApp_EnableWindowShadow(const UiAppShadow *cfg);
 
 /* 阻塞运行直到窗口关闭; 返回进程退出码。title 为 UTF-16。 */
 int  UiApp_Run(const wchar_t *title, int widthDip, int heightDip,

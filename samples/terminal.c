@@ -296,6 +296,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 	cb.timer = on_timer;
 	cb.nchittest = on_nchittest;
 	cb.shutdown = on_shutdown;
+	{
+		UiAppShadow sh = UiApp_ShadowDefault();   /* 圆角 14 与 CHROME_RADIUS 一致 */
+		UiApp_EnableWindowShadow(&sh);
+	}
 	return UiApp_Run(L"CUI Terminal", 960, 640, UI_THEME_DARK, &cb, &g_demo);
 }
 

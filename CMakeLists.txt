@@ -66,7 +66,7 @@ set(CUI_COPTS
 
 set(CUI_SYS_LIBS
   kernel32 user32 gdi32 d2d1 dwrite d3d11 dxgi dcomp ole32 uuid advapi32
-  shell32 imm32 winmm ws2_32 secur32 crypt32 bcrypt iphlpapi windowscodecs)
+  shell32 imm32 winmm ws2_32 secur32 crypt32 bcrypt iphlpapi windowscodecs dwmapi)
 set(CUI_LINK_OPTS /NODEFAULTLIB /ENTRY:startup /OPT:REF /OPT:ICF /Brepro /MANIFEST:NO)
 
 # 按配置分目录 (Debug/Release/...), 避免互相覆盖; 用 $<CONFIG> 让 VS 生成标准大小写。
@@ -186,7 +186,7 @@ cui_src(CUI_SRC
   ui_frame ui_timer ui_ime ui_paint ui_theme ui_widgets ui_icon ui_popup
   ui_tooltip ui_controls ui_select ui_menu ui_feecard ui_design_util ui_design_model ui_design_json
   ui_design_io ui_form_layout ui_design_runtime ui_design_codegen ui_dialog ui_textarea ui_code_edit ui_button_group
-  ui_toast ui_loading ui_input ui_app ui_color_select ui_qrcode ui_ring_progress ui_progress
+  ui_toast ui_loading ui_input ui_app ui_shadow ui_color_select ui_qrcode ui_ring_progress ui_progress
   ui_scroll ui_tab ui_nav ui_pagination ui_datetime ui_datepicker ui_fx ui_image
   term_vt ui_term term_ptty
   net_base net_tcp net_dns net_tls net_http net_ws net_udp net_file net_etw net_hls net_hls_mux ui_net net_ws_server

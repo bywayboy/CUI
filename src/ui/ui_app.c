@@ -2,10 +2,34 @@
 #include <imm.h>
 #include <string.h>
 #include "ui/ui_app.h"
+#include "ui/ui_shadow_int.h"
 #include "gfx/gfx_fx.h"
 #include "log.h"
 
 static int g_classReady;
+
+/* 阴影接线表 (定义在 ui_shadow.c); 未 opt-in 的程序这里是 NULL, 该 obj 不会被链接 */
+const UiAppShadowHooks *UiApp_GShadow;
+
+/* 阴影边距: 内容区 = 客户区扣掉这四条 (物理像素)。未启用/最大化时全 0。 */
+static void app_insets_px(UiApp *app, int *l, int *t, int *r, int *b)
+{
+	if (app && app->shadowOn && UiApp_GShadow && UiApp_GShadow->insets) {
+		UiApp_GShadow->insets(app, l, t, r, b);
+		return;
+	}
+	*l = *t = *r = *b = 0;
+}
+
+/* 客户区物理像素 -> 内容区 DIP (鼠标消息坐标转换) */
+static void app_pt_dip(UiApp *app, POINT pt, float *x, float *y)
+{
+	int l, t, r, b;
+	float s = app->scale > 0.0f ? app->scale : 1.0f;
+	app_insets_px(app, &l, &t, &r, &b);
+	*x = (float)(pt.x - l) / s;
+	*y = (float)(pt.y - t) / s;
+}
 
 static void app_apply_dpi(UiApp *app)
 {
@@ -25,18 +49,21 @@ static void app_apply_dpi(UiApp *app)
 static void app_place_window(UiApp *app, int widthDip, int heightDip)
 {
 	RECT wa;
-	int wwan, whan, w, h, x, y;
+	int l, t, r, b, wwan, whan, cw, ch, w, h, x, y;
 	SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
 	wwan = wa.right - wa.left;
 	whan = wa.bottom - wa.top;
-	w = (int)(widthDip * app->scale + 0.5f);
-	h = (int)(heightDip * app->scale + 0.5f);
-	/* 低分辨率/高缩放下请求尺寸可能大于显示器工作区: 先夹到工作区,
-	 * 否则窗口初始位置和右下部分会直接跑到屏幕外. */
-	if (w > wwan) w = wwan;
-	if (h > whan) h = whan;
-	if (w < 1) w = 1;
-	if (h < 1) h = 1;
+	cw = (int)(widthDip * app->scale + 0.5f);
+	ch = (int)(heightDip * app->scale + 0.5f);
+	app_insets_px(app, &l, &t, &r, &b);
+	/* 低分辨率/高缩放下请求尺寸可能大于显示器工作区: 先夹内容尺寸,
+	 * 再补阴影边距, 否则窗口初始位置和右下部分会直接跑到屏幕外. */
+	if (cw + l + r > wwan) cw = wwan - l - r;
+	if (ch + t + b > whan) ch = whan - t - b;
+	if (cw < 1) cw = 1;
+	if (ch < 1) ch = 1;
+	w = cw + l + r;
+	h = ch + t + b;
 	x = wa.left + (wwan - w) / 2;
 	y = wa.top + (whan - h) / 2;
 	SetWindowPos(app->hwnd, NULL, x, y, w, h,
@@ -47,12 +74,14 @@ static void app_invalidate_rect(UiApp *app, UiRect rc, float pad)
 {
 	RECT r;
 	float s;
+	int l, t, rr, b;
 	if (!app || !app->hwnd || rc.w <= 0.0f || rc.h <= 0.0f) return;
 	s = app->scale > 0.0f ? app->scale : 1.0f;
-	r.left = (LONG)((rc.x - pad) * s);
-	r.top = (LONG)((rc.y - pad) * s);
-	r.right = (LONG)((rc.x + rc.w + pad) * s + 1.0f);
-	r.bottom = (LONG)((rc.y + rc.h + pad) * s + 1.0f);
+	app_insets_px(app, &l, &t, &rr, &b);
+	r.left = l + (LONG)((rc.x - pad) * s);
+	r.top = t + (LONG)((rc.y - pad) * s);
+	r.right = l + (LONG)((rc.x + rc.w + pad) * s + 1.0f);
+	r.bottom = t + (LONG)((rc.y + rc.h + pad) * s + 1.0f);
 	InvalidateRect(app->hwnd, &r, FALSE);
 }
 
@@ -96,14 +125,43 @@ static void app_apply_cursor(UiApp *app)
 static void app_render(UiApp *app, const RECT *dirty)
 {
 	RECT rc;
+	int l, t, r, b, cw, ch;
 	if (!app || !app->gfx) return;
 	GetClientRect(app->hwnd, &rc);
-	Gfx_Resize(app->gfx, (int)rc.right, (int)rc.bottom, app->scale);
-	app->w = (float)rc.right / app->scale;
-	app->h = (float)rc.bottom / app->scale;
+	app_insets_px(app, &l, &t, &r, &b);
+	if (!app->shadowOn) l = t = r = b = 0;
+	/* 主交换链只覆盖内容区: 四周边距归阴影表面 */
+	cw = (int)rc.right - l - r;
+	ch = (int)rc.bottom - t - b;
+	if (cw < 1) cw = 1;
+	if (ch < 1) ch = 1;
+	Gfx_Resize(app->gfx, cw, ch, app->scale);
+	app->w = (float)cw / app->scale;
+	app->h = (float)ch / app->scale;
+	if (app->shadowOn && UiApp_GShadow && UiApp_GShadow->layout)
+		UiApp_GShadow->layout(app);
 	Ui_SetViewport(&app->ui, app->w, app->h, app->scale);
+	/* IME 候选/组合窗用客户区坐标, 而编辑框插入点是内容区坐标 */
+	UiIme_SetOrigin(&app->ime, l, t);
 
-	Gfx_SetDirtyRect(app->gfx, app->fullRedraw ? NULL : dirty);
+	if (app->fullRedraw || !dirty) {
+		Gfx_SetDirtyRect(app->gfx, NULL);
+	} else {
+		RECT d;
+		d.left = dirty->left - l;
+		d.top = dirty->top - t;
+		d.right = dirty->right - l;
+		d.bottom = dirty->bottom - t;
+		if (d.left < 0) d.left = 0;
+		if (d.top < 0) d.top = 0;
+		if (d.right > cw) d.right = cw;
+		if (d.bottom > ch) d.bottom = ch;
+		if (d.left >= d.right || d.top >= d.bottom) {
+			Gfx_SetDirtyRect(app->gfx, NULL);
+		} else {
+			Gfx_SetDirtyRect(app->gfx, &d);
+		}
+	}
 	/* 输入事件里登记的视觉变化在此一次性交给 gfx:
 	 * 旧快照来自上一帧副本, 之后绘制出的新帧会被抓成新快照。 */
 	Ui_FxFlush(&app->ui);
@@ -131,22 +189,28 @@ static void app_enable_dpi_awareness(void)
 	SetProcessDPIAware();
 }
 
-/* 窗口边缘拖拽缩放: 先于应用的标题栏命中, 只认 6 DIP 边框.
- * 返回 0 表示不在边缘, 继续走 DefWindowProc/应用回调. */
+/* 缩放热区: 内容区四边 ±6 DIP. 有阴影时窗口边缘和内容边缘之间隔着透明
+ * 边距, 热区必须跟着内容走, 否则用户按在可见边框外一截才能拖动.
+ * 返回 0 表示不在热区, 继续走 DefWindowProc/应用回调. */
 static int app_resize_edge(UiApp *app, HWND hwnd, LPARAM lp)
 {
-	RECT wr;
+	RECT cr;
 	POINT pt;
-	int b, left, right, top, bottom;
-	if (!app || !GetWindowRect(hwnd, &wr)) return 0;
+	int l, t, r, b, band, cw, ch;
+	int left, right, top, bottom;
+	if (!app || !GetClientRect(hwnd, &cr)) return 0;
 	pt.x = (short)LOWORD(lp);
 	pt.y = (short)HIWORD(lp);
-	b = (int)(6.0f * app->scale + 0.5f);
-	if (b < 4) b = 4;
-	left = pt.x >= wr.left && pt.x < wr.left + b;
-	right = pt.x >= wr.right - b && pt.x < wr.right;
-	top = pt.y >= wr.top && pt.y < wr.top + b;
-	bottom = pt.y >= wr.bottom - b && pt.y < wr.bottom;
+	ScreenToClient(hwnd, &pt);
+	app_insets_px(app, &l, &t, &r, &b);
+	cw = (int)(cr.right - cr.left);
+	ch = (int)(cr.bottom - cr.top);
+	band = (int)(6.0f * app->scale + 0.5f);
+	if (band < 4) band = 4;
+	left = pt.x >= l - band && pt.x <= l + band;
+	right = pt.x >= cw - r - band && pt.x <= cw - r + band;
+	top = pt.y >= t - band && pt.y <= t + band;
+	bottom = pt.y >= ch - b - band && pt.y <= ch - b + band;
 	if (top && left) return HTTOPLEFT;
 	if (top && right) return HTTOPRIGHT;
 	if (bottom && left) return HTBOTTOMLEFT;
@@ -156,6 +220,19 @@ static int app_resize_edge(UiApp *app, HWND hwnd, LPARAM lp)
 	if (top) return HTTOP;
 	if (bottom) return HTBOTTOM;
 	return 0;
+}
+
+/* 点落在阴影透明边距里 (内容区之外): 命中测试返回 HTTRANSPARENT 点穿 */
+static int app_in_margin(UiApp *app, HWND hwnd, POINT pt)
+{
+	RECT cr;
+	int l, t, r, b;
+	if (!app || !app->shadowOn) return 0;
+	if (!GetClientRect(hwnd, &cr)) return 0;
+	app_insets_px(app, &l, &t, &r, &b);
+	if (l == 0 && t == 0 && r == 0 && b == 0) return 0;
+	return pt.x < l || pt.y < t ||
+		pt.x >= cr.right - r || pt.y >= cr.bottom - b;
 }
 
 static void app_timer_tick(void *user, uint64_t id)
@@ -197,6 +274,8 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		app_apply_dpi(app);
 		UiTimer_Every(app->timer, 530, app_timer_tick, app);
 		if (app->cb && app->cb->init) app->cb->init(app, app->user);
+		/* 阴影在首次 Gfx_Resize 之后才能判定 (DComp 路径此时才确定),
+		 * 由 UiApp_Run 的初始布局统一启用, 不在这里做. */
 		return 0;
 
 	case WM_PAINT: {
@@ -215,11 +294,18 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		LRESULT custom;
 		int edge = app_resize_edge(app, hwnd, lp);
 		if (edge) return edge;
-		hit = DefWindowProcW(hwnd, msg, wp, lp);
 		pt.x = (short)LOWORD(lp);
 		pt.y = (short)HIWORD(lp);
-		custom = hit;
 		ScreenToClient(hwnd, &pt);
+		if (app_in_margin(app, hwnd, pt)) return HTTRANSPARENT;
+		hit = DefWindowProcW(hwnd, msg, wp, lp);
+		custom = hit;
+		{
+			int l, t, r, b;
+			app_insets_px(app, &l, &t, &r, &b);
+			pt.x -= l;
+			pt.y -= t;
+		}
 		if (app && app->cb && app->cb->nchittest &&
 			app->cb->nchittest(app, pt.x, pt.y, &custom, app->user))
 			return custom;
@@ -237,9 +323,11 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			float s = app->scale > 0.0f ? app->scale : 1.0f;
 			float mw = app->minW > 0.0f ? app->minW : 320.0f;
 			float mh = app->minH > 0.0f ? app->minH : 240.0f;
+			int l, t, r, b;
 			MONITORINFO mi;
-			mm->ptMinTrackSize.x = (LONG)(mw * s + 0.5f);
-			mm->ptMinTrackSize.y = (LONG)(mh * s + 0.5f);
+			app_insets_px(app, &l, &t, &r, &b);
+			mm->ptMinTrackSize.x = (LONG)(mw * s + 0.5f) + l + r;
+			mm->ptMinTrackSize.y = (LONG)(mh * s + 0.5f) + t + b;
 			/* NCCALCSIZE 返回 0 后最大化会铺满整个监视器 (连任务栏一起
 			 * 盖住); 显式按工作区给最大尺寸与位置. */
 			mi.cbSize = sizeof(mi);
@@ -256,17 +344,17 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MOUSEWHEEL: {
 		POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
 		float d = (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
+		float x, y;
 		if (!app) return 0;
 		ScreenToClient(hwnd, &pt);
+		app_pt_dip(app, pt, &x, &y);
 		{
 			int was = Ui_AnimBusy(&app->ui);
-			Ui_OnMouseWheel(&app->ui, pt.x / app->scale,
-				pt.y / app->scale, d);
+			Ui_OnMouseWheel(&app->ui, x, y, d);
 			if (!was) app_kick_anim_clock(app);
 		}
 		if (app->cb && app->cb->wheel)
-			app->cb->wheel(app, pt.x / app->scale, pt.y / app->scale,
-				d, app->user);
+			app->cb->wheel(app, x, y, d, app->user);
 		return 0;
 	}
 
@@ -274,10 +362,11 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (LOWORD(lp) == HTCLIENT && app && app->ui.scale > 0.0f) {
 			HCURSOR cur;
 			POINT pt;
+			float x, y;
 			GetCursorPos(&pt);
 			ScreenToClient(hwnd, &pt);
-			cur = Ui_CursorHandle(Ui_CursorAt(&app->ui,
-				(float)pt.x / app->ui.scale, (float)pt.y / app->ui.scale));
+			app_pt_dip(app, pt, &x, &y);
+			cur = Ui_CursorHandle(Ui_CursorAt(&app->ui, x, y));
 			/* 只在需要时改光标: WM_SETCURSOR 每次移动都会来 */
 			if (cur && GetCursor() != cur) SetCursor(cur);
 			return TRUE;
@@ -315,8 +404,7 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			tme.dwHoverTime = 0;
 			if (TrackMouseEvent(&tme)) app->tracking = 1;
 		}
-		x = pt.x / app->scale;
-		y = pt.y / app->scale;
+		app_pt_dip(app, pt, &x, &y);
 		if (app->cb && app->cb->mouse)
 			app->cb->mouse(app, UI_APP_MOUSE_MOVE, x, y, app->user);
 		{
@@ -350,31 +438,31 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 	case WM_LBUTTONDOWN: {
 		POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+		float x, y;
 		if (!app) return 0;
 		SetCapture(hwnd);
 		SetFocus(hwnd);
 		Gfx_SetLowLatency(app->gfx, 1);
+		app_pt_dip(app, pt, &x, &y);
 		{
 			int was = Ui_AnimBusy(&app->ui);
-			Ui_OnMouseDown(&app->ui, pt.x / app->scale,
-				pt.y / app->scale);
+			Ui_OnMouseDown(&app->ui, x, y);
 			if (!was) app_kick_anim_clock(app);
 		}
 		if (app->cb && app->cb->mouse)
-			app->cb->mouse(app, UI_APP_MOUSE_DOWN,
-				pt.x / app->scale, pt.y / app->scale, app->user);
+			app->cb->mouse(app, UI_APP_MOUSE_DOWN, x, y, app->user);
 		return 0;
 	}
 	case WM_LBUTTONUP: {
 		POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+		float x, y;
 		if (!app) return 0;
+		app_pt_dip(app, pt, &x, &y);
 		if (app->cb && app->cb->mouse)
-			app->cb->mouse(app, UI_APP_MOUSE_UP,
-				pt.x / app->scale, pt.y / app->scale, app->user);
+			app->cb->mouse(app, UI_APP_MOUSE_UP, x, y, app->user);
 		{
 			int was = Ui_AnimBusy(&app->ui);
-			Ui_OnMouseUp(&app->ui, pt.x / app->scale,
-				pt.y / app->scale);
+			Ui_OnMouseUp(&app->ui, x, y);
 			if (!was) app_kick_anim_clock(app);
 		}
 		ReleaseCapture();
@@ -383,19 +471,21 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	case WM_RBUTTONDOWN: {
 		POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+		float x, y;
 		if (!app) return 0;
 		SetFocus(hwnd);
+		app_pt_dip(app, pt, &x, &y);
 		if (app->cb && app->cb->mouse)
-			app->cb->mouse(app, UI_APP_MOUSE_RDOWN,
-				pt.x / app->scale, pt.y / app->scale, app->user);
+			app->cb->mouse(app, UI_APP_MOUSE_RDOWN, x, y, app->user);
 		return 0;
 	}
 	case WM_RBUTTONUP: {
 		POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+		float x, y;
 		if (!app) return 0;
+		app_pt_dip(app, pt, &x, &y);
 		if (app->cb && app->cb->mouse)
-			app->cb->mouse(app, UI_APP_MOUSE_RUP,
-				pt.x / app->scale, pt.y / app->scale, app->user);
+			app->cb->mouse(app, UI_APP_MOUSE_RUP, x, y, app->user);
 		return 0;
 	}
 
@@ -448,6 +538,10 @@ static LRESULT CALLBACK AppWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		return 0;
 
+	case WM_ACTIVATE:
+		if (app && UiApp_GShadow && UiApp_GShadow->active)
+			UiApp_GShadow->active(app, LOWORD(wp) != WA_INACTIVE);
+		break;
 	case WM_SETFOCUS:
 		if (app) UiIme_Apply(&app->ime);
 		return 0;
@@ -644,6 +738,17 @@ int UiApp_Run(const wchar_t *title, int widthDip, int heightDip,
 
 	app_apply_dpi(app);
 	app_place_window(app, widthDip, heightDip);
+	/* 阴影边距要参与初始定位: Gfx_Resize 第一调用才会确定 DComp/ULW 路径,
+	 * 先按客户区尺寸探一次, 启用成功后再把窗口按内容尺寸 + 边距放一次
+	 * (窗口还没 Show, 两次定位不可见). */
+	if (!app->shadowOn && UiApp_GShadow && UiApp_GShadow->begin) {
+		RECT r0;
+		GetClientRect(app->hwnd, &r0);
+		Gfx_Resize(app->gfx, (int)(r0.right > 0 ? r0.right : 1),
+			(int)(r0.bottom > 0 ? r0.bottom : 1), app->scale);
+		app->shadowOn = UiApp_GShadow->begin(app);
+		if (app->shadowOn) app_place_window(app, widthDip, heightDip);
+	}
 	/* 只有接了 dropfiles 的应用才注册接受拖放: 否则拖到窗口上连提示光标都没有 */
 	DragAcceptFiles(app->hwnd,
 		(app->cb && app->cb->dropfiles) ? TRUE : FALSE);

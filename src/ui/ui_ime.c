@@ -21,6 +21,13 @@ void UiIme_Init(UiIme *m, HWND hwnd)
 	m->hwnd = hwnd;
 }
 
+void UiIme_SetOrigin(UiIme *m, LONG px, LONG py)
+{
+	if (!m) return;
+	m->orgX = px;
+	m->orgY = py;
+}
+
 void UiIme_Apply(UiIme *m)
 {
 	int want = 1;
@@ -129,6 +136,8 @@ void UiIme_Pos(UiIme *m, float scale)
 
 	if (!m || !m->edit || m->off) return;
 	Edit_GetImePoint(m->edit, scale, &pt);
+	pt.x += m->orgX;
+	pt.y += m->orgY;
 	h = ImmGetContext(m->hwnd);
 	if (!h) return;
 	memset(&cf, 0, sizeof(cf));

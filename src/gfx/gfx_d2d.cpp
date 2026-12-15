@@ -197,6 +197,19 @@ struct Gfx {
 	IDCompositionDevice *compDevice;
 	IDCompositionTarget *compTarget;
 	IDCompositionVisual *compVisual;
+	/* 窗口阴影 (可选): shRoot -> [compVisual(内容) | shDim -> shVis(阴影表面)] */
+	IDCompositionVisual *shRoot;
+	IDCompositionVisual *shDim;    /* 失焦调暗: effect group 透明度过整棵子树 */
+	IDCompositionVisual *shVis;
+	IDCompositionSurface *shSurf;
+	IDCompositionEffectGroup *shFx;
+	GfxWindowShadow shWs;      /* 配置 (DIP) */
+	int shOn;
+	int shShown;
+	int shHidden;
+	int shW, shH, shL, shT, shRadiusPx;
+	float shScale;
+	float shOpacity;
 	HDC memDC;
 	HBITMAP dib;
 	void *bits;
@@ -687,6 +700,16 @@ static void ReleaseDcomp(Gfx *g)
 		SAFE_RELEASE(g->roundClipLayers[i]);
 	g->roundClipDepth = 0;
 	g->roundClipOverflow = 0;
+	/* 窗口阴影: 视觉树是 compVisual 的父层, 必须比它先拆 */
+	SAFE_RELEASE(g->shSurf);
+	SAFE_RELEASE(g->shFx);
+	SAFE_RELEASE(g->shVis);
+	SAFE_RELEASE(g->shDim);
+	SAFE_RELEASE(g->shRoot);
+	g->shOn = 0;
+	g->shShown = 0;
+	g->shHidden = 0;
+	g->shW = g->shH = 0;
 	ReleaseBrushes(g);
 	ReleaseGradients(g);
 	ReleasePathCaches(g);
@@ -4572,6 +4595,242 @@ void Gfx_IntCommit(Gfx *g)
 	if (g && g->compDevice) g->compDevice->Commit();
 }
 int Gfx_Ready(Gfx *g) { return g && g->rt != NULL; }
+
+/* ── 顶层窗口阴影 ───────────────────────────────────────────────────
+ * 阴影表面由 GPU 绘制: 先在离屏位图上画出圆角矩形剪影 (D2D 抗锯齿),
+ * 再经内置 CLSID_D2D1Shadow 效果做高斯落边, 结果画进阴影表面。
+ * 不用 DComp 滤镜效果 (IDCompositionDevice3 在部分 Win10 运行时不可用),
+ * 只在窗口尺寸/DPI 变化时重绘。 */
+
+static int ShadowPaintSurface(Gfx *g, IDCompositionSurface *surf,
+	int W, int H, int l, int t, int cw, int ch,
+	int radiusPx, float sigmaPx, GfxColor color)
+{
+	IDXGISurface *xs = NULL;
+	ID2D1Bitmap1 *target = NULL, *mask = NULL;
+	ID2D1Effect *fx = NULL;
+	ID2D1SolidColorBrush *brush = NULL;
+	POINT off;
+	D2D1_BITMAP_PROPERTIES1 bp;
+	D2D1_COLOR_F c, clear = { 0.0f, 0.0f, 0.0f, 0.0f };
+	D2D1_ROUNDED_RECT rr;
+	HRESULT hr;
+	int ok = 0;
+	float rad, sig;
+
+	if (!g || !g->dc || W <= 0 || H <= 0) return 0;
+	rad = (float)radiusPx;
+	if (rad > cw * 0.5f) rad = cw * 0.5f;
+	if (rad > ch * 0.5f) rad = ch * 0.5f;
+	sig = sigmaPx > 0.5f ? sigmaPx : 0.5f;
+
+	/* 剪影: 圆角矩形填实到离屏位图, Shadow 效果只取它的 alpha 轮廓 */
+	bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+		D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+			D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+	hr = g->dc->CreateBitmap(D2D1::SizeU((UINT32)W, (UINT32)H),
+		NULL, 0, &bp, &mask);
+	if (FAILED(hr) || !mask) return 0;
+
+	c = ToColor(0xFFFFFFFFu);
+	g->dc->SetTarget(mask);
+	g->dc->SetTransform(D2D1::Matrix3x2F::Identity());
+	g->dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+	g->dc->BeginDraw();
+	g->dc->Clear(&clear);
+	if (SUCCEEDED(g->dc->CreateSolidColorBrush(&c, NULL, &brush)) && brush) {
+		rr.rect.left = (float)l;
+		rr.rect.top = (float)t;
+		rr.rect.right = (float)(l + cw);
+		rr.rect.bottom = (float)(t + ch);
+		rr.radiusX = rad;
+		rr.radiusY = rad;
+		g->dc->FillRoundedRectangle(&rr, brush);
+	}
+	hr = g->dc->EndDraw();
+	g->dc->SetTarget(NULL);
+	if (FAILED(hr) || !brush) goto done;
+
+	hr = g->dc->CreateEffect(CLSID_D2D1Shadow, &fx);
+	if (FAILED(hr) || !fx) goto done;
+	{
+		D2D1_COLOR_F sc = ToColor(color);
+		fx->SetInput(0, mask);
+		fx->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
+			D2D1_PROPERTY_TYPE_FLOAT, (const BYTE *)&sig, (UINT32)sizeof(sig));
+		fx->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1_PROPERTY_TYPE_VECTOR4,
+			(const BYTE *)&sc, (UINT32)sizeof(sc));
+	}
+
+	/* BeginDraw 要 IDXGISurface 而不是 ID2D1DeviceContext: 后者在
+	 * 部分运行时返回 E_INVALIDARG, 与环形纹理同一坑。 */
+	hr = surf->BeginDraw(NULL, __uuidof(IDXGISurface), (void **)&xs, &off);
+	if (SUCCEEDED(hr) && xs) {
+		bp = D2D1::BitmapProperties1(
+			D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+			D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+				D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+		hr = g->dc->CreateBitmapFromDxgiSurface(xs, &bp, &target);
+		if (SUCCEEDED(hr) && target) {
+			g->dc->SetTarget(target);
+			g->dc->SetTransform(D2D1::Matrix3x2F::Translation(
+				(float)off.x, (float)off.y));
+			g->dc->BeginDraw();
+			g->dc->Clear(&clear);
+			g->dc->DrawImage(fx);
+			ok = 1;
+			if (FAILED(g->dc->EndDraw())) ok = 0;
+			g->dc->SetTransform(D2D1::Matrix3x2F::Identity());
+			g->dc->SetTarget(NULL);
+		}
+		SAFE_RELEASE(target);
+		xs->Release();
+		if (FAILED(surf->EndDraw())) ok = 0;
+	}
+done:
+	SAFE_RELEASE(brush);
+	SAFE_RELEASE(fx);
+	SAFE_RELEASE(mask);
+	return ok;
+}
+
+int Gfx_WindowShadowEnable(Gfx *g, const GfxWindowShadow *ws)
+{
+	if (!g || !ws || ws->blur < 0.0f) return 0;
+	if (!g->useDcomp || !g->compDevice || !g->compTarget || !g->compVisual)
+		return 0;
+	if (g->shOn) return 1;
+
+	if (!g->shRoot) {
+		if (FAILED(g->compDevice->CreateVisual(&g->shRoot)) || !g->shRoot)
+			return 0;
+		if (FAILED(g->compDevice->CreateVisual(&g->shDim)) || !g->shDim)
+			return 0;
+		if (FAILED(g->compDevice->CreateVisual(&g->shVis)) || !g->shVis)
+			return 0;
+		/* 失焦调暗: effect group 的透明度作用于整棵子树
+		 * (Win8 起就有, 老运行时没有 Visual3 也能调) */
+		if (FAILED(g->compDevice->CreateEffectGroup(&g->shFx)) || !g->shFx)
+			return 0;
+		g->shFx->SetOpacity(1.0f);
+		g->shDim->SetEffect(g->shFx);
+		g->shDim->AddVisual(g->shVis, TRUE, NULL);
+	}
+	g->shWs = *ws;
+	/* 先把 shRoot 换成 target 根: compVisual 还是根时 AddVisual 会
+	 * 报 E_INVALIDARG (视觉已挂在树上), 换根后才允许挂到 shRoot 下。
+	 * 阴影垫在内容下面: dim 用 TRUE 放底, 内容用 FALSE 放顶。 */
+	if (FAILED(g->compTarget->SetRoot(g->shRoot)) ||
+		FAILED(g->shRoot->AddVisual(g->shDim, TRUE, NULL)) ||
+		FAILED(g->shRoot->AddVisual(g->compVisual, FALSE, NULL)))
+		return 0;
+	g->shOn = 1;
+	g->shShown = 0;
+	g->shHidden = 0;
+	g->shW = g->shH = 0;
+	g->shOpacity = 1.0f;
+	g->compDevice->Commit();
+	Log_Write("[gfx] window shadow enabled blur=%.1f", (double)ws->blur);
+	return 1;
+}
+
+int Gfx_WindowShadowOK(Gfx *g)
+{
+	return g && g->shOn && g->useDcomp;
+}
+
+void Gfx_WindowShadowSetOpacity(Gfx *g, float mul)
+{
+	if (!g || !g->shOn || !g->shFx) return;
+	if (mul < 0.0f) mul = 0.0f;
+	if (mul > 1.0f) mul = 1.0f;
+	if (mul == g->shOpacity) return;
+	g->shOpacity = mul;
+	g->shFx->SetOpacity(mul);
+	g->compDevice->Commit();
+}
+
+void Gfx_WindowShadowLayout(Gfx *g, int l, int t, int r, int b)
+{
+	int W, H, radiusPx;
+	float s;
+
+	if (!g || !g->shOn || !g->compVisual || !g->shVis) return;
+	if (l < 0) l = 0;
+	if (t < 0) t = 0;
+	if (r < 0) r = 0;
+	if (b < 0) b = 0;
+	s = g->scale > 0.0f ? g->scale : 1.0f;
+
+	if (l == 0 && t == 0 && r == 0 && b == 0) {
+		/* 最大化: 内容铺满窗口, 阴影整块撤下 */
+		if (!g->shHidden) {
+			g->compVisual->SetOffsetX(0.0f);
+			g->compVisual->SetOffsetY(0.0f);
+			if (g->shShown) {
+				g->shVis->SetContent(NULL);
+				g->shShown = 0;
+			}
+			g->compDevice->Commit();
+			g->shHidden = 1;
+		}
+		return;
+	}
+	g->shHidden = 0;
+	if (g->pw <= 0 || g->ph <= 0) return;
+	radiusPx = (int)(g->shWs.radius * s + 0.5f);
+
+	if (g->shShown && g->pw + l + r == g->shW &&
+		g->ph + t + b == g->shH &&
+		radiusPx == g->shRadiusPx && s == g->shScale) {
+		/* 表面未变, 只处理内容偏移 (同尺寸下改边距) */
+		if (l != g->shL || t != g->shT) {
+			g->shL = l;
+			g->shT = t;
+			g->compVisual->SetOffsetX((float)l);
+			g->compVisual->SetOffsetY((float)t);
+			g->compDevice->Commit();
+		}
+		return;
+	}
+
+	/* 边距或尺寸变了: 重建表面 (只在窗口尺寸/DPI 变化时发生) */
+	{
+		IDCompositionSurface *surf = NULL;
+		HRESULT hr;
+		W = g->pw + l + r;
+		H = g->ph + t + b;
+		if (W <= 0 || H <= 0) return;
+		hr = g->compDevice->CreateSurface((UINT)W, (UINT)H,
+			DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &surf);
+		if (FAILED(hr) || !surf) {
+			Log_Write("[gfx] window shadow surface %dx%d failed 0x%08X",
+				W, H, (unsigned)hr);
+			return;
+		}
+		if (!ShadowPaintSurface(g, surf, W, H, l, t, g->pw, g->ph,
+				radiusPx, g->shWs.blur * s, g->shWs.color)) {
+			Log_Write("[gfx] window shadow paint failed");
+			surf->Release();
+			return;
+		}
+		SAFE_RELEASE(g->shSurf);
+		g->shSurf = surf;
+		g->shL = l;
+		g->shT = t;
+		g->shW = W;
+		g->shH = H;
+		g->shRadiusPx = radiusPx;
+		g->shScale = s;
+		g->shVis->SetContent(g->shSurf);
+		g->shVis->SetOffsetX(g->shWs.dx * s);
+		g->shVis->SetOffsetY(g->shWs.dy * s);
+		g->shShown = 1;
+	}
+	g->compVisual->SetOffsetX((float)l);
+	g->compVisual->SetOffsetY((float)t);
+	g->compDevice->Commit();
+}
 
 int Gfx_GradientCreates(Gfx *g)
 {
