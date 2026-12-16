@@ -71,7 +71,8 @@ int   Ui_AnimFxMs(int ch);
 /* 转场 (非状态通道) 的共用时长: 弹层/内容切换/箭头旋转.
  * 合成器 FX 与 CPU 降级都从这里取, 两边不能各写一个数字. */
 enum {
-	UI_AN_TWEEN_PANEL = 0,   /* 弹层/菜单/下拉 打开与关闭 */
+	UI_AN_TWEEN_PANEL = 0,   /* 弹层/菜单/下拉 打开 */
+	UI_AN_TWEEN_PANEL_OUT,   /* 弹层离场 (收起) */
 	UI_AN_TWEEN_CONTENT,     /* 面板内内容切换 (日期月份) */
 	UI_AN_TWEEN_ARROW        /* 下拉箭头旋转 */
 };

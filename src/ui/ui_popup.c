@@ -1,4 +1,44 @@
 #include "ui/ui_popup.h"
+#include "gfx/gfx_fx.h"
+
+#define POPUP_SLIDE_IN_DIP  8.0f
+#define POPUP_SLIDE_OUT_DIP 6.0f
+
+static int popup_px_ceil(float v)
+{
+	int i;
+	if (v <= 0.0f) return 0;
+	i = (int)v;
+	return (float)i < v ? i + 1 : i;
+}
+
+/* 面板相对 anchor 的落位方向 -> 指向 anchor 的位移向量 (DIP).
+ * 入场起点 = 终点 + 向量, 离场终点 = 终点 + 向量 (缩回锚点方向). */
+void UiPopup_SlideDir(int side, float dist, float *dx, float *dy)
+{
+	*dx = 0.0f;
+	*dy = 0.0f;
+	switch (side) {
+	case UI_POPUP_BELOW: *dy = -dist; break;
+	case UI_POPUP_ABOVE: *dy = dist; break;
+	case UI_POPUP_RIGHT: *dx = -dist; break;
+	case UI_POPUP_LEFT: *dx = dist; break;
+	default: break;
+	}
+}
+
+int UiPopup_SideOf(UiRect anchor, UiRect panel)
+{
+	float ax = anchor.x + anchor.w * 0.5f;
+	float ay = anchor.y + anchor.h * 0.5f;
+	float px = panel.x + panel.w * 0.5f;
+	float py = panel.y + panel.h * 0.5f;
+	float dx = px - ax, dy = py - ay;
+	float adx = dx < 0.0f ? -dx : dx;
+	float ady = dy < 0.0f ? -dy : dy;
+	if (adx > ady) return dx >= 0.0f ? UI_POPUP_RIGHT : UI_POPUP_LEFT;
+	return dy >= 0.0f ? UI_POPUP_BELOW : UI_POPUP_ABOVE;
+}
 
 static float popup_clamp(float v, float lo, float hi)
 {
@@ -107,6 +147,11 @@ void UiPopupManager_Open(UiPopupManager *pm, UiContext *ui, UiId id,
 	UiId owner, int focusOnClose)
 {
 	if (!pm || !ui || !id) return;
+	if (pm->openId != id && pm->panelLayer) {
+		Gfx_LayerDestroy(pm->panelLayer);
+		pm->panelLayer = NULL;
+	}
+	pm->panelFresh = 0;
 	/* 同一会话切换触发项 (如导航栏切换顶级项) 也要更新 owner/scope. */
 	pm->openId = id;
 	pm->ownerId = owner;
@@ -123,7 +168,11 @@ void UiPopupManager_Open(UiPopupManager *pm, UiContext *ui, UiId id,
 
 void UiPopupManager_Close(UiPopupManager *pm, UiContext *ui)
 {
+	GfxLayer *l;
 	if (!pm || !pm->openId) return;
+	l = pm->panelLayer;
+	pm->panelLayer = NULL;
+	pm->panelFresh = 0;
 	pm->openId = UI_ID_NONE;
 	pm->closed = 1;
 	if (ui) {
@@ -132,19 +181,118 @@ void UiPopupManager_Close(UiPopupManager *pm, UiContext *ui)
 			ui->navId = pm->ownerId;
 			ui->navFocusVisible = pm->focusOnClose;
 		}
-		/* 弹层收起的过渡: 登记一次 160ms 淡出 (旧面板快照在下一帧
-		 * Flush 时仍完整保留在 uiTarget 中), 由合成器覆盖层完成;
-		 * 无法走合成器时仍是整窗硬切。 */
-		if (pm->visualValid) Ui_FxChangeRect(ui, pm->visualRc,
-			Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
+		/* 面板离场: 独立合成层淡出 + 回缩 6 DIP, 到期由动画时钟回收. */
+		if (l) {
+			if (ui->animReduced || !ui->gfx || !Gfx_LayerAlive(l)) {
+				Gfx_LayerDestroy(l);
+			} else {
+				float dx, dy;
+				UiPopup_SlideDir(pm->panelSide, POPUP_SLIDE_OUT_DIP,
+					&dx, &dy);
+				Gfx_LayerCloseAnimate(l,
+					pm->panelRc.x + dx, pm->panelRc.y + dy,
+					Ui_AnimTweenMs(UI_AN_TWEEN_PANEL_OUT),
+					GFX_EASE_IN);
+			}
+		}
 		/* 关闭后必须擦掉整个弹层. */
 		if (ui->hwnd) InvalidateRect(ui->hwnd, NULL, FALSE);
+	} else if (l) {
+		Gfx_LayerDestroy(l);
 	}
 	pm->ownerId = UI_ID_NONE;
 	pm->scope = UI_ID_NONE;
 	pm->scopeDepth = 0;
 	pm->focusOnClose = 0;
 	pm->visualValid = 0;
+}
+
+int UiPopupManager_PanelBegin(UiPopupManager *pm, UiContext *ui,
+	UiRect panel, int side)
+{
+	Gfx *g;
+	GfxLayer *l;
+	float scale, sdx, sdy;
+	int pw, ph, moved;
+
+	if (!pm || !ui || !ui->gfx) return 0;
+	if (panel.w <= 0.0f || panel.h <= 0.0f) return 0;
+	g = ui->gfx;
+	pm->panelSide = side;
+	if (!Gfx_FxEnabled(g)) {
+		if (pm->panelLayer) {
+			Gfx_LayerDestroy(pm->panelLayer);
+			pm->panelLayer = NULL;
+		}
+		return 0;
+	}
+	scale = ui->scale > 0.0f ? ui->scale : 1.0f;
+	pw = popup_px_ceil(panel.w * scale);
+	ph = popup_px_ceil(panel.h * scale);
+	l = pm->panelLayer;
+	if (l && !Gfx_LayerAlive(l)) {
+		Gfx_LayerDestroy(l);
+		pm->panelLayer = NULL;
+		l = NULL;
+	}
+	moved = pm->panelRc.x != panel.x || pm->panelRc.y != panel.y ||
+		pm->panelRc.w != panel.w || pm->panelRc.h != panel.h;
+	if (!l) {
+		l = Gfx_CreateLayer(g, pw, ph);
+		if (!l) return 0;
+		pm->panelLayer = l;
+		pm->panelPxW = pw;
+		pm->panelPxH = ph;
+		pm->panelRc = panel;
+		pm->panelFresh = 1;
+		UiPopup_SlideDir(side, POPUP_SLIDE_IN_DIP, &sdx, &sdy);
+		Gfx_LayerSetPos(l, panel.x + sdx, panel.y + sdy);
+	} else {
+		if (pm->panelPxW != pw || pm->panelPxH != ph) {
+			if (!Gfx_LayerResize(l, pw, ph)) {
+				Gfx_LayerDestroy(l);
+				pm->panelLayer = NULL;
+				return 0;
+			}
+			pm->panelPxW = pw;
+			pm->panelPxH = ph;
+		}
+		if (moved) {
+			pm->panelRc = panel;
+			Gfx_LayerSetPos(l, panel.x, panel.y);
+		}
+	}
+	if (!Gfx_LayerBeginInlineAt(g, l, panel.x, panel.y)) {
+		Gfx_LayerDestroy(l);
+		pm->panelLayer = NULL;
+		return 0;
+	}
+	return 1;
+}
+
+void UiPopupManager_PanelEnd(UiPopupManager *pm, UiContext *ui, int capture)
+{
+	GfxLayer *l;
+	if (!capture || !pm || !ui || !ui->gfx) return;
+	l = pm->panelLayer;
+	if (!Gfx_LayerEndInline(ui->gfx) || (l && !Gfx_LayerAlive(l))) {
+		if (l && pm->panelLayer == l) {
+			Gfx_LayerDestroy(l);
+			pm->panelLayer = NULL;
+		}
+		return;
+	}
+	if (!l || !pm->panelFresh) return;
+	pm->panelFresh = 0;
+	if (ui->animReduced) {
+		Gfx_LayerSetPos(l, pm->panelRc.x, pm->panelRc.y);
+		Gfx_LayerSetOpacity(l, 1.0f, 0, GFX_EASE_LINEAR);
+	} else {
+		int ms = Ui_AnimTweenMs(UI_AN_TWEEN_PANEL);
+		Gfx_LayerSetOpacity(l, 1.0f, ms, GFX_EASE_OUT);
+		Gfx_LayerSetOffsetX(l, pm->panelRc.x, ms, GFX_EASE_OUT);
+		Gfx_LayerSetOffsetY(l, pm->panelRc.y, ms, GFX_EASE_OUT);
+	}
 }
 
 void UiPopupManager_BeginDraw(UiPopupManager *pm, UiContext *ui)

@@ -312,7 +312,11 @@ int  Gfx_LayerDraw(GfxLayer *l, GfxLayerDrawFn fn, void *user);
 int  Gfx_LayerSetOpacity(GfxLayer *l, float opacity, int animateMs, int ease);
 /* 静态定位 (DIP): 父容器原点; 取代进行中的位移动画. */
 void Gfx_LayerSetPos(GfxLayer *l, float xDip, float yDip);
+int  Gfx_LayerSetOffsetX(GfxLayer *l, float dipX, int animateMs, int ease);
 int  Gfx_LayerSetOffsetY(GfxLayer *l, float dipY, int animateMs, int ease);
+/* 离场: 淡出并滑到 (toX, toY), 到期后由动画时钟自动销毁. */
+void Gfx_LayerCloseAnimate(GfxLayer *l, float toXDip, float toYDip,
+	int durMs, int ease);
 int  Gfx_LayerResize(GfxLayer *l, int pixelW, int pixelH);
 int  Gfx_LayerAlive(GfxLayer *l);
 void Gfx_LayerDestroy(GfxLayer *l);
@@ -320,8 +324,11 @@ void Gfx_LayerDestroy(GfxLayer *l);
 /* 帧内把绘制重定向到 layer 表面: 应用在 Gfx_Begin/End 之间内联绘制的整块
  * 内容 (对话框等) 改画到独立 swapchain, 之后由合成器动画. 调用点不能有
  * 未闭合的 clip/alpha/transform 栈. 成功返回 1, 必须配对 EndInline;
- * 失败返回 0, 调用方应在主表面直接绘制. */
+ * 失败返回 0, 调用方应在主表面直接绘制.
+ * BeginInlineAt 把 screen DIP 坐标 (ox, oy) 映射到 layer 左上角,
+ * 供偏移/尺寸与主表面不同的局部弹层使用. */
 int  Gfx_LayerBeginInline(Gfx *g, GfxLayer *l);
+int  Gfx_LayerBeginInlineAt(Gfx *g, GfxLayer *l, float oxDip, float oyDip);
 int  Gfx_LayerEndInline(Gfx *g);
 
 /* ── 顶层窗口阴影 ────────────────────────────────────────────────────

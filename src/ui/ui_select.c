@@ -300,7 +300,6 @@ static void sel_open(UiSelect *s, UiPopupManager *pm, UiContext *ui,
 	s->sv.velocity = 0.0f;
 	s->lastTickNow = 0.0;
 	s->ensureFocus = 1;
-	s->panelFx = 1;
 	UiPopupManager_Open(pm, ui, s->id, s->id, focusOnClose);
 }
 
@@ -529,7 +528,6 @@ int Ui_Select(UiSelect *s, UiPopupManager *pm, UiContext *ui, UiRect rc,
 	if (!open && s->wasOpen) {
 		if (s->multiple) s->committed = 1;
 		sel_search_end(s, ui);
-		s->panelFx = 0;
 		Ui_FxChange(ui, s->id, Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
 	}
 	s->wasOpen = open;
@@ -660,7 +658,7 @@ void UiSelect_DrawPopup(UiSelect *s, UiPopupManager *pm, UiContext *ui)
 	UiTheme *t;
 	UiRect panel, listView, searchRc, inner, row, trc;
 	float rowH, viewH, contentH, w, h, tw, maxTw;
-	int k, first, last;
+	int k, first, last, side, cap;
 	float searchH;
 	UiWidgetState st;
 	UiColor col;
@@ -699,16 +697,10 @@ void UiSelect_DrawPopup(UiSelect *s, UiPopupManager *pm, UiContext *ui)
 	Ui_OccludeRect(ui, Ui_Rect(panel.x - 12.0f, panel.y - 12.0f,
 		panel.w + 24.0f, panel.h + 24.0f));
 
-	/* 打开首帧: 面板不画 (uiTarget 保留上一帧), 下一帧由覆盖层淡入 */
-	if (s->panelFx && Ui_FxActive(ui)) {
-		s->panelFx = 0;
-		Ui_FxChangeRect(ui, panel,
-			Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
-		return;
-	}
-
 	UiPopupManager_BeginDraw(pm, ui);
 	Ui_PushLayer(ui, UI_Z_OVERLAY);
+	side = UiPopup_SideOf(s->anchor, panel);
+	cap = UiPopupManager_PanelBegin(pm, ui, panel, side);
 	Gfx_FillRoundRect(ui->gfx, panel, 8.0f, t->toastBg);
 	Gfx_StrokeRoundRect(ui->gfx, panel, 8.0f, t->toastBorder, 1.0f);
 
@@ -815,6 +807,7 @@ void UiSelect_DrawPopup(UiSelect *s, UiPopupManager *pm, UiContext *ui)
 		if (dt > 25.0f) dt = 16.0f;   /* 空闲尖峰不参与平滑行程 */
 		UiScrollView_Tick(&s->sv, ui, dt);
 	}
+	UiPopupManager_PanelEnd(pm, ui, cap);
 	Ui_PopLayer(ui);
 	UiPopupManager_EndDraw(pm, ui);
 }

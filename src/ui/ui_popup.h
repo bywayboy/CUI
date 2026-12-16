@@ -8,6 +8,7 @@
 #define CUI_UI_POPUP_H
 
 #include "ui/ui_context.h"
+#include "gfx/gfx.h"
 
 enum {
 	UI_POPUP_BELOW = 0,
@@ -46,6 +47,11 @@ typedef struct UiPopupManager {
 	int  outsidePress;    /* 单帧: 打开期间在弹层外按下 */
 	UiRect visualRc;      /* 最近一次绘制的弹层外框 (DIP) */
 	int  visualValid;
+	GfxLayer *panelLayer; /* 面板独立合成层: 入场淡入+位移, 离场自动销毁 */
+	UiRect panelRc;
+	int  panelPxW, panelPxH;
+	int  panelFresh;      /* 本帧新建图层, PanelEnd 时启动入场动画 */
+	int  panelSide;       /* 面板实际落位方向 (UiPopup_SideOf) */
 } UiPopupManager;
 
 void UiPopupManager_Init(UiPopupManager *pm);
@@ -61,8 +67,23 @@ void UiPopupManager_Open(UiPopupManager *pm, UiContext *ui, UiId id,
 	UiId owner, int focusOnClose);
 void UiPopupManager_Close(UiPopupManager *pm, UiContext *ui);
 
-/* 绘制弹层面板时登记外框; 关闭时用它登记一次淡出过渡 (合成器覆盖层). */
+/* 绘制弹层面板时登记外框; 判定"面板外点击". */
 void UiPopupManager_SetVisualRect(UiPopupManager *pm, UiRect rc);
+
+/* 面板实际落位方向 (相对 anchor), 用于入场/离场位移方向. */
+int  UiPopup_SideOf(UiRect anchor, UiRect panel);
+
+/* 落位方向 -> 指向 anchor 的位移向量 (DIP): 入场起点 = 终点 + 向量,
+ * 离场终点 = 终点 + 向量 (淡出时缩回锚点). dist 为位移幅度. */
+void UiPopup_SlideDir(int side, float dist, float *dx, float *dy);
+
+/* 弹层面板合成层: 在面板绘制前后成对调用, 中间在主表面坐标系画面板.
+ * Begin 成功返回 1 (绘制被重定向到独立 layer), 失败返回 0 (调用方按原样
+ * 直接画在主表面). End 在首次绘制时启动淡入+8 DIP 位移入场 (关闭由
+ * UiPopupManager_Close 触发淡出+6 DIP 反向离场). */
+int  UiPopupManager_PanelBegin(UiPopupManager *pm, UiContext *ui,
+	UiRect panel, int side);
+void UiPopupManager_PanelEnd(UiPopupManager *pm, UiContext *ui, int capture);
 
 /* 绘制弹层面板前/后调用: 临时把 inputScope 恢复为打开时捕获的 owner,
  * 使帧末绘制、对话框内弹层都能被正确命中. */

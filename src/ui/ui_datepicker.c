@@ -299,14 +299,15 @@ static void dp_month_fade(UiDatePicker *dp, UiContext *ui)
 {
 	int b, n = dp_is_range(dp) ? 2 : 1;
 	if (ui->animReduced) return;
-	if (Ui_FxActive(ui)) {
-		/* 合成器路径: 下一帧由 DrawPopup 登记矩形, 期间保留旧月份像素 */
+	if (!dp->layerOn && Ui_FxActive(ui)) {
+		/* 主表面路径: 下一帧由 DrawPopup 登记矩形, 期间保留旧月份像素 */
 		dp->gridFx |= (1 << n) - 1;
 		for (b = 0; b < n; b++)
 			Ui_AnimSet(ui, dp_child(dp->id, "ui.dp.grid", b),
 				UI_AN_ALPHA, 1.0f);
 		return;
 	}
+	/* 面板在独立合成层里时快照覆盖层抓不到层内像素, 改用格区淡入 */
 	for (b = 0; b < n; b++) {
 		UiId gid = dp_child(dp->id, "ui.dp.grid", b);
 		Ui_AnimSet(ui, gid, UI_AN_ALPHA, 0.0f);
@@ -333,16 +334,7 @@ static void dp_open(UiDatePicker *dp, UiPopupManager *pm, UiContext *ui,
 	dp->timeCenter = dp_is_range(dp) ? 3 : 1;
 	if (dp_is_range(dp)) dp->phase = (dp->hasValue && !dp->hasEnd) ? 1 : 0;
 	panelId = dp_child(dp->id, "ui.dp.panel", 0);
-	if (!ui->animReduced && Ui_FxActive(ui)) {
-		dp->panelFx = 1;
-		Ui_AnimSet(ui, panelId, UI_AN_ALPHA, 1.0f);
-	} else if (!ui->animReduced) {
-		Ui_AnimSet(ui, panelId, UI_AN_ALPHA, 0.0f);
-		Ui_AnimTo(ui, panelId, UI_AN_ALPHA, 1.0f,
-			Ui_AnimTweenMs(UI_AN_TWEEN_PANEL), UI_AN_EASE_OUT);
-	} else {
-		Ui_AnimSet(ui, panelId, UI_AN_ALPHA, 1.0f);
-	}
+	Ui_AnimSet(ui, panelId, UI_AN_ALPHA, 1.0f);
 	UiPopupManager_Open(pm, ui, dp->id, dp->id, focusOnClose);
 }
 
@@ -353,7 +345,7 @@ static void dp_close_cleanup(UiDatePicker *dp, UiContext *ui)
 	if (dp->hasValue && (!dp_is_range(dp) || dp->hasEnd))
 		dp->committed = 1;
 	dp->timeFocus = -1;
-	dp->panelFx = 0;
+	dp->layerOn = 0;
 	dp->gridFx = 0;
 }
 
@@ -951,11 +943,10 @@ void UiDatePicker_DrawPopup(UiDatePicker *dp, UiPopupManager *pm, UiContext *ui)
 	UiTheme *t;
 	UiRect panel;
 	float w, h, gridH, gy, bx[2], ty, fy;
-	int nblk, b, pushed, isR, hasT;
+	int nblk, b, isR, hasT, side, cap;
 	UiId panelId;
 	UiDateTime now;
 	int todayDn;
-	float alpha;
 
 	if (!dp || !pm || !ui || !ui->theme || !ui->gfx) return;
 	if (!UiPopupManager_IsOpen(pm, dp->id)) return;
@@ -977,14 +968,6 @@ void UiDatePicker_DrawPopup(UiDatePicker *dp, UiPopupManager *pm, UiContext *ui)
 	UiPopupManager_SetVisualRect(pm, panel);
 	Ui_OccludeRect(ui, Ui_Rect(panel.x - 12.0f, panel.y - 12.0f,
 		panel.w + 24.0f, panel.h + 24.0f));
-	/* 合成器淡入: 本帧不画面板 (uiTarget 保留上一帧像素), 下一帧
-	 * 正常绘制并由覆盖层从旧画面淡到新面板. */
-	if (dp->panelFx) {
-		dp->panelFx = 0;
-		Ui_FxChangeRect(ui, panel,
-			Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
-		return;
-	}
 	UiDate_Now(&now);
 	todayDn = UiDate_DayNumber(now.y, now.m, now.d);
 
@@ -1018,10 +1001,11 @@ void UiDatePicker_DrawPopup(UiDatePicker *dp, UiPopupManager *pm, UiContext *ui)
 	}
 
 	panelId = dp_child(dp->id, "ui.dp.panel", 0);
-	alpha = Ui_AnimGet(ui, panelId, UI_AN_ALPHA, 1.0f);
 	Ui_AnimSetRect(ui, panelId, panel);
 	Ui_PushLayer(ui, UI_Z_OVERLAY);
-	pushed = Gfx_PushAlpha(ui->gfx, alpha);
+	side = UiPopup_SideOf(dp->anchor, panel);
+	cap = UiPopupManager_PanelBegin(pm, ui, panel, side);
+	dp->layerOn = cap;
 	Gfx_FillRoundRect(ui->gfx, panel, 8.0f, t->toastBg);
 	Gfx_StrokeRoundRect(ui->gfx, panel, 8.0f, t->toastBorder, 1.0f);
 
@@ -1037,7 +1021,7 @@ void UiDatePicker_DrawPopup(UiDatePicker *dp, UiPopupManager *pm, UiContext *ui)
 	}
 	if (hasT) dp_draw_time(dp, ui, panel, ty, bx, isR);
 	dp_draw_footer(dp, pm, ui, panel, fy);
-	if (pushed) Gfx_PopAlpha(ui->gfx);
+	UiPopupManager_PanelEnd(pm, ui, cap);
 	Ui_PopLayer(ui);
 }
 

@@ -39,7 +39,6 @@ typedef struct UiColorSelect {
 	UiRect hexRc, aEditRc;
 
 	int drag;            /* 0 无; 1 SV; 2 色相; 3 透明度 */
-	int panelFx;         /* 打开首帧登记淡入 */
 	int wasOpen;
 
 	/* HEX / 透明度 编辑框 */
@@ -50,15 +49,13 @@ typedef struct UiColorSelect {
 	UiEdit editHex, editA;
 	UiIme *ime;          /* 由应用 Attach; 可为 NULL (纯 ASCII 输入) */
 
-	/* 交互条合成器层: SV/色相/透明度画在独立 GfxLayer 上, 拖动期
-	 * 只重绘这一小块; 主窗在拖动期间零重绘. ULW/创建失败回退主窗绘制. */
+	/* 交互条拖动层: 拖动期在独立 GfxLayer 上实时重绘这一小块, 主窗零重绘;
+	 * 静止/入场时交互条随面板一起画在弹层面板层上. ULW/失败回退主窗. */
 	UiContext *ui;        /* DrawPopup 时记录, EndFrame/Mouse 使用 */
 	void *layer;          /* GfxLayer* */
 	int layerW, layerH;
 	float layerX, layerY;
 	int layerDirty, layerValid, fallback;
-	int layerClosing;     /* 关闭淡出中 */
-	double closeAt;
 	UiRect barsRc;        /* layer 覆盖的绝对矩形 */
 	UiRect lSv, lHue, lAlpha;  /* layer 内局部布局 */
 	int lAlphaOn;

@@ -382,6 +382,8 @@ struct GfxLayer {
 	float offsetX;      /* 当前视觉横向位移 (DIP) */
 	float offsetY;      /* 当前视觉纵向位移 (DIP) */
 	int valid;
+	int dying;          /* 已进入离场动画, 到期由 Gfx_FxTick 回收 */
+	double dieAtMs;
 	GfxLayer *next;
 };
 
@@ -400,6 +402,7 @@ struct GfxEffect {
 };
 
 static void LayerRelease(GfxLayer *l);
+static double FxNow(void);
 static ID2D1StrokeStyle *GetPathStroke(Gfx *g, const GfxStrokeStyle *st);
 static void RingRelease(GfxRing *r);
 static void FxDropAll(Gfx *g);
@@ -1622,6 +1625,12 @@ void Gfx_LayerDestroy(GfxLayer *l)
 	GfxLayer **pp;
 	if (!l) return;
 	g = l->g;
+	if (g && g->inlineActive && g->inlineSave.layer == l) {
+		/* 正在内联绘制此层: 不能当场释放, 交给动画时钟回收 */
+		l->dying = 1;
+		l->dieAtMs = 0.0;
+		return;
+	}
 	if (g) {
 		for (pp = &g->layers; *pp; pp = &(*pp)->next) {
 			if (*pp == l) {
@@ -1682,7 +1691,55 @@ int Gfx_LayerSetOffsetY(GfxLayer *l, float dipY, int animateMs, int ease)
 	return 1;
 }
 
-int Gfx_LayerBeginInline(Gfx *g, GfxLayer *l)
+int Gfx_LayerSetOffsetX(GfxLayer *l, float dipX, int animateMs, int ease)
+{
+	Gfx *g;
+	IDCompositionAnimation *anim = NULL;
+	float px, fromPx;
+	double sec;
+
+	if (!l || !l->valid || !l->visual) return 0;
+	g = l->g;
+	if (!g || !g->compDevice) return 0;
+	px = dipX * (g->scale > 0.0f ? g->scale : 1.0f);
+	if (animateMs <= 0) {
+		l->offsetX = dipX;
+		l->visual->SetOffsetX(px);
+		g->compDevice->Commit();
+		return 1;
+	}
+	fromPx = l->offsetX * (g->scale > 0.0f ? g->scale : 1.0f);
+	sec = (double)animateMs / 1000.0;
+	if (SUCCEEDED(g->compDevice->CreateAnimation(&anim)) && anim) {
+		anim_cubic(anim, sec, fromPx, px, ease);
+		l->visual->SetOffsetX(anim);
+		SAFE_RELEASE(anim);
+	} else {
+		l->visual->SetOffsetX(px);
+	}
+	l->offsetX = dipX;
+	g->compDevice->Commit();
+	return 1;
+}
+
+/* 离场: 透明度与位移交给合成器补间到终态, 到期后由动画时钟回收.
+ * 调用后 layer 不再属于调用方, 不要继续使用指针. */
+void Gfx_LayerCloseAnimate(GfxLayer *l, float toXDip, float toYDip,
+	int durMs, int ease)
+{
+	if (!l) return;
+	if (durMs <= 0 || !l->valid) {
+		Gfx_LayerDestroy(l);
+		return;
+	}
+	Gfx_LayerSetOpacity(l, 0.0f, durMs, ease);
+	Gfx_LayerSetOffsetX(l, toXDip, durMs, ease);
+	Gfx_LayerSetOffsetY(l, toYDip, durMs, ease);
+	l->dying = 1;
+	l->dieAtMs = FxNow() + (double)durMs + 16.0;
+}
+
+int Gfx_LayerBeginInlineAt(Gfx *g, GfxLayer *l, float originXDip, float originYDip)
 {
 	IDXGISurface *surf = NULL;
 	D2D1_BITMAP_PROPERTIES1 bp;
@@ -1734,7 +1791,8 @@ int Gfx_LayerBeginInline(Gfx *g, GfxLayer *l)
 	g->rt->BeginDraw();
 	g->rt->Clear(&clear);
 	{
-		D2D1_MATRIX_3X2_F m = { g->scale, 0.0f, 0.0f, g->scale, 0.0f, 0.0f };
+		D2D1_MATRIX_3X2_F m = { g->scale, 0.0f, 0.0f, g->scale,
+			-originXDip * g->scale, -originYDip * g->scale };
 		g->rt->SetTransform(&m);
 	}
 	g->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1765,6 +1823,11 @@ fail:
 		g->dirtyClip = 1;
 	}
 	return 0;
+}
+
+int Gfx_LayerBeginInline(Gfx *g, GfxLayer *l)
+{
+	return Gfx_LayerBeginInlineAt(g, l, 0.0f, 0.0f);
 }
 
 int Gfx_LayerEndInline(Gfx *g)
@@ -3067,9 +3130,12 @@ void Gfx_FxCancelRect(Gfx *g, GfxRect rc)
 int Gfx_FxBusy(Gfx *g)
 {
 	GfxRing *r;
+	GfxLayer *l;
 	if (!g) return 0;
 	for (r = g->rings; r; r = r->next)
 		if (r->valid && (r->animating || r->needRedraw)) return 1;
+	for (l = g->layers; l; l = l->next)
+		if (l->dying) return 1;
 	return (g->fxQueueCount > 0 || g->fxCount > 0) ? 1 : 0;
 }
 
@@ -3079,9 +3145,17 @@ int Gfx_FxIdleMs(Gfx *g)
 	int found = 0;
 	GfxFx *f;
 	GfxRing *r;
+	GfxLayer *l;
 	if (!g) return -1;
 	if (g->fxQueueCount > 0) return 0;
 	now = FxNow();
+	for (l = g->layers; l; l = l->next) {
+		double d;
+		if (!l->dying) continue;
+		d = l->dieAtMs - now;
+		if (d < 0.0) d = 0.0;
+		if (!found || d < best) { best = d; found = 1; }
+	}
 	for (f = g->fxList; f; f = f->next) {
 		double end, d;
 		if (f->done) return 0;   /* 立刻安排一次绘制来完成拆除 */
@@ -3109,6 +3183,15 @@ void Gfx_FxTick(Gfx *g)
 {
 	FxMarkDone(g);
 	RingMarkDone(g);
+	if (g) {
+		double now = FxNow();
+		GfxLayer *l = g->layers, *next;
+		while (l) {
+			next = l->next;
+			if (l->dying && now >= l->dieAtMs) Gfx_LayerDestroy(l);
+			l = next;
+		}
+	}
 }
 
 /* ── PartFx: 独立 visual 的位移部件 ───────────────────────────────── */

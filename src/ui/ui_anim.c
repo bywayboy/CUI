@@ -48,10 +48,11 @@ int Ui_AnimFxMs(int ch)
 int Ui_AnimTweenMs(int kind)
 {
 	switch (kind) {
-	case UI_AN_TWEEN_PANEL:   return 160;
-	case UI_AN_TWEEN_CONTENT: return 140;
-	case UI_AN_TWEEN_ARROW:   return 180;
-	default:                  return 160;
+	case UI_AN_TWEEN_PANEL:     return 180;
+	case UI_AN_TWEEN_PANEL_OUT: return 140;
+	case UI_AN_TWEEN_CONTENT:   return 140;
+	case UI_AN_TWEEN_ARROW:     return 180;
+	default:                    return 180;
 	}
 }
 

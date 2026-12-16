@@ -8,6 +8,7 @@
 #define CUI_UI_TOOLTIP_H
 
 #include "ui/ui_context.h"
+#include "gfx/gfx.h"
 
 typedef struct UiTooltip {
 	UiId id;
@@ -19,6 +20,11 @@ typedef struct UiTooltip {
 	int open;
 	int side;   /* UI_POPUP_* */
 	int align;  /* UI_POPUP_ALIGN_* */
+	GfxLayer *layer;      /* 独立合成层: 淡入+位移, 收起时自动销毁 */
+	UiRect layerRc;
+	int layerPxW, layerPxH;
+	int layerFresh;
+	int layerSide;
 } UiTooltip;
 
 void UiTooltip_Init(UiTooltip *tt, UiId id);

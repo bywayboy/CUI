@@ -397,9 +397,16 @@ static void cs_draw_bars_(UiColorSelect *cs, Gfx *g, UiRect sv, UiRect hue,
 	}
 }
 
+static void cs_layer_destroy_(UiColorSelect *cs);
+
 static void cs_layer_draw_(Gfx *g, void *user)
 {
 	UiColorSelect *cs = (UiColorSelect *)user;
+	/* 拖动层先铺不透明面板底色: 面板层上的静止旧滑块/渐变被盖住,
+	 * 拖动中不会露出残影. */
+	if (cs->ui && cs->ui->theme && cs->barsRc.w > 0.0f && cs->barsRc.h > 0.0f)
+		Gfx_FillRect(g, Ui_Rect(0.0f, 0.0f, cs->barsRc.w, cs->barsRc.h),
+			cs->ui->theme->toastBg | 0xFF000000u);
 	cs_draw_bars_(cs, g, cs->lSv, cs->lHue, cs->lAlpha);
 }
 
@@ -430,7 +437,6 @@ int UiColorSelect_Draw(UiColorSelect *cs, UiPopupManager *pm,
 			cs->committed = 1;
 			cs->dirty = 0;
 		}
-		cs->panelFx = 0;
 		Ui_FxChange(ui, cs->id, Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
 	}
 	cs->wasOpen = open;
@@ -445,7 +451,6 @@ int UiColorSelect_Draw(UiColorSelect *cs, UiPopupManager *pm,
 			UiPopupManager_Open(pm, ui, cs->id, cs->id,
 				ui->navFocusVisible ? 1 : 0);
 			open = UiColorSelect_IsOpen(pm, cs);
-			if (open) cs->panelFx = 1;
 		}
 		cs->wasOpen = open;
 		if (open != open0)
@@ -640,6 +645,7 @@ void UiColorSelect_DrawPopup(UiColorSelect *cs, UiPopupManager *pm,
 	UiRect panel, sv, hue, alpha, hexRc, aRc;
 	UiId svId, hueId, alphaId, hexId, aId;
 	float w, h, svW, svH, innerW, r;
+	int side, cap;
 
 	if (!cs || !pm || !ui || !ui->theme || !ui->gfx) return;
 	if (!UiColorSelect_IsOpen(pm, cs)) {
@@ -704,12 +710,6 @@ void UiColorSelect_DrawPopup(UiColorSelect *cs, UiPopupManager *pm,
 	}
 	cs->lAlphaOn = cs->alphaEnabled;
 
-	if (cs->panelFx && Ui_FxActive(ui)) {
-		cs->panelFx = 0;
-		Ui_FxChangeRect(ui, panel, Ui_AnimTweenMs(UI_AN_TWEEN_PANEL));
-		return;
-	}
-
 	svId = cs_child_(cs->id, "ui.color.sv", 0);
 	hueId = cs_child_(cs->id, "ui.color.hue", 0);
 	alphaId = cs_child_(cs->id, "ui.color.alpha", 0);
@@ -718,6 +718,8 @@ void UiColorSelect_DrawPopup(UiColorSelect *cs, UiPopupManager *pm,
 
 	UiPopupManager_BeginDraw(pm, ui);
 	Ui_PushLayer(ui, UI_Z_OVERLAY);
+	side = UiPopup_SideOf(cs->anchor, panel);
+	cap = UiPopupManager_PanelBegin(pm, ui, panel, side);
 
 	/* 合成器路径拖动期不注册条: 避免 hover 变化触发主窗失效;
 	 * 拖动本身由 UiColorSelect_Mouse 直接驱动. */
@@ -771,9 +773,8 @@ void UiColorSelect_DrawPopup(UiColorSelect *cs, UiPopupManager *pm,
 	Gfx_FillRoundRect(ui->gfx, panel, r, t->toastBg);
 	Gfx_StrokeRoundRect(ui->gfx, panel, r, t->toastBorder, 1.0f);
 
-	/* 交互条: 合成器路径画在独立 layer (EndFrame), 回退才画主窗 */
-	if (cs->fallback)
-		cs_draw_bars_(cs, ui->gfx, sv, hue, alpha);
+	/* 交互条画在面板层里随入场一起动; 拖动期另有拖动层实时覆盖 */
+	cs_draw_bars_(cs, ui->gfx, sv, hue, alpha);
 
 	/* HEX / 透明度编辑框 (自带主题表面与焦点描边) */
 	cs->editHex.focused = (cs->focusField == 1);
@@ -784,6 +785,9 @@ void UiColorSelect_DrawPopup(UiColorSelect *cs, UiPopupManager *pm,
 	if (cs->alphaEnabled) Edit_Draw(ui, aId, aRc, &cs->editA, NULL);
 	cs_sync_edits_(cs);
 
+	UiPopupManager_PanelEnd(pm, ui, cap);
+	/* 松手后的下一帧面板层已带走最终交互条, 旧拖动层可以撤掉 */
+	if (!cs->drag && cs->layer) cs_layer_destroy_(cs);
 	Ui_PopLayer(ui);
 	UiPopupManager_EndDraw(pm, ui);
 }
@@ -800,7 +804,6 @@ static void cs_layer_destroy_(UiColorSelect *cs)
 	cs->layerX = cs->layerY = -1.0e30f;
 	cs->layerDirty = 0;
 	cs->layerValid = 0;
-	cs->layerClosing = 0;
 }
 
 void UiColorSelect_EndFrame(UiColorSelect *cs, double nowMs)
@@ -808,35 +811,21 @@ void UiColorSelect_EndFrame(UiColorSelect *cs, double nowMs)
 	UiContext *ui;
 	Gfx *g;
 	float scale;
-	int pw, ph, dur;
+	int pw, ph;
 
+	(void)nowMs;
 	if (!cs) return;
 	ui = cs->ui;
 	if (!ui || !ui->gfx) return;
 	g = ui->gfx;
-	dur = Ui_AnimTweenMs(UI_AN_TWEEN_PANEL);
 
-	if (!cs->wasOpen) {
-		/* 关闭: layer 淡出后销毁 (面板主体由 snapshot 过渡负责) */
-		if (cs->layer && !cs->layerClosing) {
-			cs->layerClosing = 1;
-			cs->closeAt = nowMs;
-			Gfx_LayerSetOpacity((GfxLayer *)cs->layer, 0.0f, dur,
-				GFX_EASE_OUT);
-		} else if (cs->layer && nowMs >= cs->closeAt + (double)dur) {
-			cs_layer_destroy_(cs);
-		}
-		cs->drag = 0;
+	if (!cs->wasOpen || cs->fallback) {
+		if (cs->layer) cs_layer_destroy_(cs);
+		if (!cs->wasOpen) cs->drag = 0;
 		cs->layerDirty = 0;
 		return;
 	}
-	if (cs->fallback) return;
-	if (cs->layerClosing) {
-		cs->layerClosing = 0;
-		if (cs->layer)
-			Gfx_LayerSetOpacity((GfxLayer *)cs->layer, 1.0f, dur,
-				GFX_EASE_OUT);
-	}
+	if (!cs->drag && !cs->layer) return;
 	if (cs->barsRc.w <= 0.0f || cs->barsRc.h <= 0.0f) return;
 	scale = ui->scale > 0.0f ? ui->scale : 1.0f;
 	pw = (int)(cs->barsRc.w * scale + 0.5f);
@@ -853,6 +842,7 @@ void UiColorSelect_EndFrame(UiColorSelect *cs, double nowMs)
 		cs->layerH = ph;
 		cs->layerX = cs->layerY = -1.0e30f;
 		cs->layerDirty = 1;
+		Gfx_LayerSetOpacity((GfxLayer *)cs->layer, 1.0f, 0, 0);
 	} else if (pw != cs->layerW || ph != cs->layerH) {
 		if (!Gfx_LayerResize((GfxLayer *)cs->layer, pw, ph)) {
 			cs_layer_destroy_(cs);
@@ -877,7 +867,6 @@ void UiColorSelect_EndFrame(UiColorSelect *cs, double nowMs)
 		cs->layerDirty = 0;
 		cs->layerValid = 1;
 	}
-	Gfx_LayerSetOpacity((GfxLayer *)cs->layer, 1.0f, 0, 0);
 	if (!Gfx_LayerAlive((GfxLayer *)cs->layer)) {
 		cs_layer_destroy_(cs);
 		cs->fallback = 1;
@@ -967,6 +956,7 @@ int UiColorSelect_Mouse(UiColorSelect *cs, UiContext *ui, int msg,
 		if (!ui->mouseDown) {   /* 丢 Up 兜底 */
 			cs->drag = 0;
 			cs->layerDirty = 1;
+			Ui_InvalidateRectPad(ui, cs->anchor, 8.0f);
 			return 1;
 		}
 		cs_update_drag_(cs, ui, x, y);
