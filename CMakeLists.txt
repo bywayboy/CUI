@@ -189,7 +189,7 @@ cui_src(CUI_SRC
   ui_toast ui_loading ui_input ui_app ui_shadow ui_color_select ui_qrcode ui_ring_progress ui_progress
   ui_scroll ui_tab ui_nav ui_pagination ui_datetime ui_datepicker ui_fx ui_image
   term_vt ui_term term_ptty
-  net_base net_tcp net_dns net_tls net_http net_ws net_udp net_file net_etw net_hls net_hls_mux ui_net net_ws_server
+  net_base net_tcp net_dns net_tls net_http net_ws net_udp net_file net_etw net_mon net_hls net_hls_mux ui_net net_ws_server
   net_tls_server gfx_d2d mem_avx2 svg_doc ui_svg_edit gfx_rich gfx_math ui_md_parse
   ui_md_highlight ui_md md_math ui_webview ui_theme_edit ui_code_completion ui_c_symbols res_crc
   res_deflate res_inflate res_zip res_zipwrite ui_res ui_res_ui svc_util svc_log

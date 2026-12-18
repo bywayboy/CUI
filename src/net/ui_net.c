@@ -52,6 +52,9 @@ NetFileVtbl g_netFile;
 /* ETW 弱注册表: 由 net_etw.c 在首个 UiEtw_Open 时填充。 */
 NetEtwVtbl g_netEtw;
 
+/* Mon 弱注册表: 由 net_mon.c 在首个 UiMon_Open 时填充。 */
+NetMonVtbl g_netMon;
+
 /* HLS 弱注册表: 由 net_hls.c 在首个 UiHlsServer_Create 时填充。 */
 NetHlsVtbl g_netHls;
 
@@ -105,6 +108,8 @@ void net_ev_free(NetEv *ev)
 		free(ev->p);             /* NetFileMsg / NetFileChange; ERROR 时 p=NULL */
 	} else if (ev->type >= NET_EV_ETW_FIRST && ev->type <= NET_EV_ETW_LAST) {
 		free(ev->p);             /* NetEtwPkt; OPENED/ERROR 时 p=NULL */
+	} else if (ev->type >= NET_EV_MON_FIRST && ev->type <= NET_EV_MON_LAST) {
+		free(ev->p);
 	} else if (ev->type >= NET_EV_HLS_FIRST && ev->type <= NET_EV_HLS_LAST) {
 		free(ev->p);             /* OPEN/SEGMENT/STATS 载荷; 其余 p=NULL */
 	} else if (ev->type == NET_EV_SRV_OPEN) {
@@ -249,6 +254,8 @@ static void cmd_free_(NetCmd *c)
 		if (g_netFile.cmd_free) g_netFile.cmd_free(c);
 	} else if (c->type >= NET_CMD_ETW_FIRST && c->type <= NET_CMD_ETW_LAST) {
 		if (g_netEtw.cmd_free) g_netEtw.cmd_free(c);
+	} else if (c->type >= NET_CMD_MON_FIRST && c->type <= NET_CMD_MON_LAST) {
+		if (g_netMon.cmd_free) g_netMon.cmd_free(c);
 	} else if (c->type >= NET_CMD_HLS_FIRST && c->type <= NET_CMD_HLS_LAST) {
 		if (g_netHls.cmd_free) g_netHls.cmd_free(c);
 	}
@@ -776,6 +783,9 @@ static void io_handle_cmd(NetIo *io, NetCmd *c)
 		else if (g_netEtw.on_cmd && c->type >= NET_CMD_ETW_FIRST &&
 		    c->type <= NET_CMD_ETW_LAST)
 			g_netEtw.on_cmd(io, c);
+		else if (g_netMon.on_cmd && c->type >= NET_CMD_MON_FIRST &&
+		    c->type <= NET_CMD_MON_LAST)
+			g_netMon.on_cmd(io, c);
 		else if (g_netHls.on_cmd && c->type >= NET_CMD_HLS_FIRST &&
 		    c->type <= NET_CMD_HLS_LAST)
 			g_netHls.on_cmd(io, c);
@@ -820,6 +830,7 @@ static void io_cleanup(NetIo *io)
 	if (g_netFile.cancel_all) g_netFile.cancel_all(io);
 	/* ETW 必须先 join 消费线程, 保证排空完成包前不再有新的投递 */
 	if (g_netEtw.cancel_all) g_netEtw.cancel_all(io);
+	if (g_netMon.cancel_all) g_netMon.cancel_all(io);
 	if (g_netHls.cancel_all) g_netHls.cancel_all(io);
 	while (c) {
 		NetConn *next = c->next;
@@ -858,6 +869,9 @@ static void io_cleanup(NetIo *io)
 						} else if (op->kind >= NET_OP_ETW_FIRST && op->kind <= NET_OP_ETW_LAST) {
 							if (g_netEtw.cleanup_op) g_netEtw.cleanup_op(op);
 							else if (op->buf) free(op->buf);
+						} else if (op->kind >= NET_OP_MON_FIRST && op->kind <= NET_OP_MON_LAST) {
+							if (g_netMon.cleanup_op) g_netMon.cleanup_op(op);
+							else if (op->buf) free(op->buf);
 						} else if (op->kind >= NET_OP_HLS_FIRST && op->kind <= NET_OP_HLS_LAST) {
 							if (g_netHls.cleanup_op) g_netHls.cleanup_op(op);
 							else if (op->buf) free(op->buf);
@@ -895,6 +909,7 @@ static void io_cleanup(NetIo *io)
 	if (g_netUdp.free_all) g_netUdp.free_all(io);
 	if (g_netFile.free_all) g_netFile.free_all(io);
 	if (g_netEtw.free_all) g_netEtw.free_all(io);
+	if (g_netMon.free_all) g_netMon.free_all(io);
 	if (g_netHls.free_all) g_netHls.free_all(io);
 	UiHeap_Free(&io->timers);
 	net_dns_cache_free(io);
@@ -1038,6 +1053,8 @@ static void gui_dispatch_(UiNet *net, NetEv *ev)
 	    ev->type <= NET_EV_FILE_LAST && g_netFile.gui_dispatch(net, ev)) return;
 	if (g_netEtw.gui_dispatch && ev->type >= NET_EV_ETW_FIRST &&
 	    ev->type <= NET_EV_ETW_LAST && g_netEtw.gui_dispatch(net, ev)) return;
+	if (g_netMon.gui_dispatch && ev->type >= NET_EV_MON_FIRST &&
+	    ev->type <= NET_EV_MON_LAST && g_netMon.gui_dispatch(net, ev)) return;
 	if (g_netHls.gui_dispatch && ev->type >= NET_EV_HLS_FIRST &&
 	    ev->type <= NET_EV_HLS_LAST && g_netHls.gui_dispatch(net, ev)) return;
 	switch (ev->type) {
@@ -1386,6 +1403,11 @@ void UiNet_Destroy(UiNet *net)
 		UiEtwH *e = net->etwList;
 		while (e) { UiEtwH *n = e->next; free(e); e = n; }
 		net->etwList = NULL;
+	}
+	{
+		UiMonH *m = net->monList;
+		while (m) { UiMonH *n = m->next; free(m); m = n; }
+		net->monList = NULL;
 	}
 	{
 		UiHlsH *e = net->hlsList;

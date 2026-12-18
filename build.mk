@@ -48,7 +48,7 @@ CORE_OBJS = $(OBJ)\edit.obj $(OBJ)\log.obj $(OBJ)\crtstub.obj $(OBJ)\heap.obj \
     $(OBJ)\net_base.obj $(OBJ)\net_tcp.obj \
     $(OBJ)\net_dns.obj $(OBJ)\net_tls.obj $(OBJ)\net_http.obj \
     $(OBJ)\net_ws.obj $(OBJ)\ui_net.obj $(OBJ)\net_ws_server.obj \
-    $(OBJ)\net_udp.obj $(OBJ)\net_file.obj $(OBJ)\net_etw.obj \
+    $(OBJ)\net_udp.obj $(OBJ)\net_file.obj $(OBJ)\net_etw.obj $(OBJ)\net_mon.obj \
     $(OBJ)\net_hls.obj $(OBJ)\net_hls_mux.obj \
     $(OBJ)\net_tls_server.obj $(OBJ)\gfx_d2d.obj $(OBJ)\mem_avx2.obj \
     $(OBJ)\svg_doc.obj $(OBJ)\ui_svg_edit.obj

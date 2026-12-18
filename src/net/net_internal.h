@@ -18,6 +18,7 @@
 #include "net/ui_udp.h"
 #include "net/ui_file.h"
 #include "net/ui_etw.h"
+#include "net/ui_mon.h"
 #include "net/ui_hls.h"
 #include <mswsock.h>
 #include <security.h>
@@ -98,6 +99,9 @@ enum {
 	NET_CMD_ETW_OPEN,
 	NET_CMD_ETW_CLOSE,
 	NET_CMD_ETW_LAST = NET_CMD_ETW_CLOSE,
+	NET_CMD_MON_OPEN,
+	NET_CMD_MON_CLOSE,
+	NET_CMD_MON_LAST = NET_CMD_MON_CLOSE,
 	NET_CMD_HLS_START,
 	NET_CMD_HLS_STOP,
 	NET_CMD_HLS_PUSH,
@@ -107,6 +111,7 @@ enum {
 
 #define NET_CMD_FILE_FIRST NET_CMD_FILE_OPEN
 #define NET_CMD_ETW_FIRST NET_CMD_ETW_OPEN
+#define NET_CMD_MON_FIRST NET_CMD_MON_OPEN
 #define NET_CMD_HLS_FIRST NET_CMD_HLS_START
 
 enum {
@@ -141,6 +146,10 @@ enum {
 	NET_EV_ETW_PROC,
 	NET_EV_ETW_ERROR,
 	NET_EV_ETW_LAST = NET_EV_ETW_ERROR,
+	NET_EV_MON_OPENED,
+	NET_EV_MON_PKT,
+	NET_EV_MON_ERROR,
+	NET_EV_MON_LAST = NET_EV_MON_ERROR,
 	NET_EV_HLS_LISTENING,
 	NET_EV_HLS_ERROR,
 	NET_EV_HLS_CLIENT_OPEN,
@@ -153,6 +162,7 @@ enum {
 
 #define NET_EV_FILE_FIRST NET_EV_FILE_OPENED
 #define NET_EV_ETW_FIRST NET_EV_ETW_OPENED
+#define NET_EV_MON_FIRST NET_EV_MON_OPENED
 #define NET_EV_HLS_FIRST NET_EV_HLS_LISTENING
 
 /* 服务端定时器按 ownerKind 区分, 编号可与客户端重叠 */
@@ -198,6 +208,7 @@ typedef struct NetUdpPeer NetUdpPeer;
 typedef struct NetFile NetFile;
 typedef struct NetFileWatch NetFileWatch;
 typedef struct NetEtw NetEtw;
+typedef struct NetMon NetMon;
 typedef struct NetHls NetHls;
 typedef struct NetHlsConn NetHlsConn;
 
@@ -412,6 +423,8 @@ enum {
 	NET_OP_FILE_LAST = NET_OP_FILE_NOTIFY,
 	NET_OP_ETW_EVENT,
 	NET_OP_ETW_LAST = NET_OP_ETW_EVENT,
+	NET_OP_MON_RECV,
+	NET_OP_MON_LAST = NET_OP_MON_RECV,
 	NET_OP_HLS_ACCEPT,
 	NET_OP_HLS_RECV,
 	NET_OP_HLS_SEND,
@@ -422,6 +435,7 @@ enum {
 #define NET_OP_UDP_FIRST NET_OP_UDP_RECV
 #define NET_OP_FILE_FIRST NET_OP_FILE_READ
 #define NET_OP_ETW_FIRST NET_OP_ETW_EVENT
+#define NET_OP_MON_FIRST NET_OP_MON_RECV
 #define NET_OP_HLS_FIRST NET_OP_HLS_ACCEPT
 
 /* ── 完成操作 ─────────────────────────────────────────────────────── */
@@ -439,6 +453,8 @@ typedef struct NetOp {
 	int bufCap;
 	SOCKADDR_STORAGE addr;
 	int addrLen;
+	NetMon *mon;
+	SOCKET monSock;
 } NetOp;
 
 /* ── TLS ──────────────────────────────────────────────────────────── */
@@ -750,6 +766,7 @@ struct NetIo {
 	NetFile *files;              /* 文件句柄 (IO 线程) */
 	NetFileWatch *watches;       /* 目录监控 (IO 线程, 按目录共享) */
 	NetEtw *etw;                 /* ETW 会话 (IO 线程, 全进程唯一) */
+	NetMon *mon;
 	NetHls *hlsServers;          /* HLS 服务端 (IO 线程) */
 	/* DNS */
 	struct NetDnsCache *dnsCache;
@@ -847,6 +864,15 @@ typedef struct UiEtwH {
 	struct UiEtwH *next;
 } UiEtwH;
 
+typedef struct UiMonH {
+	uint64_t id;
+	UiNet *net;
+	UiMonCallbacks cb;
+	void *user;
+	int state;
+	struct UiMonH *next;
+} UiMonH;
+
 typedef struct UiHlsH {
 	uint64_t id;
 	UiNet *net;
@@ -899,6 +925,7 @@ struct UiNet {
 	UiUdpSrvH *udpSrvList;
 	UiFileH *fileList;
 	UiEtwH *etwList;
+	UiMonH *monList;
 	UiHlsH *hlsList;
 	/* stats (GUI 读) */
 	volatile LONG64 evCount;
@@ -1087,6 +1114,18 @@ typedef struct NetEtwVtbl {
 } NetEtwVtbl;
 
 extern NetEtwVtbl g_netEtw;
+
+typedef struct NetMonVtbl {
+	void (*on_cmd)(NetIo *io, NetCmd *c);
+	void (*cmd_free)(NetCmd *c);
+	void (*on_completion)(NetIo *io, NetOp *op, DWORD bytes, DWORD st);
+	void (*cleanup_op)(NetOp *op);
+	void (*cancel_all)(NetIo *io);
+	void (*free_all)(NetIo *io);
+	int  (*gui_dispatch)(UiNet *net, NetEv *ev);
+} NetMonVtbl;
+
+extern NetMonVtbl g_netMon;
 
 /* ── HLS (net_hls.c) ────────────────────────────────────────────────── */
 /* 与 UDP/File/ETW 相同的弱注册表; 未使用 UiHlsServer_* 的程序不会
