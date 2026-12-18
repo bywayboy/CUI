@@ -87,7 +87,7 @@ SAMPLE_OBJS = $(OBJ)\demo.obj $(OBJ)\minimal.obj $(OBJ)\advanced.obj \
     $(OBJ)\pagination.obj $(OBJ)\markdown.obj $(OBJ)\theme_editor.obj \
     $(OBJ)\grid.obj $(OBJ)\gallery.obj $(OBJ)\gallery_docs.obj \
     $(OBJ)\gallery_icons.obj $(OBJ)\webview.obj $(OBJ)\svgedit.obj \
-    $(OBJ)\service.obj $(OBJ)\zipres.obj $(OBJ)\hls_live.obj
+    $(OBJ)\service.obj $(OBJ)\zipres.obj $(OBJ)\hls_live.obj $(OBJ)\sniffer.obj
 
 # Designer app shell: split across samples\design.
 DESIGNER_OBJS = $(OBJ)\designer_util.obj $(OBJ)\designer_undo.obj \
@@ -119,7 +119,7 @@ TARGETS = $(BIN)\cui_demo.exe $(BIN)\cui_minimal.exe $(BIN)\cui_advanced.exe \
     $(BIN)\cui_overlays.exe $(BIN)\cui_textarea.exe $(BIN)\cui_terminal.exe $(BIN)\cui_datepicker.exe \
     $(BIN)\cui_net.exe $(BIN)\cui_net_test.exe $(BIN)\cui_image.exe \
     $(BIN)\cui_ws_server.exe $(BIN)\cui_udp.exe $(BIN)\cui_filetail.exe \
-    $(BIN)\cui_hls_live.exe \
+    $(BIN)\cui_hls_live.exe $(BIN)\cui_sniffer.exe \
     $(BIN)\cui_procevents.exe $(BIN)\cui_file_test.exe $(BIN)\cui_etw_test.exe \
     $(BIN)\cui_hls_test.exe \
     $(BIN)\cui_gfx_rich_test.exe $(BIN)\cui_md_test.exe \
@@ -335,6 +335,10 @@ $(BIN)\cui_filetail.exe: $(CORE_OBJS) $(OBJ)\filetail.obj
 $(BIN)\cui_hls_live.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\hls_live.obj
 	@echo [cui] link hls_live
 	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS) dxguid.lib
+
+$(BIN)\cui_sniffer.exe: $(CORE_OBJS) $(OBJ)\cui_app.res $(OBJ)\sniffer.obj
+	@echo [cui] link sniffer
+	@link $(LIBS_WIN) /OUT:$@ $** $(LIBS)
 
 $(BIN)\cui_procevents.exe: $(CORE_OBJS) $(OBJ)\procevents.obj
 	@echo [cui] link procevents (console)

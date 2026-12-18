@@ -32,6 +32,9 @@ cui_target(cui_grid       WIN32 "cui" "${CUI_ROOT}/samples/grid.c;${APP_ICON_RES
 cui_target(cui_hls_live WIN32 "cui"
   "${CUI_ROOT}/samples/hls_live.c;${APP_ICON_RES}" "dxguid")
 
+cui_target(cui_sniffer WIN32 "cui"
+  "${CUI_ROOT}/samples/sniffer.c;${APP_ICON_RES}" "")
+
 cui_target(cui_zipres WIN32 "cui"
   "${CUI_ROOT}/samples/zipres.c;${APP_RES_RES}" "")
 
