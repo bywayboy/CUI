@@ -166,12 +166,14 @@ static DWORD WINAPI ctrl_handler_(DWORD ctrl, DWORD type, void *data, void *ctx)
 	switch (ctrl) {
 	case SERVICE_CONTROL_STOP:
 		InterlockedExchange(&gHost.stopReason, SERVICE_CONTROL_STOP);
+		InterlockedExchange(&gHost.stopping, 1);
 		host_set_status_(SERVICE_STOP_PENDING, 0, 30000);
 		if (gHost.stopEv) SetEvent(gHost.stopEv);
 		return NO_ERROR;
 	case SERVICE_CONTROL_SHUTDOWN:
 	case SERVICE_CONTROL_PRESHUTDOWN:
 		InterlockedExchange(&gHost.stopReason, SERVICE_CONTROL_SHUTDOWN);
+		InterlockedExchange(&gHost.stopping, 1);
 		host_set_status_(SERVICE_STOP_PENDING, 0, 30000);
 		if (gHost.stopEv) SetEvent(gHost.stopEv);
 		return NO_ERROR;
@@ -334,6 +336,10 @@ static void WINAPI service_main_(DWORD argc, LPWSTR *argv)
 {
 	(void)argc;
 	(void)argv;
+	/* Mark service mode before reporting any status: host_set_status_()
+	 * ignores calls while isService is 0, which left the service stuck in
+	 * START_PENDING. */
+	InterlockedExchange(&gHost.isService, 1);
 	gHost.status = RegisterServiceCtrlHandlerExW(gHost.name, ctrl_handler_, &gHost);
 	if (!gHost.status) return;
 	host_set_status_(SERVICE_START_PENDING, 0, 30000);
