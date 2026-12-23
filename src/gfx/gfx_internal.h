@@ -34,6 +34,7 @@ ID3D11DeviceContext *Gfx_IntD3DContext(Gfx *g);
 
 /* 纹理对象的底层 D3D 纹理 (借用, 不要 Release; 设备代际变化后返回 NULL)。 */
 ID3D11Texture2D *Gfx_IntTextureD3D(Gfx *g, GfxTexture *t);
+GfxTexture *Gfx_IntWrapTextureD3D(Gfx *g, ID3D11Texture2D *tex, int w, int h);
 
 /* 取/建核心画刷缓存里的实色画刷 (借用, 不要 Release) */
 ID2D1SolidColorBrush *Gfx_IntBrush(Gfx *g, GfxColor c);

@@ -13,13 +13,19 @@
  *   - 解码器不支持 D3D (或没有视频设备) 时, 输出内存 NV12, 走 CPU 转 BGRA
  *     再上传纹理, 仍能显示 (色域近似 BT.709/601).
  *   - Submit 线程: MFT 解码 + ID3D11VideoProcessor NV12->BGRA 到自有纹理。
- *     输出被限制为最新一帧 (覆盖旧纹理), 天然丢弃积压。
- *   - Draw (GUI 线程): 把自有 BGRA 纹理 CopyResource 到 GfxTexture (D2D
- *     ID2D1Bitmap1 包装), 再 Gfx_DrawTexture。两线程共享同一 D3D11 设备,
- *     设备在 InitDcomp 时已打开多线程保护; 解码器资源全部在临界区内使用。
- *   - 设备代际: 每次 Draw 比较 Gfx_IntD3D 与缓存的设备指针; 变化即销毁全部
- *     解码/渲染资源并在新设备上重建 (需要新的关键帧)。GfxTexture 也按
- *     Gfx_DeviceGeneration 重建。
+ *     输入零拷贝: 直接为 MFT 输出 NV12 纹理缓存 VideoProcessor input view
+ *     (按纹理/ArraySlice LRU, 最多 8 个); 尺寸不符或创建失败时才回退复制到
+ *     自持 NV12 纹理。输出被限制为最新一帧 (覆盖旧纹理), 天然丢弃积压。
+ *   - Draw (GUI 线程): 通过短临界区帧快照拿到最新 BGRA 纹理 (AddRef), 用
+ *     Gfx_IntWrapTextureD3D 直接包装成 D2D Bitmap1 绘制, 不再整帧
+ *     CopyResource。两线程共享同一 D3D11 设备 (已开多线程保护)，
+ *     解码器与 VP 资源在解码锁内使用; 解码不再阻塞 Draw 主路径/GetSize。
+ *   - 回退路径 (ULW/设备不可用/包装失败): 进解码锁用 CPU 位图呈现; CPU 转换
+ *     路径直接复用 cpuBgra 更新位图, 免去上传后再读回的往返; 按 frameSeq
+ *     门控只在有新帧时读回/更新位图。NV12->BGRA 按 2 像素共享 UV 展开。
+ *   - 设备代际: Draw 比较当前 Gfx D3D 设备与快照设备指针; 变化 (或设备刚
+ *     就绪) 时进解码锁销毁全部解码/渲染资源并在新设备上重建 (需要新的
+ *     关键帧)。GfxTexture 按设备代际/纹理代号重建。
  */
 #include <windows.h>
 #include <objbase.h>
@@ -46,10 +52,21 @@
 /* MF 进程级引用计数: MFStartup/MFShutdown 必须成对。 */
 static volatile LONG g_mfRefs = 0;
 
+#define VD_MAX_IN_VIEWS 8
+
+typedef struct VdInView {
+	ID3D11Texture2D *tex;
+	UINT slice;
+	ID3D11VideoProcessorInputView *view;
+	unsigned long long stamp;
+} VdInView;
+
 struct CvDec {
 	Gfx *g;
-	CRITICAL_SECTION lock;
+	CRITICAL_SECTION lock;      /* 解码状态锁 (Submit/重建) */
 	int lockInit;
+	CRITICAL_SECTION stateLock; /* 帧快照锁 (GUI 线程短临界区) */
+	int stateInit;
 
 	int codec;
 	int fps;
@@ -85,22 +102,40 @@ struct CvDec {
 	int nvW, nvH;
 	ID3D11Texture2D *bgraTex;
 	int bgraW, bgraH;
-	ID3D11VideoProcessorInputView *inView;
+	unsigned long long bgraSerial;  /* bgraTex 每次重建递增, GUI 侧据此重包装 */
+	ID3D11VideoProcessorInputView *inView;   /* nvTex 回退路径的 input view */
 	ID3D11VideoProcessorOutputView *outView;
+	int vpCropL, vpCropT;
+
+	/* 输入零拷贝: 缓存 MFT 输出纹理的 input view (仅解码锁内使用) */
+	VdInView inViews[VD_MAX_IN_VIEWS];
+	int inViewCount;
+	unsigned long long inViewTick;
 
 	/* CPU 回退 (内存 NV12 输出 / VideoProcessor 不可用) */
 	uint8_t *cpuBgra;
 	int cpuW, cpuH;
+	int cpuValid;           /* cpuBgra 持有最新帧 (CPU 转换路径) */
 
 	/* 交给 GUI 线程绘制 */
 	GfxTexture *gfxTex;
 	int gfxW, gfxH, gfxGen;
+	unsigned long long wrapSerial;
 	GfxBitmap *cpuBmp;      /* ULW/无 GPU 纹理时的 CPU 位图回退 */
 	uint8_t *readBgra;      /* GPU 转 BGRA 读回缓冲 (仅 CPU 位图回退用) */
 	int readW, readH;
 	int bmpGen, bmpW, bmpH;
+	unsigned long long bmpSeq, readSeq;
 	int haveFrame;
 	unsigned long long frameSeq;
+
+	/* 发布给 GUI 线程的帧快照 (d->lock 下写, stateLock 保护) */
+	ID3D11Texture2D *snapTex;   /* AddRef 持有 */
+	int snapW, snapH;
+	int snapCpuValid;
+	int snapHasDecoder;
+	unsigned long long snapSerial, snapSeq;
+	ID3D11Device *snapDev;      /* 仅指针比较, 不持有引用 */
 
 	LONGLONG lastSampleTime;
 	int needFlush;
@@ -122,36 +157,120 @@ static GUID vd_input_subtype(int codec)
 	return codec == CvDec_CODEC_HEVC ? MFVideoFormat_HEVC : MFVideoFormat_H264;
 }
 
-static void vd_free_gfx_tex(CvDec *d)
+static void vd_free_wrap(CvDec *d)
 {
 	if (d->gfxTex && d->g) Gfx_DestroyTexture(d->g, d->gfxTex);
 	d->gfxTex = NULL;
+	d->gfxW = d->gfxH = 0;
+	d->gfxGen = 0;
+	d->wrapSerial = 0;
+}
+
+static void vd_free_cpu_bmp(CvDec *d)
+{
 	if (d->cpuBmp && d->g) Gfx_DestroyBitmap(d->g, d->cpuBmp);
 	d->cpuBmp = NULL;
 	if (d->readBgra) { HeapFree(GetProcessHeap(), 0, d->readBgra); d->readBgra = NULL; }
-	d->gfxW = d->gfxH = 0;
-	d->gfxGen = 0;
 	d->readW = d->readH = 0;
 	d->bmpW = d->bmpH = 0;
 	d->bmpGen = 0;
+	d->bmpSeq = 0;
+	d->readSeq = 0;
+}
+
+static void vd_free_gfx_tex(CvDec *d)
+{
+	vd_free_wrap(d);
+	vd_free_cpu_bmp(d);
+}
+
+static void vd_free_input_views(CvDec *d)
+{
+	int i;
+	for (i = 0; i < d->inViewCount; i++) {
+		SAFE_RELEASE(d->inViews[i].view);
+		SAFE_RELEASE(d->inViews[i].tex);
+		d->inViews[i].slice = 0;
+		d->inViews[i].stamp = 0;
+	}
+	d->inViewCount = 0;
+	d->inViewTick = 0;
+}
+
+/* 发布/清空 GUI 线程可见的帧快照。调用方必须已持 d->lock。 */
+static void vd_publish_locked(CvDec *d)
+{
+	if (!d->stateInit) return;
+	EnterCriticalSection(&d->stateLock);
+	if (d->snapTex) { d->snapTex->Release(); d->snapTex = NULL; }
+	d->snapW = d->snapH = 0;
+	d->snapSeq = 0;
+	d->snapSerial = 0;
+	d->snapCpuValid = 0;
+	d->snapDev = d->d3d;
+	d->snapHasDecoder = d->mft != NULL;
+	if (d->haveFrame && d->mft && d->bgraTex && d->outW > 0 && d->outH > 0) {
+		d->bgraTex->AddRef();
+		d->snapTex = d->bgraTex;
+		d->snapW = d->outW;
+		d->snapH = d->outH;
+		d->snapSerial = d->bgraSerial;
+		d->snapSeq = d->frameSeq;
+		d->snapCpuValid = d->cpuValid;
+	}
+	LeaveCriticalSection(&d->stateLock);
+}
+
+typedef struct VdSnap {
+	ID3D11Texture2D *tex;
+	int w, h;
+	int cpuValid;
+	int hasDecoder;
+	unsigned long long serial, seq;
+	ID3D11Device *dev;
+} VdSnap;
+
+static void vd_release_snap(VdSnap *s)
+{
+	if (s->tex) { s->tex->Release(); s->tex = NULL; }
+}
+
+static void vd_take_snap(CvDec *d, VdSnap *s)
+{
+	ZeroMemory(s, sizeof(*s));
+	if (!d->stateInit) return;
+	EnterCriticalSection(&d->stateLock);
+	s->tex = d->snapTex;
+	if (s->tex) s->tex->AddRef();
+	s->w = d->snapW;
+	s->h = d->snapH;
+	s->cpuValid = d->snapCpuValid;
+	s->hasDecoder = d->snapHasDecoder;
+	s->serial = d->snapSerial;
+	s->seq = d->snapSeq;
+	s->dev = d->snapDev;
+	LeaveCriticalSection(&d->stateLock);
 }
 
 /* 释放 GPU 转换资源 (纹理/view/vp), 保留 mft/d3d。 */
 static void vd_free_outputs(CvDec *d)
 {
+	vd_free_input_views(d);
 	SAFE_RELEASE(d->inView);
 	SAFE_RELEASE(d->outView);
 	SAFE_RELEASE(d->vp);
 	SAFE_RELEASE(d->vpe);
 	SAFE_RELEASE(d->nvTex);
-	SAFE_RELEASE(d->bgraTex);
+	if (d->bgraTex) { d->bgraTex->Release(); d->bgraTex = NULL; d->bgraSerial++; }
 	SAFE_RELEASE(d->stageTex);
 	d->stageW = d->stageH = 0;
 	d->nvW = d->nvH = 0;
 	d->bgraW = d->bgraH = 0;
 	d->vpInW = d->vpInH = d->vpOutW = d->vpOutH = 0;
+	d->vpCropL = d->vpCropT = 0;
 	if (d->cpuBgra) { HeapFree(GetProcessHeap(), 0, d->cpuBgra); d->cpuBgra = NULL; }
 	d->cpuW = d->cpuH = 0;
+	d->cpuValid = 0;
 }
 
 /* 释放全部解码/渲染资源 (GUI 线程: 会释放 GfxTexture)。 */
@@ -173,6 +292,7 @@ static void vd_teardown(CvDec *d)
 	d->lastSampleTime = 0;
 	SAFE_RELEASE(d->ctx);
 	SAFE_RELEASE(d->d3d);
+	vd_publish_locked(d);
 }
 
 /* 释放解码器本身 (保留 GfxTexture/位图与尺寸状态; 可在非 GUI 线程调用)。 */
@@ -188,6 +308,7 @@ static void vd_free_decoder(CvDec *d)
 	d->needRebuild = 0;
 	d->lastSampleTime = 0;
 	d->haveFrame = 0;
+	vd_publish_locked(d);
 }
 
 /* ── 媒体类型协商 ───────────────────────────────────────────────────── */
@@ -205,8 +326,9 @@ static void vd_read_size(CvDec *d, IMFMediaType *t)
 	if (d->haveSize && (d->outW != (int)w || d->outH != (int)h)) {
 		/* 码流改变了输出尺寸: 旧帧/旧 BGRA 纹理不再匹配, 丢弃并重建。 */
 		d->haveFrame = 0;
+		d->cpuValid = 0;
 		SAFE_RELEASE(d->outView);
-		SAFE_RELEASE(d->bgraTex);
+		if (d->bgraTex) { d->bgraTex->Release(); d->bgraTex = NULL; d->bgraSerial++; }
 		d->bgraW = d->bgraH = 0;
 	}
 	d->outW = (int)w;
@@ -233,6 +355,7 @@ static void vd_read_size(CvDec *d, IMFMediaType *t)
 		}
 	}
 	d->haveSize = 1;
+	vd_publish_locked(d);
 }
 
 static int vd_negotiate_output(CvDec *d)
@@ -308,14 +431,82 @@ static int vd_ensure_bgra(CvDec *d)
 	if (d->bgraTex && d->bgraW == d->outW && d->bgraH == d->outH)
 		return 1;
 	SAFE_RELEASE(d->outView);
-	SAFE_RELEASE(d->bgraTex);
+	if (d->bgraTex) { d->bgraTex->Release(); d->bgraTex = NULL; d->bgraSerial++; }
 	d->bgraW = d->bgraH = 0;
 	d->bgraTex = vd_create_tex(d->d3d, d->outW, d->outH,
 		DXGI_FORMAT_B8G8R8A8_UNORM,
 		D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
 	if (!d->bgraTex) return 0;
+	d->bgraSerial++;
 	d->bgraW = d->outW;
 	d->bgraH = d->outH;
+	return 1;
+}
+
+static ID3D11VideoProcessorInputView *vd_get_input_view(CvDec *d,
+	ID3D11Texture2D *tex, UINT slice)
+{
+	int i, slot;
+	unsigned long long tick = ++d->inViewTick;
+	for (i = 0; i < d->inViewCount; i++) {
+		if (d->inViews[i].tex == tex && d->inViews[i].slice == slice) {
+			d->inViews[i].stamp = tick;
+			return d->inViews[i].view;
+		}
+	}
+	if (!d->vdev || !d->vpe) return NULL;
+	D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd;
+	ID3D11VideoProcessorInputView *view = NULL;
+	ZeroMemory(&ivd, sizeof(ivd));
+	ivd.FourCC = 0;
+	ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+	ivd.Texture2D.ArraySlice = slice;
+	if (FAILED(d->vdev->CreateVideoProcessorInputView(tex, d->vpe, &ivd,
+		&view)) || !view)
+		return NULL;
+	if (d->inViewCount < VD_MAX_IN_VIEWS) {
+		slot = d->inViewCount++;
+	} else {
+		slot = 0;
+		for (i = 1; i < d->inViewCount; i++)
+			if (d->inViews[i].stamp < d->inViews[slot].stamp) slot = i;
+		SAFE_RELEASE(d->inViews[slot].view);
+		SAFE_RELEASE(d->inViews[slot].tex);
+	}
+	tex->AddRef();
+	d->inViews[slot].tex = tex;
+	d->inViews[slot].slice = slice;
+	d->inViews[slot].view = view;
+	d->inViews[slot].stamp = tick;
+	return view;
+}
+
+static int vd_ensure_nv_fallback(CvDec *d)
+{
+	if (!d->d3d || !d->vdev || !d->vpe || d->inW <= 0 || d->inH <= 0)
+		return 0;
+	if (d->nvTex && (d->nvW != d->inW || d->nvH != d->inH)) {
+		SAFE_RELEASE(d->inView);
+		SAFE_RELEASE(d->nvTex);
+		d->nvW = d->nvH = 0;
+	}
+	if (!d->nvTex) {
+		d->nvTex = vd_create_tex(d->d3d, d->inW, d->inH,
+			DXGI_FORMAT_NV12, 0);
+		if (!d->nvTex) return 0;
+		d->nvW = d->inW;
+		d->nvH = d->inH;
+	}
+	if (!d->inView) {
+		D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd;
+		ZeroMemory(&ivd, sizeof(ivd));
+		ivd.FourCC = 0;
+		ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+		ivd.Texture2D.ArraySlice = 0;
+		if (FAILED(d->vdev->CreateVideoProcessorInputView(d->nvTex, d->vpe,
+			&ivd, &d->inView)) || !d->inView)
+			return 0;
+	}
 	return 1;
 }
 
@@ -325,21 +516,16 @@ static int vd_ensure_vp(CvDec *d)
 		d->outW <= 0 || d->outH <= 0)
 		return 0;
 	if (d->vp && d->vpInW == d->inW && d->vpInH == d->inH &&
-		d->vpOutW == d->outW && d->vpOutH == d->outH)
+		d->vpOutW == d->outW && d->vpOutH == d->outH &&
+		d->vpCropL == d->cropL && d->vpCropT == d->cropT)
 		return 1;
+	vd_free_input_views(d);
 	SAFE_RELEASE(d->inView);
 	SAFE_RELEASE(d->outView);
 	SAFE_RELEASE(d->vp);
 	SAFE_RELEASE(d->vpe);
 	d->vpInW = d->vpInH = d->vpOutW = d->vpOutH = 0;
-	if (!d->nvTex || d->nvW != d->inW || d->nvH != d->inH) {
-		SAFE_RELEASE(d->nvTex);
-		d->nvW = d->nvH = 0;
-		d->nvTex = vd_create_tex(d->d3d, d->inW, d->inH, DXGI_FORMAT_NV12, 0);
-		if (!d->nvTex) return 0;
-		d->nvW = d->inW;
-		d->nvH = d->inH;
-	}
+	d->vpCropL = d->vpCropT = 0;
 	if (!vd_ensure_bgra(d)) return 0;
 
 	D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd;
@@ -359,69 +545,60 @@ static int vd_ensure_vp(CvDec *d)
 		SAFE_RELEASE(d->vpe);
 		return 0;
 	}
-	D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd;
-	ZeroMemory(&ivd, sizeof(ivd));
-	ivd.FourCC = 0;
-	ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-	ivd.Texture2D.ArraySlice = 0;
-	if (FAILED(d->vdev->CreateVideoProcessorInputView(d->nvTex, d->vpe, &ivd,
-		&d->inView)) || !d->inView) {
-		SAFE_RELEASE(d->vp);
-		SAFE_RELEASE(d->vpe);
-		return 0;
-	}
 	D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd;
 	ZeroMemory(&ovd, sizeof(ovd));
 	ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
 	ovd.Texture2D.MipSlice = 0;
 	if (FAILED(d->vdev->CreateVideoProcessorOutputView(d->bgraTex, d->vpe, &ovd,
 		&d->outView)) || !d->outView) {
-		SAFE_RELEASE(d->inView);
 		SAFE_RELEASE(d->vp);
 		SAFE_RELEASE(d->vpe);
 		return 0;
+	}
+	/* 固定状态只在 VP 创建/裁剪变化时设置一次, 每帧只做 Blt。 */
+	{
+		RECT src, dst;
+		D3D11_VIDEO_PROCESSOR_COLOR_SPACE in;
+		D3D11_VIDEO_PROCESSOR_COLOR_SPACE out;
+		src.left = d->cropL;
+		src.top = d->cropT;
+		src.right = d->cropL + d->outW;
+		src.bottom = d->cropT + d->outH;
+		dst.left = 0;
+		dst.top = 0;
+		dst.right = d->outW;
+		dst.bottom = d->outH;
+		ZeroMemory(&in, sizeof(in));
+		in.YCbCr_Matrix = 1;   /* BT.709 */
+		in.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+		d->vctx->VideoProcessorSetStreamColorSpace(d->vp, 0, &in);
+		ZeroMemory(&out, sizeof(out));
+		out.RGB_Range = 1;     /* 全范围 RGB (0..255) */
+		out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+		d->vctx->VideoProcessorSetOutputColorSpace(d->vp, &out);
+		d->vctx->VideoProcessorSetOutputAlphaFillMode(d->vp,
+			D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE, 0);
+		d->vctx->VideoProcessorSetStreamSourceRect(d->vp, 0, TRUE, &src);
+		d->vctx->VideoProcessorSetStreamDestRect(d->vp, 0, TRUE, &dst);
+		d->vctx->VideoProcessorSetOutputTargetRect(d->vp, TRUE, &dst);
 	}
 	d->vpInW = d->inW;
 	d->vpInH = d->inH;
 	d->vpOutW = d->outW;
 	d->vpOutH = d->outH;
+	d->vpCropL = d->cropL;
+	d->vpCropT = d->cropT;
 	return 1;
 }
 
 /* NV12 纹理 -> BGRA 纹理 (VideoProcessor, GPU 色彩空间转换)。 */
-static int vd_blit(CvDec *d)
+static int vd_blit(CvDec *d, ID3D11VideoProcessorInputView *inView)
 {
-	RECT src, dst;
-	if (!d->vp || !d->vctx || !d->inView || !d->outView) return 0;
-	src.left = d->cropL;
-	src.top = d->cropT;
-	src.right = d->cropL + d->outW;
-	src.bottom = d->cropT + d->outH;
-	dst.left = 0;
-	dst.top = 0;
-	dst.right = d->outW;
-	dst.bottom = d->outH;
-
-	D3D11_VIDEO_PROCESSOR_COLOR_SPACE in;
-	ZeroMemory(&in, sizeof(in));
-	in.YCbCr_Matrix = 1;   /* BT.709 */
-	in.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
-	d->vctx->VideoProcessorSetStreamColorSpace(d->vp, 0, &in);
-	D3D11_VIDEO_PROCESSOR_COLOR_SPACE out;
-	ZeroMemory(&out, sizeof(out));
-	out.RGB_Range = 1;     /* 全范围 RGB (0..255) */
-	out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
-	d->vctx->VideoProcessorSetOutputColorSpace(d->vp, &out);
-	d->vctx->VideoProcessorSetOutputAlphaFillMode(d->vp,
-		D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE, 0);
-	d->vctx->VideoProcessorSetStreamSourceRect(d->vp, 0, TRUE, &src);
-	d->vctx->VideoProcessorSetStreamDestRect(d->vp, 0, TRUE, &dst);
-	d->vctx->VideoProcessorSetOutputTargetRect(d->vp, TRUE, &dst);
-
 	D3D11_VIDEO_PROCESSOR_STREAM stm;
+	if (!d->vp || !d->vctx || !d->outView || !inView) return 0;
 	ZeroMemory(&stm, sizeof(stm));
 	stm.Enable = TRUE;
-	stm.pInputSurface = d->inView;
+	stm.pInputSurface = inView;
 	if (FAILED(d->vctx->VideoProcessorBlt(d->vp, d->outView, 0, 1, &stm)))
 		return 0;
 	return 1;
@@ -435,37 +612,77 @@ static void vd_nv12_to_bgra(const uint8_t *y, int yPitch,
 	uint8_t *dst, int dstPitch)
 {
 	int hd = h > 576;
-	int x, yy;
-	for (yy = 0; yy < h; yy++) {
-		const uint8_t *py = y + (size_t)(yy + cropY) * (size_t)yPitch +
-			(size_t)cropX;
-		const uint8_t *puv = uv + (size_t)((yy + cropY) >> 1) * (size_t)uvPitch +
-			(size_t)(cropX & ~1);
-		uint8_t *pd = dst + (size_t)yy * (size_t)dstPitch;
-		for (x = 0; x < w; x++) {
-			int Y = (int)py[x];
-			int U = (int)puv[(x >> 1) * 2] - 128;
-			int V = (int)puv[(x >> 1) * 2 + 1] - 128;
-			int c = (Y - 16) * 1164 / 1000;
-			int r, g, b;
-			if (hd) {
-				r = c + (1575 * V) / 1000;
-				g = c - (187 * U + 468 * V) / 1000;
-				b = c + (1856 * U) / 1000;
-			} else {
-				r = c + (1596 * V) / 1000;
-				g = c - (392 * U + 813 * V) / 1000;
-				b = c + (2017 * U) / 1000;
+	int yy;
+#define VD_STORE_PIXEL(pd_, x_, c_, rv_, guv_, bu_) do { \
+	int r_ = (c_) + (rv_), g_ = (c_) - (guv_), b_ = (c_) + (bu_); \
+	if (r_ < 0) r_ = 0; else if (r_ > 255) r_ = 255; \
+	if (g_ < 0) g_ = 0; else if (g_ > 255) g_ = 255; \
+	if (b_ < 0) b_ = 0; else if (b_ > 255) b_ = 255; \
+	(pd_)[(x_) * 4 + 0] = (uint8_t)b_; \
+	(pd_)[(x_) * 4 + 1] = (uint8_t)g_; \
+	(pd_)[(x_) * 4 + 2] = (uint8_t)r_; \
+	(pd_)[(x_) * 4 + 3] = 255; \
+} while (0)
+	if (hd) {
+		for (yy = 0; yy < h; yy++) {
+			const uint8_t *py = y + (size_t)(yy + cropY) * (size_t)yPitch +
+				(size_t)cropX;
+			const uint8_t *puv = uv + (size_t)((yy + cropY) >> 1) * (size_t)uvPitch +
+				(size_t)(cropX & ~1);
+			uint8_t *pd = dst + (size_t)yy * (size_t)dstPitch;
+			int x;
+			for (x = 0; x + 1 < w; x += 2) {
+				int U = (int)puv[x] - 128;
+				int V = (int)puv[x + 1] - 128;
+				int rv = (1575 * V) / 1000;
+				int guv = (187 * U + 468 * V) / 1000;
+				int bu = (1856 * U) / 1000;
+				int c0 = ((int)py[x] - 16) * 1164 / 1000;
+				int c1 = ((int)py[x + 1] - 16) * 1164 / 1000;
+				VD_STORE_PIXEL(pd, x, c0, rv, guv, bu);
+				VD_STORE_PIXEL(pd, x + 1, c1, rv, guv, bu);
 			}
-			if (r < 0) r = 0; else if (r > 255) r = 255;
-			if (g < 0) g = 0; else if (g > 255) g = 255;
-			if (b < 0) b = 0; else if (b > 255) b = 255;
-			pd[x * 4 + 0] = (uint8_t)b;
-			pd[x * 4 + 1] = (uint8_t)g;
-			pd[x * 4 + 2] = (uint8_t)r;
-			pd[x * 4 + 3] = 255;
+			if (x < w) {
+				int U = (int)puv[x] - 128;
+				int V = (int)puv[x + 1] - 128;
+				int rv = (1575 * V) / 1000;
+				int guv = (187 * U + 468 * V) / 1000;
+				int bu = (1856 * U) / 1000;
+				int c0 = ((int)py[x] - 16) * 1164 / 1000;
+				VD_STORE_PIXEL(pd, x, c0, rv, guv, bu);
+			}
+		}
+	} else {
+		for (yy = 0; yy < h; yy++) {
+			const uint8_t *py = y + (size_t)(yy + cropY) * (size_t)yPitch +
+				(size_t)cropX;
+			const uint8_t *puv = uv + (size_t)((yy + cropY) >> 1) * (size_t)uvPitch +
+				(size_t)(cropX & ~1);
+			uint8_t *pd = dst + (size_t)yy * (size_t)dstPitch;
+			int x;
+			for (x = 0; x + 1 < w; x += 2) {
+				int U = (int)puv[x] - 128;
+				int V = (int)puv[x + 1] - 128;
+				int rv = (1596 * V) / 1000;
+				int guv = (392 * U + 813 * V) / 1000;
+				int bu = (2017 * U) / 1000;
+				int c0 = ((int)py[x] - 16) * 1164 / 1000;
+				int c1 = ((int)py[x + 1] - 16) * 1164 / 1000;
+				VD_STORE_PIXEL(pd, x, c0, rv, guv, bu);
+				VD_STORE_PIXEL(pd, x + 1, c1, rv, guv, bu);
+			}
+			if (x < w) {
+				int U = (int)puv[x] - 128;
+				int V = (int)puv[x + 1] - 128;
+				int rv = (1596 * V) / 1000;
+				int guv = (392 * U + 813 * V) / 1000;
+				int bu = (2017 * U) / 1000;
+				int c0 = ((int)py[x] - 16) * 1164 / 1000;
+				VD_STORE_PIXEL(pd, x, c0, rv, guv, bu);
+			}
 		}
 	}
+#undef VD_STORE_PIXEL
 }
 
 static int vd_cpu_bgra(CvDec *d)
@@ -502,11 +719,32 @@ static int vd_consume_sample(CvDec *d, IMFSample *smp)
 			UINT sub = 0;
 			HRESULT hr = gib->GetResource(IID_PPV_ARGS(&src));
 			if (SUCCEEDED(hr) && src && !d->needFlush) {
-				if (vd_ensure_vp(d) && d->nvTex) {
-					d->ctx->CopySubresourceRegion(d->nvTex, 0, 0, 0, 0,
-						src, sub, NULL);
-					ok = vd_blit(d);
-					if (!ok) {
+				UINT idx = 0;
+				if (SUCCEEDED(gib->GetSubresourceIndex(&idx))) sub = idx;
+				if (vd_ensure_vp(d)) {
+					D3D11_TEXTURE2D_DESC sd;
+					int done = 0;
+					ZeroMemory(&sd, sizeof(sd));
+					src->GetDesc(&sd);
+					/* 零拷贝: MFT 输出纹理直接作为 VideoProcessor 输入 */
+					if (sd.Width == (UINT)d->inW &&
+						sd.Height == (UINT)d->inH &&
+						sd.Format == DXGI_FORMAT_NV12) {
+						UINT mips = sd.MipLevels ? sd.MipLevels : 1;
+						ID3D11VideoProcessorInputView *iv =
+							vd_get_input_view(d, src, sub / mips);
+						if (iv) done = vd_blit(d, iv);
+					}
+					/* 回退: 复制到自持 NV12 纹理再 Blit */
+					if (!done && vd_ensure_nv_fallback(d)) {
+						d->ctx->CopySubresourceRegion(d->nvTex, 0,
+							0, 0, 0, src, sub, NULL);
+						done = vd_blit(d, d->inView);
+					}
+					if (done) {
+						ok = 1;
+						d->cpuValid = 0;
+					} else {
 						/* VideoProcessor 失败: 放弃 GPU 路径, 下次重建为内存输出。 */
 						d->forceMem = 1;
 						d->needRebuild = 1;
@@ -522,6 +760,7 @@ static int vd_consume_sample(CvDec *d, IMFSample *smp)
 				buf->Release();
 				d->haveFrame = 1;
 				d->frameSeq++;
+				vd_publish_locked(d);
 				return 1;
 			}
 			/* DXGI 路径失败 (例如 VideoProcessor 创建失败): 尝试 CPU 回退 */
@@ -577,7 +816,9 @@ static int vd_consume_sample(CvDec *d, IMFSample *smp)
 	buf->Release();
 	if (ok) {
 		d->haveFrame = 1;
+		d->cpuValid = 1;
 		d->frameSeq++;
+		vd_publish_locked(d);
 	}
 	return ok;
 }
@@ -798,6 +1039,7 @@ static int vd_ensure(CvDec *d)
 		vd_teardown(d);
 		return 0;
 	}
+	vd_publish_locked(d);
 	return 1;
 }
 
@@ -870,11 +1112,14 @@ CvDec *CvDec_Create(Gfx *g, int codec, int width, int height, int fps,
 	d->lowLatency = low_latency ? 1 : 0;
 	InitializeCriticalSection(&d->lock);
 	d->lockInit = 1;
+	InitializeCriticalSection(&d->stateLock);
+	d->stateInit = 1;
 
 	if (InterlockedIncrement(&g_mfRefs) == 1) {
 		HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
 		if (FAILED(hr)) {
 			InterlockedDecrement(&g_mfRefs);
+			DeleteCriticalSection(&d->stateLock);
 			DeleteCriticalSection(&d->lock);
 			HeapFree(GetProcessHeap(), 0, d);
 			if (comInit) CoUninitialize();
@@ -887,6 +1132,7 @@ CvDec *CvDec_Create(Gfx *g, int codec, int width, int height, int fps,
 	if (!vd_ensure(d) && hadDevice) {
 		/* 设备已在但没有可用解码器 (例如系统未安装 HEVC 扩展)。 */
 		if (InterlockedDecrement(&g_mfRefs) == 0) MFShutdown();
+		DeleteCriticalSection(&d->stateLock);
 		DeleteCriticalSection(&d->lock);
 		HeapFree(GetProcessHeap(), 0, d);
 		if (comInit) CoUninitialize();
@@ -904,6 +1150,7 @@ void CvDec_Destroy(CvDec *d)
 	if (d->lockInit) EnterCriticalSection(&d->lock);
 	vd_teardown(d);
 	if (d->lockInit) LeaveCriticalSection(&d->lock);
+	if (d->stateInit) DeleteCriticalSection(&d->stateLock);
 	if (d->lockInit) DeleteCriticalSection(&d->lock);
 	if (InterlockedDecrement(&g_mfRefs) == 0) MFShutdown();
 	if (comInit) CoUninitialize();
@@ -998,59 +1245,71 @@ int CvDec_Draw(CvDec *d, GfxRect dst)
 {
 	int ok = 0;
 	int comInit;
+	VdSnap s;
 	if (!d || !d->g || !d->lockInit) return 0;
 	comInit = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) ? 1 : 0;
-	EnterCriticalSection(&d->lock);
+	vd_take_snap(d, &s);
 
-	/* 设备代际: gfx 重建/回退 (换设备) 时在新设备上重建解码器; 设备在 Create
-	 * 时尚未就绪 (DComp 尚未初始化) 时也在这里补建。gfx 回退到 ULW 后原
-	 * 设备指针变 NULL, 但本模块自持引用仍可用 (走 CPU 位图回退绘制)。 */
+	/* 设备初始化/变更 (罕见): 短暂进解码锁补建/重建, 再重取快照。 */
 	{
 		ID3D11Device *cur = Gfx_IntD3D(d->g);
-		if ((cur && cur != d->d3d) || (!d->mft && cur)) {
-			vd_teardown(d);
-			vd_ensure(d);
+		if (cur && (cur != s.dev || !s.hasDecoder)) {
+			vd_release_snap(&s);
+			EnterCriticalSection(&d->lock);
+			cur = Gfx_IntD3D(d->g);
+			if ((cur && cur != d->d3d) || (!d->mft && cur)) {
+				vd_teardown(d);
+				vd_ensure(d);
+			}
+			LeaveCriticalSection(&d->lock);
+			vd_take_snap(d, &s);
 		}
 	}
 
-	if (d->needRebuild && d->mft) {
-		/* 上次解码/输出路径失败: 释放旧解码器, 下次 Submit 重建。 */
-		vd_free_decoder(d);
-	}
-	if (!d->mft || !d->haveFrame || d->outW <= 0 || d->outH <= 0 ||
-		!d->bgraTex) {
-		LeaveCriticalSection(&d->lock);
-		if (comInit) CoUninitialize();
-		return 0;
-	}
-
-	/* GfxTexture 必须由 GUI 线程创建; 尺寸或设备代际变化时重建。 */
-	if (d->gfxTex && (d->gfxW != d->outW || d->gfxH != d->outH ||
-		d->gfxGen != Gfx_DeviceGeneration(d->g))) {
-		vd_free_gfx_tex(d);
-	}
-	/* 首选: GPU 纹理 + D2D Bitmap1 (仅 DComp 路径) */
-	if (!d->gfxTex) {
-		d->gfxTex = Gfx_CreateTexture(d->g, d->outW, d->outH);
-		if (d->gfxTex) {
-			d->gfxW = d->outW;
-			d->gfxH = d->outH;
-			d->gfxGen = Gfx_DeviceGeneration(d->g);
+	/* 主路径: 直接把解码 BGRA 纹理包装成 D2D Bitmap 绘制 (无整帧拷贝)。 */
+	if (s.tex && s.w > 0 && s.h > 0) {
+		int ggen = Gfx_DeviceGeneration(d->g);
+		if (d->gfxTex && (d->gfxW != s.w || d->gfxH != s.h ||
+			d->gfxGen != ggen || d->wrapSerial != s.serial)) {
+			vd_free_wrap(d);
 		}
-	}
-	if (d->gfxTex) {
-		ID3D11Texture2D *gt = Gfx_IntTextureD3D(d->g, d->gfxTex);
-		if (gt && d->ctx && d->bgraTex) {
-			d->ctx->CopyResource(gt, d->bgraTex);
+		if (!d->gfxTex) {
+			d->gfxTex = Gfx_IntWrapTextureD3D(d->g, s.tex, s.w, s.h);
+			if (d->gfxTex) {
+				d->gfxW = s.w;
+				d->gfxH = s.h;
+				d->gfxGen = ggen;
+				d->wrapSerial = s.serial;
+			}
+		}
+		if (d->gfxTex)
 			ok = Gfx_DrawTexture(d->g, d->gfxTex, dst);
-		}
 	}
+
 	if (!ok) {
-		/* 回退: ULW 路径没有 GPU 纹理; 读回 BGRA 用普通 GfxBitmap 画。 */
+		/* 回退路径 (ULW / wrap 失败): 需要解码状态, 走原解码锁逻辑。 */
+		vd_release_snap(&s);
+		EnterCriticalSection(&d->lock);
+		{
+			ID3D11Device *cur = Gfx_IntD3D(d->g);
+			if ((cur && cur != d->d3d) || (!d->mft && cur)) {
+				vd_teardown(d);
+				vd_ensure(d);
+			}
+		}
+		if (d->needRebuild && d->mft) {
+			/* 上次解码/输出路径失败: 释放旧解码器, 下次 Submit 重建。 */
+			vd_free_decoder(d);
+		}
+		if (!d->mft || !d->haveFrame || d->outW <= 0 || d->outH <= 0 ||
+			!d->bgraTex) {
+			LeaveCriticalSection(&d->lock);
+			if (comInit) CoUninitialize();
+			return 0;
+		}
 		if (!d->cpuBmp || d->bmpW != d->outW || d->bmpH != d->outH ||
 			d->bmpGen != Gfx_DeviceGeneration(d->g)) {
-			if (d->cpuBmp) Gfx_DestroyBitmap(d->g, d->cpuBmp);
-			d->cpuBmp = NULL;
+			vd_free_cpu_bmp(d);
 			{
 				/* CreateBitmap 需要初始像素: 用清零缓冲占位, 随后 Update。 */
 				uint8_t *zero = (uint8_t *)HeapAlloc(GetProcessHeap(),
@@ -1066,13 +1325,37 @@ int CvDec_Draw(CvDec *d, GfxRect dst)
 				d->bmpGen = Gfx_DeviceGeneration(d->g);
 			}
 		}
-		if (d->cpuBmp && vd_readback_bgra(d) && d->readBgra) {
-			Gfx_UpdateBitmap(d->g, d->cpuBmp, d->readBgra, d->readW * 4);
-			Gfx_DrawBitmap(d->g, d->cpuBmp, dst);
-			ok = 1;
+		if (d->cpuBmp) {
+			const uint8_t *srcPix = NULL;
+			int srcStride = 0;
+			if (d->cpuValid && d->cpuBgra &&
+				d->cpuW == d->outW && d->cpuH == d->outH) {
+				/* CPU 转换帧: 直接用 cpuBgra 更新位图, 免去上传后再读回。 */
+				srcPix = d->cpuBgra;
+				srcStride = d->outW * 4;
+			} else {
+				if (!d->readBgra || d->readW != d->outW ||
+					d->readH != d->outH || d->readSeq != d->frameSeq) {
+					if (vd_readback_bgra(d)) d->readSeq = d->frameSeq;
+				}
+				if (d->readBgra && d->readW == d->outW &&
+					d->readH == d->outH && d->readSeq == d->frameSeq) {
+					srcPix = d->readBgra;
+					srcStride = d->readW * 4;
+				}
+			}
+			if (srcPix) {
+				if (d->bmpSeq != d->frameSeq) {
+					if (Gfx_UpdateBitmap(d->g, d->cpuBmp, srcPix, srcStride))
+						d->bmpSeq = d->frameSeq;
+				}
+				Gfx_DrawBitmap(d->g, d->cpuBmp, dst);
+				ok = 1;
+			}
 		}
+		LeaveCriticalSection(&d->lock);
 	}
-	LeaveCriticalSection(&d->lock);
+	vd_release_snap(&s);
 	if (comInit) CoUninitialize();
 	return ok;
 }
@@ -1082,13 +1365,13 @@ int CvDec_GetSize(CvDec *d, int *w, int *h)
 	int ok = 0;
 	if (w) *w = 0;
 	if (h) *h = 0;
-	if (!d || !w || !h || !d->lockInit) return 0;
-	EnterCriticalSection(&d->lock);
-	if (d->haveFrame && d->outW > 0 && d->outH > 0) {
-		*w = d->outW;
-		*h = d->outH;
+	if (!d || !w || !h || !d->stateInit) return 0;
+	EnterCriticalSection(&d->stateLock);
+	if (d->snapSeq > 0 && d->snapW > 0 && d->snapH > 0) {
+		*w = d->snapW;
+		*h = d->snapH;
 		ok = 1;
 	}
-	LeaveCriticalSection(&d->lock);
+	LeaveCriticalSection(&d->stateLock);
 	return ok;
 }

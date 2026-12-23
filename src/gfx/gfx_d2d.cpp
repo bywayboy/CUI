@@ -6804,6 +6804,43 @@ GfxTexture *Gfx_CreateTexture(Gfx *g, int w, int h)
 	return t;
 }
 
+GfxTexture *Gfx_IntWrapTextureD3D(Gfx *g, ID3D11Texture2D *tex, int w, int h)
+{
+	D3D11_TEXTURE2D_DESC td;
+	if (!g || !g->d3d || !g->dc || !g->useDcomp || !tex || w <= 0 || h <= 0)
+		return NULL;
+	ZeroMemory(&td, sizeof(td));
+	tex->GetDesc(&td);
+	if (td.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return NULL;
+	GfxTexture *t = (GfxTexture *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+		sizeof(GfxTexture));
+	if (!t) return NULL;
+	tex->AddRef();
+	t->tex = tex;
+	IDXGISurface *surf = NULL;
+	HRESULT hr = tex->QueryInterface(IID_PPV_ARGS(&surf));
+	if (FAILED(hr) || !surf) {
+		SAFE_RELEASE(t->tex);
+		HeapFree(GetProcessHeap(), 0, t);
+		return NULL;
+	}
+	D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+		D2D1_BITMAP_OPTIONS_NONE,
+		D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+		96.0f, 96.0f);
+	hr = g->dc->CreateBitmapFromDxgiSurface(surf, &bp, &t->bmp);
+	SAFE_RELEASE(surf);
+	if (FAILED(hr) || !t->bmp) {
+		SAFE_RELEASE(t->tex);
+		HeapFree(GetProcessHeap(), 0, t);
+		return NULL;
+	}
+	t->w = w;
+	t->h = h;
+	t->generation = g->deviceGen;
+	return t;
+}
+
 void Gfx_DestroyTexture(Gfx *g, GfxTexture *t)
 {
 	(void)g;
