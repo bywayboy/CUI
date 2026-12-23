@@ -31,6 +31,7 @@
 #include <d2d1effecthelpers.h>
 #include <dwrite.h>
 #include <d3d11.h>
+#include <d3d10.h>   /* ID3D10Multithread: D3D11 设备的多线程保护 */
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
@@ -58,6 +59,15 @@ struct GfxFont {
 struct GfxBitmap {
 	ID2D1Bitmap *bmp;
 	int w, h;
+};
+
+/* 设备级 BGRA 纹理 (视频等可选模块直接写入/绘制用)。设备代际变化后失效;
+ * 不由核心自动重建, 由使用方检测 generation 后重建或更新。 */
+struct GfxTexture {
+	ID2D1Bitmap1 *bmp;
+	ID3D11Texture2D *tex;
+	int w, h;
+	int generation;
 };
 
 typedef struct {
@@ -808,16 +818,27 @@ static int InitDcomp(Gfx *g)
 	};
 	D3D_FEATURE_LEVEL got;
 	HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
-		D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION,
+		D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+		levels, 3, D3D11_SDK_VERSION,
 		&g->d3d, &got, &g->d3dctx);
 	Log_Write("[gfx] D3D hw=%d fl=%x hr=%x", FAILED(hr) ? 0 : 1, (unsigned)got, (unsigned)hr);
 	if (FAILED(hr) || !g->d3d) {
 		hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
-			D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION,
+			D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+			levels, 3, D3D11_SDK_VERSION,
 			&g->d3d, &got, &g->d3dctx);
 		Log_Write("[gfx] D3D warp hr=%x", (unsigned)hr);
 	}
 	if (FAILED(hr) || !g->d3d) { ReleaseDcomp(g); return 0; }
+	/* 视频解码 (MF DXVA/ID3D11VideoContext) 与 UI 线程可并发使用同一设备,
+	 * 打开多线程保护避免解码器与 D2D 之间的设备状态竞争。失败可忽略。 */
+	{
+		ID3D10Multithread *mt = NULL;
+		if (SUCCEEDED(g->d3d->QueryInterface(IID_PPV_ARGS(&mt))) && mt) {
+			mt->SetMultithreadProtected(TRUE);
+			mt->Release();
+		}
+	}
 	g->deviceGen++;   /* 新设备: 位图/设备资源代际失效 */
 
 	IDXGIDevice *dxgiDev = NULL;
@@ -6731,6 +6752,89 @@ void Gfx_DrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst)
 	g->rt->DrawBitmap(b->bmp, &rc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
 }
 
+int Gfx_UpdateBitmap(Gfx *g, GfxBitmap *b, const uint8_t *bgra, int stride)
+{
+	if (!g || !g->rt || !b || !b->bmp || !bgra) return 0;
+	if (stride <= 0) stride = b->w * 4;
+	D2D1_RECT_U rc = { 0, 0, (UINT32)b->w, (UINT32)b->h };
+	return SUCCEEDED(b->bmp->CopyFromMemory(&rc, bgra, (UINT32)stride)) ? 1 : 0;
+}
+
+/* ── GPU 纹理 (设备级, 供视频解码等可选模块直接写入) ───────────────── */
+
+GfxTexture *Gfx_CreateTexture(Gfx *g, int w, int h)
+{
+	if (!g || !g->d3d || !g->dc || !g->useDcomp || w <= 0 || h <= 0) return NULL;
+	GfxTexture *t = (GfxTexture *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+		sizeof(GfxTexture));
+	if (!t) return NULL;
+	D3D11_TEXTURE2D_DESC td;
+	ZeroMemory(&td, sizeof(td));
+	td.Width = (UINT)w;
+	td.Height = (UINT)h;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	HRESULT hr = g->d3d->CreateTexture2D(&td, NULL, &t->tex);
+	if (FAILED(hr) || !t->tex) { HeapFree(GetProcessHeap(), 0, t); return NULL; }
+	IDXGISurface *surf = NULL;
+	hr = t->tex->QueryInterface(IID_PPV_ARGS(&surf));
+	if (FAILED(hr) || !surf) {
+		SAFE_RELEASE(t->tex);
+		HeapFree(GetProcessHeap(), 0, t);
+		return NULL;
+	}
+	D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+		D2D1_BITMAP_OPTIONS_NONE,
+		D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+		96.0f, 96.0f);
+	hr = g->dc->CreateBitmapFromDxgiSurface(surf, &bp, &t->bmp);
+	SAFE_RELEASE(surf);
+	if (FAILED(hr) || !t->bmp) {
+		SAFE_RELEASE(t->tex);
+		HeapFree(GetProcessHeap(), 0, t);
+		return NULL;
+	}
+	t->w = w;
+	t->h = h;
+	t->generation = g->deviceGen;
+	return t;
+}
+
+void Gfx_DestroyTexture(Gfx *g, GfxTexture *t)
+{
+	(void)g;
+	if (!t) return;
+	SAFE_RELEASE(t->bmp);
+	SAFE_RELEASE(t->tex);
+	HeapFree(GetProcessHeap(), 0, t);
+}
+
+int Gfx_UpdateTexture(Gfx *g, GfxTexture *t, const uint8_t *bgra, int stride)
+{
+	if (!g || !g->d3dctx || !t || !t->tex || !bgra) return 0;
+	if (t->generation != g->deviceGen) return 0;
+	if (stride <= 0) stride = t->w * 4;
+	D3D11_BOX box;
+	box.left = 0; box.top = 0; box.front = 0;
+	box.right = (UINT)t->w; box.bottom = (UINT)t->h; box.back = 1;
+	g->d3dctx->UpdateSubresource(t->tex, 0, &box, bgra, (UINT)stride, 0);
+	return 1;
+}
+
+int Gfx_DrawTexture(Gfx *g, GfxTexture *t, GfxRect dst)
+{
+	if (!g || !g->rt || !t || !t->bmp || t->generation != g->deviceGen) return 0;
+	if (!IsVisible(g, dst)) return 1;   /* 不可见: 视为成功, 调用方无需回退 */
+	D2D1_RECT_F rc = { dst.x, dst.y, dst.x + dst.w, dst.y + dst.h };
+	g->rt->DrawBitmap((ID2D1Bitmap *)t->bmp, &rc, 1.0f,
+		D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+	return 1;
+}
+
 /* ── SVG (D2D 矢量, 不缓存固定分辨率位图) ──────────────────────────── */
 
 int Gfx_SvgAvailable(Gfx *g)
@@ -7397,4 +7501,20 @@ int Gfx_IntFontWeight(GfxFont *f)
 void Gfx_IntDrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst)
 {
 	Gfx_DrawBitmap(g, b, dst);
+}
+
+ID3D11Device *Gfx_IntD3D(Gfx *g)
+{
+	return g ? g->d3d : NULL;
+}
+
+ID3D11DeviceContext *Gfx_IntD3DContext(Gfx *g)
+{
+	return g ? g->d3dctx : NULL;
+}
+
+ID3D11Texture2D *Gfx_IntTextureD3D(Gfx *g, GfxTexture *t)
+{
+	if (!g || !t || !t->tex || t->generation != g->deviceGen) return NULL;
+	return t->tex;
 }

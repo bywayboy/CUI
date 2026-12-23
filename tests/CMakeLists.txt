@@ -39,6 +39,7 @@ set(FORM_SRC "${CUI_ROOT}/src/lib/crtstub.c;${CUI_ROOT}/src/lib/mem_avx2.c;${CUI
 cui_target(cui_form_test "" "" "${FORM_SRC}" "kernel32")
 cui_target(cui_svc_test           "" "cui" "${CUI_ROOT}/tests/svc_test.c"   "${SVC_LIBS}")
 cui_target(cui_res_test           "" "cui" "${CUI_ROOT}/tests/res_test.c;${APP_RES_RES}" "")
+cui_target(cui_gfx_video_test     "" "cui" "${CUI_ROOT}/tests/gfx_video_test.c"          "")
 
 foreach(_t
   cui_net_test cui_file_test cui_etw_test cui_hls_test cui_gfx_rich_test cui_gfx_math_test cui_gfx_path_test
@@ -47,6 +48,7 @@ foreach(_t
   cui_theme_edit_test cui_svg_test cui_svg_edit_test cui_feecard_test
   cui_qrcode_test cui_ring_progress_test cui_designer_test cui_code_edit_test
   cui_code_intel_test cui_scaffold_test cui_design_runtime_test cui_form_test
-  cui_terminal_test cui_shadow_test cui_popup_test cui_svc_test cui_res_test)
+  cui_terminal_test cui_shadow_test cui_popup_test cui_svc_test cui_res_test
+  cui_gfx_video_test)
   add_test(NAME ${_t} COMMAND $<TARGET_FILE:${_t}> WORKING_DIRECTORY "${CUI_ROOT}")
 endforeach()

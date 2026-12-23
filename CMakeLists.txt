@@ -66,7 +66,8 @@ set(CUI_COPTS
 
 set(CUI_SYS_LIBS
   kernel32 user32 gdi32 d2d1 dwrite d3d11 dxgi dcomp ole32 uuid advapi32
-  shell32 imm32 winmm ws2_32 secur32 crypt32 bcrypt iphlpapi windowscodecs dwmapi)
+  shell32 imm32 winmm ws2_32 secur32 crypt32 bcrypt iphlpapi windowscodecs dwmapi
+  mfplat mfreadwrite mfuuid mf dxguid)
 set(CUI_LINK_OPTS /NODEFAULTLIB /ENTRY:startup /OPT:REF /OPT:ICF /Brepro /MANIFEST:NO)
 
 # 按配置分目录 (Debug/Release/...), 避免互相覆盖; 用 $<CONFIG> 让 VS 生成标准大小写。
@@ -194,7 +195,8 @@ cui_src(CUI_SRC
   ui_md_highlight ui_md md_math ui_webview ui_theme_edit ui_code_completion ui_c_symbols res_crc
   res_deflate res_inflate res_zip res_zipwrite ui_res ui_res_ui svc_util svc_log
   svc_host svc_process svc_pool designer_util designer_undo designer_file designer_props designer_ops
-  designer_paint designer_canvas designer_panels designer_input designer_app designer_scaffold designer_code ui_design_heavy)
+  designer_paint designer_canvas designer_panels designer_input designer_app designer_scaffold designer_code ui_design_heavy
+  gfx_video)
 add_library(cui STATIC ${CUI_SRC})
 cui_configure(cui)
 add_dependencies(cui cui_grain)

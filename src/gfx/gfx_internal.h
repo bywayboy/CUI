@@ -12,6 +12,7 @@
 
 #include <windows.h>
 #include <d2d1_1.h>
+#include <d3d11.h>
 #include <dwrite.h>
 #include "gfx/gfx.h"
 #include "gfx/gfx_visual.h"
@@ -24,6 +25,15 @@ float Gfx_IntScale(Gfx *g);
 /* DirectWrite 工厂 / 当前 D2D 渲染目标 (借用, 不要 Release) */
 IDWriteFactory *Gfx_IntDWrite(Gfx *g);
 ID2D1RenderTarget *Gfx_IntRT(Gfx *g);
+
+/* D3D11 设备/立即上下文 (借用, 不要 Release; 仅 DComp 路径非空)。
+ * 设备创建时已带 D3D11_CREATE_DEVICE_VIDEO_SUPPORT 与多线程保护, 可选模块
+ * (如 gfx_video) 可在其上创建 MFT DXGI 设备管理器与 VideoProcessor。 */
+ID3D11Device *Gfx_IntD3D(Gfx *g);
+ID3D11DeviceContext *Gfx_IntD3DContext(Gfx *g);
+
+/* 纹理对象的底层 D3D 纹理 (借用, 不要 Release; 设备代际变化后返回 NULL)。 */
+ID3D11Texture2D *Gfx_IntTextureD3D(Gfx *g, GfxTexture *t);
 
 /* 取/建核心画刷缓存里的实色画刷 (借用, 不要 Release) */
 ID2D1SolidColorBrush *Gfx_IntBrush(Gfx *g, GfxColor c);

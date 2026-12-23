@@ -14,6 +14,7 @@
 typedef struct Gfx Gfx;
 typedef struct GfxFont GfxFont;
 typedef struct GfxBitmap GfxBitmap;
+typedef struct GfxTexture GfxTexture;
 typedef struct GfxOverlay GfxOverlay;
 typedef struct GfxRing GfxRing;
 typedef struct GfxLayer GfxLayer;
@@ -231,6 +232,20 @@ void Gfx_Text(Gfx *g, GfxFont *f, const char *utf8, GfxRect rc, GfxColor color, 
 GfxBitmap *Gfx_CreateBitmap(Gfx *g, int w, int h, const uint8_t *bgra);
 void Gfx_DestroyBitmap(Gfx *g, GfxBitmap *b);
 void Gfx_DrawBitmap(Gfx *g, GfxBitmap *b, GfxRect dst);
+/* 原地更新位图内容 (尺寸不变), stride 为源行字节数, 0 = w*4。返回 1 成功。
+ * 设备代际变化后旧位图失效, 需销毁重建。 */
+int  Gfx_UpdateBitmap(Gfx *g, GfxBitmap *b, const uint8_t *bgra, int stride);
+
+/* GPU 纹理 (BGRA, 设备资源; 供视频解码等可选模块直接写入/绘制, 避免 CPU 读回)。
+ * 仅 DComp 路径可用 (ULW 回退时 Create 返回 NULL)。创建/销毁/更新/绘制都在
+ * GUI 线程操作; 创建后绑定设备代际, 设备代际变化后失效 (Update/Draw 返回 0),
+ * 需自行重建并重传内容。底层 ID3D11Texture2D 通过 gfx_internal.h 的
+ * Gfx_IntTextureD3D 取得 (借用, 不要 Release), 可交给 ID3D11VideoProcessor
+ * 等直接写入, 再由 Gfx_DrawTexture 绘制。 */
+GfxTexture *Gfx_CreateTexture(Gfx *g, int w, int h);
+void Gfx_DestroyTexture(Gfx *g, GfxTexture *t);
+int  Gfx_UpdateTexture(Gfx *g, GfxTexture *t, const uint8_t *bgra, int stride);
+int  Gfx_DrawTexture(Gfx *g, GfxTexture *t, GfxRect dst);
 
 /* SVG (Direct2D 矢量; Windows 10 1703+ / DComp 路径可用, ULW 回退不可用)。
  * GfxSvg 只保存解析结果与内在尺寸, 不做固定分辨率位图缓存: Gfx_SvgDraw
